@@ -1,19 +1,19 @@
-/** How this browser builds the preview of a LaTeX document: `incremental`, each build goes on from where the last one
- *  was still the same (our pdfTeX, which keeps what it needs for that in memory); otherwise every build starts again,
- *  with the engine that keeps nothing between builds. Kept per browser. */
+/** How this browser builds the preview of a LaTeX document: `incremental` (the default), each build goes on from where
+ *  the last one was still the same (our pdfTeX, which keeps what it needs for that in memory); otherwise every build
+ *  starts again, with the engine that keeps nothing between builds. Kept per browser, once the user has chosen. */
 
 const KEY = 'yk-papers.incremental-build';
 
 function load(): boolean {
     try {
-        return localStorage.getItem(KEY) === 'on';
+        return localStorage.getItem(KEY) !== 'off';
     } catch {
-        return false;
+        return true;
     }
 }
 
 class BuildSettings {
-    incremental = $state(typeof localStorage === 'undefined' ? false : load());
+    incremental = $state(typeof localStorage === 'undefined' ? true : load());
 
     toggle(): void {
         this.incremental = !this.incremental;

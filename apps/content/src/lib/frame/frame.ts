@@ -256,7 +256,7 @@ export class Frame {
 
     /** A pass that is not the build's last: its pages are shown, and the build's report waits for the last. */
     async #showPass(out: BuildOutput): Promise<void> {
-        if (out.pdf !== null) await this.#viewer.show(out.pdf, out.synctex === null ? null : syncTexMap(parseSynctex(out.synctex)));
+        if (out.pdf !== null) await this.#viewer.show(out.pdf, out.synctex === null ? null : syncTexMap(parseSynctex(out.synctex)), null, false);
     }
 
     /** A TeX build that ran: its pages are shown when it made any, and the app is told how it went. */
