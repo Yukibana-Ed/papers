@@ -1,3 +1,4 @@
+import { reactionOf } from '#lib/model/reactions.ts';
 import type { Comment, TextRange, Thread } from '#lib/model/types.ts';
 
 /** How deep replies may nest in a thread from the room; deeper ones are someone else's malformed data. */
@@ -16,6 +17,14 @@ function isRange(x: unknown): x is TextRange {
     return (['startLineNumber', 'startColumn', 'endLineNumber', 'endColumn'] as const).every(k => Number.isInteger(x[k]) && (x[k] as number) >= 1);
 }
 
+/** Reactions as `Comment.reactions` holds them: known emoji only, each with at least one user id and none twice. */
+function isReactions(x: unknown): boolean {
+    if (!isRecord(x)) return false;
+    return Object.entries(x).every(
+        ([e, who]) => reactionOf(e) !== undefined && Array.isArray(who) && who.length > 0 && who.every(u => typeof u === 'string') && new Set(who).size === who.length,
+    );
+}
+
 function isComment(x: unknown, depth: number): x is Comment {
     if (depth > MAX_DEPTH || !isRecord(x)) return false;
     return (
@@ -27,6 +36,7 @@ function isComment(x: unknown, depth: number): x is Comment {
         optional(x['replacement'], 'string') &&
         optional(x['edited'], 'string') &&
         (x['deleted'] === undefined || x['deleted'] === true) &&
+        (x['reactions'] === undefined || isReactions(x['reactions'])) &&
         Array.isArray(x['replies']) &&
         x['replies'].every(r => isComment(r, depth + 1))
     );
@@ -52,6 +62,7 @@ export function parseRoomThread(id: string, json: string): Thread | null {
         typeof x['quote'] === 'string' &&
         (x['range'] === undefined || isRange(x['range'])) &&
         (x['draft'] === undefined || x['draft'] === false) &&
+        optional(x['assignee'], 'string') &&
         isComment(x['root'], 0);
     return ok ? (x as unknown as Thread) : null;
 }

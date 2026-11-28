@@ -1752,6 +1752,7 @@ button {
 }
 .cm-node:hover:not(:has(.cm-node:hover)) > .cm-head .cm-acts,
 .cm-acts:focus-within,
+.cm-acts:has([aria-expanded='true']),
 .cm-node.is-target > .cm-head .cm-acts {
     opacity: 1;
 }
@@ -1762,6 +1763,8 @@ button {
 }
 .cm-text,
 .cm-edit,
+.cm-reacts,
+.cm-assignee,
 .cm-node > .cm-foot {
     padding-left: var(--gut);
 }
@@ -2001,4 +2004,87 @@ button {
     .hv-card {
         animation: none;
     }
+}
+
+/* --- a comment's reactions, its ⋯ menu, its assignee ---------------------------------------------------------------- */
+.cm-reacts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+}
+.cm-react {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 7px;
+    border: 1px solid var(--yk-line);
+    border-radius: var(--yk-radius-pill);
+    background: transparent;
+    color: var(--yk-ink);
+    font: inherit;
+    font-size: var(--yk-font-size-xs);
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+}
+.cm-react:hover {
+    background: var(--yk-sunken);
+}
+.cm-react[aria-pressed='true'] {
+    background: var(--yk-accent-bg);
+    border-color: var(--yk-accent);
+}
+.cm-react-e {
+    font-size: 13px;
+    line-height: 1;
+}
+.cm-assignee {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 4px;
+    color: var(--yk-soft);
+    font-size: var(--yk-font-size-xs);
+}
+.cm-menu {
+    min-width: 180px;
+    padding: 4px;
+}
+.cm-menu .row-btn:is(:focus-visible, [aria-expanded='true']) {
+    background: var(--yk-sunken);
+    outline: none;
+}
+.row-btn.is-danger {
+    color: var(--yk-danger);
+}
+.react-pop {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(5, 32px);
+    gap: 2px;
+    padding: 4px;
+    background: var(--yk-surface);
+    border: 1px solid var(--yk-line);
+    border-radius: var(--yk-radius-md);
+    box-shadow: 0 16px 40px -20px oklch(0% 0 0 / 0.45);
+}
+.react-opt {
+    width: 32px;
+    height: 32px;
+    border: 0;
+    border-radius: var(--yk-radius-sm);
+    background: transparent;
+    font-size: 18px;
+    line-height: 1;
+    cursor: pointer;
+}
+.react-opt:is(:hover, :focus-visible) {
+    background: var(--yk-sunken);
+    outline: none;
+}
+.react-opt[aria-checked='true'] {
+    background: var(--yk-accent-bg);
 }

@@ -1,5 +1,5 @@
 import { findRoots, includedFiles, outline, type Heading } from '#lib/model/tex.ts';
-import { addReply, findComment, isShown, setResolved, withDeleted, withEdited } from '#lib/model/threads.ts';
+import { addReply, findComment, isShown, setResolved, withDeleted, withEdited, withReaction } from '#lib/model/threads.ts';
 import type { Anchor, Branch, Commit, Cursor, Lines, PlacedSuggestion, Presence, Thread, User } from '#lib/model/types.ts';
 import { committedText, revertedText, reviewFile, textRuns, type FileReview } from '#lib/review/model.ts';
 import type { ReviewSource } from '#lib/review/source.svelte.ts';
@@ -609,6 +609,17 @@ export class Session {
             this.threads = this.threads.filter(x => x.id !== threadId);
             if (this.activeThread === threadId) this.activeThread = null;
         }
+    }
+
+    /** Toggles my `emoji` reaction on comment `commentId`: adds it, or takes it back when I had reacted with it.
+     *  Requires: `emoji` is one the thread offers (`reactionsFor`). */
+    react(threadId: string, commentId: string, emoji: string): void {
+        this.updateThread(threadId, t => ({ ...t, root: withReaction(t.root, commentId, emoji, this.me) }));
+    }
+
+    /** Assigns thread `threadId` to `user`, or to no one (null). */
+    assign(threadId: string, user: string | null): void {
+        this.updateThread(threadId, ({ assignee: _, ...t }) => (user === null ? t : { ...t, assignee: user }));
     }
 
     post(threadId: string, body: string, target: 'team' | 'github'): void {

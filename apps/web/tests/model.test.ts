@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { changedLines } from '#lib/model/diff.ts';
-import { addReply, findComment, isShown, pathTo, repliesUnder, setResolved, withDeleted, withEdited } from '#lib/model/threads.ts';
+import { addReply, findComment, isShown, pathTo, repliesUnder, setResolved, withDeleted, withEdited, withReaction } from '#lib/model/threads.ts';
+import { REACTIONS, reactionsFor } from '#lib/model/reactions.ts';
 import type { Comment } from '#lib/model/types.ts';
 
 const c = (id: string, resolved: boolean, replies: Comment[] = []): Comment => ({ id, author: 'a', when: 'now', resolved, body: id, replies });
@@ -49,6 +50,32 @@ describe('editing and deleting comments', () => {
         expect(findComment(gone, 'a') && isShown(findComment(gone, 'a')!)).toBe(false);
         expect(isShown(withDeleted(gone, 'r'))).toBe(false);
         expect(isShown(gone)).toBe(true);
+    });
+});
+
+describe('reactions', () => {
+    const tree = c('r', false, [c('a', false)]);
+
+    it('adds a reaction, then takes it back, leaving no empty keys', () => {
+        const one = withReaction(tree, 'a', '🔥', 'ada');
+        const two = withReaction(one, 'a', '🔥', 'ben');
+        expect(findComment(two, 'a')?.reactions).toEqual({ '🔥': ['ada', 'ben'] });
+        const back = withReaction(two, 'a', '🔥', 'ada');
+        expect(findComment(back, 'a')?.reactions).toEqual({ '🔥': ['ben'] });
+        expect(findComment(withReaction(back, 'a', '🔥', 'ben'), 'a')).not.toHaveProperty('reactions');
+        expect(findComment(two, 'r')?.reactions).toBeUndefined();
+    });
+
+    it('goes with a deleted comment', () => {
+        const t = withDeleted(withReaction(c('r', false, [c('a', false, [c('a1', false)])]), 'a', '👍', 'ada'), 'a');
+        expect(findComment(t, 'a')).not.toHaveProperty('reactions');
+    });
+
+    it("offers GitHub's eight on a GitHub thread, and ours too on a team thread", () => {
+        expect(reactionsFor('github').map(r => r.emoji)).toEqual(['👍', '👎', '😄', '🎉', '😕', '❤️', '🚀', '👀']);
+        expect(reactionsFor('team')).toBe(REACTIONS);
+        expect(REACTIONS.map(r => r.emoji)).toContain('🔥');
+        expect(REACTIONS.map(r => r.emoji)).toContain('❓');
     });
 });
 
