@@ -5,7 +5,7 @@ import { parseTexLog } from '#lib/texlog.ts';
 import { Bridge } from './bridge.ts';
 import { bibliographyTool, TexEngine, type BuildOutput } from './engine.ts';
 import { IncrementalTex } from './incremental.ts';
-import { PDFTEX_PATH } from '#lib/pdftex-assets.ts';
+import { FORMAT_FILE, pdftexUrl } from '#lib/pdftex-assets.ts';
 import { TypstEngine } from './typst-engine.ts';
 import { spansMap } from '#lib/typst-spans.ts';
 import { Viewer, type ToolbarAnchor } from './viewer.ts';
@@ -235,7 +235,7 @@ export class Frame {
                 const out = await this.#incremental.build(files, root, pass => void this.#showPass(pass));
                 if (out === 'superseded') return;
                 if (out !== 'unavailable') {
-                    if (out.failure !== undefined) await this.#fail('tex-engine', out.failure, [`${PDFTEX_PATH}pdftex.wasm`, `${PDFTEX_PATH}pdflatex.fmt`]);
+                    if (out.failure !== undefined) await this.#fail('tex-engine', out.failure, [pdftexUrl('pdftex.wasm'), pdftexUrl(FORMAT_FILE)]);
                     else await this.#built(out, files, root);
                     return;
                 }

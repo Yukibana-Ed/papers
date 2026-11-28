@@ -26,7 +26,14 @@ later). What this folder adds is under the same terms.
 Change a patch, `src/` or `upstream.json`, and raise `build` (or set it to 1 for a new upstream version). After the
 merge, run the workflow on main with `release`. A release is never replaced.
 
-A format is only good for the engine that made it: whatever dumps the LaTeX format must run the same build.
+A format is only good for the engine that made it: whatever dumps the LaTeX format must run the same build. So the
+site moves to a new build in three steps, and has an engine at each:
+
+1. The release becomes the `@yukibana/pdftex-wasm` dependency (the catalog of `pnpm-workspace.yaml`).
+2. The Assets workflow, with `pdftex`, uploads that build's modules and the format they dump from the TeX Live the
+   site serves, beside the build in use.
+3. `PDFTEX_BUILD` (`apps/content/src/lib/pdftex-assets.ts`) names the new build. Pages ask for the engine by build, so
+   one that was loaded before keeps the build it has.
 
 ## What each change costs and buys
 

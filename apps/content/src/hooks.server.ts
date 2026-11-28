@@ -24,7 +24,7 @@ async function fromFallback(url: URL, request: Request): Promise<Response | null
     const key = new Request(url.href);
     const hit = await cache.match(key);
     if (hit !== undefined) return new Response(hit.body, hit);
-    const upstream = await fetch(new URL(url.pathname, origin));
+    const upstream = await fetch(new URL(url.pathname + url.search, origin));
     // The body arrives decompressed: its encoding no longer applies.
     const headers = new Headers({ 'Content-Type': upstream.headers.get('Content-Type') ?? 'application/octet-stream', 'Cache-Control': 'public, max-age=86400' });
     const response = new Response(await upstream.arrayBuffer(), { status: upstream.status, headers });
