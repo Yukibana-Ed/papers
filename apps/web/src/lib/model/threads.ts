@@ -73,7 +73,20 @@ export function withEdited(root: Comment, id: string, body: string, when: string
     return mapTree(root, id, c => (c.body === body ? c : { ...c, body, edited: when }));
 }
 
-/** `root` with comment `id` deleted: its text and offered replacement gone, its replies kept. */
+/** `root` with comment `id` deleted: its text, offered replacement and reactions gone, its replies kept. */
 export function withDeleted(root: Comment, id: string): Comment {
-    return mapTree(root, id, ({ replacement: _, edited: __, ...c }) => ({ ...c, body: '', deleted: true }));
+    return mapTree(root, id, ({ replacement: _, edited: __, reactions: ___, ...c }) => ({ ...c, body: '', deleted: true }));
+}
+
+/** `root` with `user`'s `emoji` reaction on comment `id` toggled: added when they had not reacted with it, else taken
+ *  back. An emoji no one reacts with any more leaves no key, and a comment with no reactions has no `reactions`. */
+export function withReaction(root: Comment, id: string, emoji: string, user: string): Comment {
+    return mapTree(root, id, ({ reactions, ...c }) => {
+        const all = { ...reactions };
+        const who = all[emoji] ?? [];
+        const next = who.includes(user) ? who.filter(u => u !== user) : [...who, user];
+        if (next.length > 0) all[emoji] = next;
+        else delete all[emoji];
+        return Object.keys(all).length > 0 ? { ...c, reactions: all } : c;
+    });
 }
