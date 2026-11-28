@@ -507,7 +507,6 @@ export class Run {
         };
 
         const wasi = {
-            fd_sync: (): number => 0,
             fd_close: (fd: number): number => (this.#descriptors.delete(fd) ? 0 : EBADF),
             proc_exit: (code: number): never => {
                 throw new Exit(code);
@@ -629,29 +628,6 @@ export class Run {
             _emscripten_system: (): number => -1,
             __syscall_connect: (): number => -ENOSYS,
             __syscall_socket: (): number => -ENOSYS,
-            // LuaTeX's C library calls (experiment): a file opened again under the number of an open one (freopen).
-            __syscall_dup3: (from: number, to: number): number => {
-                const d = this.#descriptors.get(from);
-                if (d === undefined) return -9;
-                this.#descriptors.set(to, { ...d });
-                return to;
-            },
-            __syscall_chdir: (): number => -ENOSYS,
-            __syscall_poll: (): number => -ENOSYS,
-            __syscall__newselect: (): number => -ENOSYS,
-            __syscall_symlinkat: (): number => -ENOSYS,
-            __syscall_utimensat: (): number => 0,
-            __syscall_accept4: (): number => -ENOSYS,
-            __syscall_bind: (): number => -ENOSYS,
-            __syscall_getpeername: (): number => -ENOSYS,
-            __syscall_getsockname: (): number => -ENOSYS,
-            __syscall_getsockopt: (): number => -ENOSYS,
-            __syscall_listen: (): number => -ENOSYS,
-            __syscall_recvfrom: (): number => -ENOSYS,
-            __syscall_sendto: (): number => -ENOSYS,
-            _emscripten_lookup_name: (): number => 0,
-            getaddrinfo: (): number => -2,
-            getnameinfo: (): number => -2,
         };
         return { inc, wasi_snapshot_preview1: wasi, env };
     }
