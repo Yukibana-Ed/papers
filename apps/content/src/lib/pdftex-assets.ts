@@ -7,7 +7,7 @@ import { ASSETS } from './asset-path.ts';
 
 /** The build of the engine the origin serves: a release archive `pdftex-wasm-<this>`. A new build is first made the
  *  `@yukibana/pdftex-wasm` dependency and uploaded beside this one (assets.yml), and then named here. */
-export const PDFTEX_BUILD = '1.40.29-yb.1';
+export const PDFTEX_BUILD = '1.40.29-yb.2';
 
 /** The modules, at `/engine/pdftex/<file>`. */
 export const PDFTEX_MODULES: readonly string[] = ['pdftex.wasm', 'bibtex8.wasm'];
