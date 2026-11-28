@@ -66,7 +66,7 @@ export interface ViewerEvents {
     readonly selection: (lines: SourceLines | null, text: string, anchor: ToolbarAnchor | null) => void;
     /** The pointer moved onto the marks `ids` (smallest first) in `rect` (viewport pixels), or off every mark (`ids`
      *  empty, `rect` null). */
-    readonly marksHover: (ids: readonly string[], rect: ViewportRect | null) => void;
+    readonly marksHover: (ids: readonly string[], rect: ViewportRect | null, x: number) => void;
 }
 
 interface PageView {
@@ -594,14 +594,14 @@ export class Viewer {
         const area = (id: string): number => this.#markBoxes.filter(b => b.id === id).reduce((n, b) => n + b.el.offsetWidth * b.el.offsetHeight, 0);
         const ids = [...hits.keys()].toSorted((a, b) => area(a) - area(b));
         const r = ids[0] === undefined ? undefined : hits.get(ids[0]);
-        this.#hover(ids, r === undefined ? null : { left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+        this.#hover(ids, r === undefined ? null : { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, e.clientX);
     };
 
-    #hover(ids: readonly string[], rect: ViewportRect | null): void {
+    #hover(ids: readonly string[], rect: ViewportRect | null, x = 0): void {
         const key = ids.join(' ');
         if (key === this.#hovered) return;
         this.#hovered = key;
-        this.#events.marksHover(ids, rect);
+        this.#events.marksHover(ids, rect, x);
     }
 
     // --- overlays ------------------------------------------------------------------------------------------------------

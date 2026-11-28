@@ -21,8 +21,8 @@
         onJump: (at: SourcePoint, word: string | null) => void;
         onAction: (action: SelectionAction, lines: SourceLines, text: string) => void;
         onKey: (m: Extract<FrameMessage, { type: 'key' }>) => void;
-        /** The pointer is on the marks `ids` in `rect` (the app's viewport), or on none (`rect` null). */
-        onMarksHover: (ids: readonly string[], rect: ViewportRect | null) => void;
+        /** The pointer, at `x`, is on the marks `ids` in `rect` (the app's viewport), or on none (`rect` null). */
+        onMarksHover: (ids: readonly string[], rect: ViewportRect | null, x: number) => void;
     } = $props();
 
     /** The zoom the frame last said the person set there, until the session's zoom is another. */
@@ -80,7 +80,7 @@
             case 'marks-hover': {
                 const f = frame?.getBoundingClientRect();
                 const r = m.rect;
-                onMarksHover(m.ids, f && r ? { left: f.left + r.left, top: f.top + r.top, right: f.left + r.right, bottom: f.top + r.bottom } : null);
+                onMarksHover(m.ids, f && r ? { left: f.left + r.left, top: f.top + r.top, right: f.left + r.right, bottom: f.top + r.bottom } : null, (f?.left ?? 0) + m.x);
                 break;
             }
             case 'centre':

@@ -28,9 +28,9 @@ export interface SourceEditorEvents {
     selectionButton(top: number | null): void;
     /** Go to definition (or a reference) leads to another file: show it at this position. */
     open(file: string, line: number, col: number): void;
-    /** The pointer is on the text of these threads (smallest anchor first), on the line box `at` in the window; or on
-     *  none (`ids` empty, `at` null). */
-    hoverThreads(ids: readonly string[], at: ViewportRect | null): void;
+    /** The pointer, at `x` in the window, is on the text of these threads (smallest anchor first), on the line box `at`;
+     *  or on none (`ids` empty, `at` null). */
+    hoverThreads(ids: readonly string[], at: ViewportRect | null, x?: number): void;
 }
 
 export interface Diagnostic {
@@ -139,7 +139,7 @@ export class SourceEditor {
                 const onText = ev.target.type === monaco.editor.MouseTargetType.CONTENT_TEXT && el?.closest('.cm-anchor');
                 if (f === null || pos === null || !onText || !el) return this.on.hoverThreads([], null);
                 const r = el.getBoundingClientRect();
-                this.on.hoverThreads(this.threadsAt(f, pos), { left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+                this.on.hoverThreads(this.threadsAt(f, pos), { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, ev.event.browserEvent.clientX);
             }),
             e.onMouseLeave(() => this.on.hoverThreads([], null)),
             e.onMouseDown(ev => {

@@ -156,9 +156,9 @@ export type FrameMessage =
     | { readonly type: 'selection'; readonly lines: SourceLines | null; readonly text: string }
     | { readonly type: 'action'; readonly action: SelectionAction; readonly lines: SourceLines; readonly text: string }
     | { readonly type: 'centre'; readonly at: SourcePoint | null }
-    /** The pointer is over the marks of these comments (`ids`, the marks' own ids, smallest mark first), in the box
-     *  `rect` (the frame's viewport pixels); or over none (`ids` empty, `rect` null). Sent when that changes. */
-    | { readonly type: 'marks-hover'; readonly ids: readonly string[]; readonly rect: ViewportRect | null }
+    /** The pointer, at `x`, is over the marks of these comments (`ids`, the marks' own ids, smallest mark first), in
+     *  the box `rect` (the frame's viewport pixels); or over none (`ids` empty, `rect` null). Sent when that changes. */
+    | { readonly type: 'marks-hover'; readonly ids: readonly string[]; readonly rect: ViewportRect | null; readonly x: number }
     /** The person zoomed in the frame (a pinch, Ctrl with the wheel): the zoom on top of fitting the pane's width that
      *  the frame now shows, 0.5 to 4. */
     | { readonly type: 'zoomed'; readonly zoom: number }
@@ -357,7 +357,7 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
         case 'marks-hover': {
             const ids = x['ids'];
             const rect = x['rect'];
-            return Array.isArray(ids) && ids.length <= 64 && ids.every(isString) && (rect === null || isViewportRect(rect));
+            return Array.isArray(ids) && ids.length <= 64 && ids.every(isString) && (rect === null || isViewportRect(rect)) && isNumber(x['x']);
         }
         case 'scale':
             return isNumber(x['scale']) && x['scale'] > 0;
