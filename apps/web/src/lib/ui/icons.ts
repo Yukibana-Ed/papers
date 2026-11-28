@@ -32,6 +32,9 @@ export const ICONS = {
     list: 'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01',
     quote: 'M17 6H3M21 12H8M21 18H8M3 12v6',
     markdown: 'M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM6 15V9l3 3 3-3v6M17 9v6M15 13l2 2 2-2',
+    format: 'M4 7V4h16v3M9 20h6M12 4v16',
+    edit: 'M12 20h9M16.4 3.6a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z',
+    trash: 'M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2',
 } as const;
 
 export type IconName = keyof typeof ICONS | 'github';

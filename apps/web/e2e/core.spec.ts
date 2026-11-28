@@ -32,7 +32,7 @@ test.describe('comments', () => {
         // The caret is after the text: one more key lands at the end.
         await page.keyboard.type('!');
         await expect(field).toHaveText('abcd efgh!');
-        await page.locator('.composer button', { hasText: 'Send' }).click();
+        await page.locator('.composer button', { hasText: 'Reply' }).click();
         await expect(page.locator('.cm-body', { hasText: 'abcd efgh!' })).toBeVisible();
     });
 

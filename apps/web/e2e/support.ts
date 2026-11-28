@@ -28,5 +28,5 @@ export function inside(r: { x: number; y: number; width: number; height: number 
 /** Opens the reply composer at the bottom of the first open thread (always visible: no hover or selection needed). */
 export async function startReply(page: Page): Promise<void> {
     const card = page.locator('.cm-card:not(.is-resolved):not(.sg-card)').first();
-    await card.locator('button.cm-reply-field').click();
+    await card.locator('button.cm-reply').first().click();
 }

@@ -1,5 +1,5 @@
 import { findRoots, includedFiles, outline, type Heading } from '#lib/model/tex.ts';
-import { addReply, findComment, setResolved } from '#lib/model/threads.ts';
+import { addReply, findComment, isShown, setResolved, withDeleted, withEdited } from '#lib/model/threads.ts';
 import type { Anchor, Branch, Commit, Cursor, Lines, PlacedSuggestion, Presence, Thread, User } from '#lib/model/types.ts';
 import { committedText, revertedText, reviewFile, textRuns, type FileReview } from '#lib/review/model.ts';
 import type { ReviewSource } from '#lib/review/source.svelte.ts';
@@ -378,7 +378,7 @@ export class Session {
     others = $derived(this.currentBranch.users.filter(u => u !== this.me));
 
     /** Threads of this branch: the room's, and the pull request's review threads when there is one. */
-    visibleThreads = $derived(this.threads.filter(t => t.source !== 'github' || (t.branch === this.branch && this.pr !== null)));
+    visibleThreads = $derived(this.threads.filter(t => isShown(t.root) && (t.source !== 'github' || (t.branch === this.branch && this.pr !== null))));
     openCount = $derived(this.visibleThreads.filter(t => !t.root.resolved && !t.draft).length + this.suggestions.length);
     resolvedCount = $derived(this.visibleThreads.filter(t => t.root.resolved).length);
 
@@ -593,6 +593,22 @@ export class Session {
             ...t,
             root: addReply(t.root, commentId, { id: crypto.randomUUID(), author: this.me, when: 'now', resolved: false, body, replies: [] }),
         }));
+    }
+
+    /** Replaces the text of my comment `commentId` with `body` (Markdown). Requires: the comment is mine. */
+    editComment(threadId: string, commentId: string, body: string): void {
+        this.updateThread(threadId, t => ({ ...t, root: withEdited(t.root, commentId, body, 'now') }));
+    }
+
+    /** Deletes my comment `commentId`. With replies it stays as "Deleted comment" above them; a thread with nothing
+     *  left to show goes, with its mark. Requires: the comment is mine. */
+    deleteComment(threadId: string, commentId: string): void {
+        this.updateThread(threadId, t => ({ ...t, root: withDeleted(t.root, commentId) }));
+        const t = this.threads.find(x => x.id === threadId);
+        if (t && !isShown(t.root)) {
+            this.threads = this.threads.filter(x => x.id !== threadId);
+            if (this.activeThread === threadId) this.activeThread = null;
+        }
     }
 
     post(threadId: string, body: string, target: 'team' | 'github'): void {

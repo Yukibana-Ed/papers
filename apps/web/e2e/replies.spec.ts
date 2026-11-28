@@ -20,20 +20,22 @@ test.describe('every kind of thread can be replied to', () => {
         test(`a thread with replies, never made current first (${how})`, async ({ page }) => {
             await openDemo(page);
             await openComments(page);
-            // Every open thread shows its reply field, not only the current or hovered one.
+            // Every open thread shows Reply under its first comment, not only the current or hovered one.
             const cards = page.locator('.cm-card:not(.is-resolved):not(.sg-card)');
             const count = await cards.count();
             expect(count).toBeGreaterThan(1);
-            for (let i = 0; i < count; i++) await expect(cards.nth(i).locator('button.cm-reply-field')).toBeVisible();
+            for (let i = 0; i < count; i++) await expect(cards.nth(i).locator('button.cm-reply').first()).toBeVisible();
             const last = cards.nth(count - 1);
-            await reply(page, last.locator('button.cm-reply-field'), `to the last thread by ${how}`, keyboard);
+            await reply(page, last.locator('button.cm-reply').first(), `to the last thread by ${how}`, keyboard);
             await expect(last.locator('.cm-body', { hasText: `to the last thread by ${how}` })).toBeVisible();
         });
 
         test(`a reply inside a thread starts a sub-thread (${how})`, async ({ page }) => {
             await openDemo(page);
             await openComments(page);
-            const link = page.locator('.cm-card button.cm-link', { hasText: 'Reply' }).first();
+            const card = page.locator('.cm-card:not(.is-resolved):not(.sg-card)', { has: page.locator('.cm-foot.has-fold') }).first();
+            await card.locator('.cm-quote').click();
+            const link = card.locator('.cm-kids button.cm-reply').first();
             await expect(link).toBeVisible();
             await reply(page, link, `sub-thread by ${how}`, keyboard);
             await expect(page.locator('.cm-body', { hasText: `sub-thread by ${how}` })).toBeVisible();
@@ -59,7 +61,7 @@ test.describe('every kind of thread can be replied to', () => {
             await page.keyboard.press('Control+Enter');
             const card = page.locator('.cm-card', { has: page.locator('.cm-body', { hasText: `new comment by ${how}` }) });
             await expect(card).toBeVisible();
-            await reply(page, card.locator('button.cm-reply-field'), `answer by ${how}`, keyboard);
+            await reply(page, card.locator('button.cm-reply').first(), `answer by ${how}`, keyboard);
             await expect(card.locator('.cm-body', { hasText: `answer by ${how}` })).toBeVisible();
         });
     }
@@ -70,7 +72,7 @@ test.describe('every kind of thread can be replied to', () => {
         await page.locator('.panel-head button', { hasText: /\d/ }).first().click(); // show resolved
         const resolved = page.locator('.cm-card.is-resolved').first();
         await expect(resolved.locator('[data-tip="Reopen"]')).toBeVisible();
-        await expect(resolved.locator('button.cm-reply-field')).toHaveCount(0);
+        await expect(resolved.locator('button.cm-reply')).toHaveCount(0);
     });
 
     test('in a comment being written Ctrl+K is the comment editor’s, and Ctrl+Shift+P still opens the palette', async ({ page }) => {

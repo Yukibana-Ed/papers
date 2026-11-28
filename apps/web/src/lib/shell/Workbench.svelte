@@ -25,6 +25,7 @@
     import type { Command } from './commands.ts';
     import { createDock, type Dock, type Front } from './dock.svelte.ts';
     import Header from './Header.svelte';
+    import { CommentHover } from '#lib/comments/hover.svelte.ts';
     import Palette from './Palette.svelte';
 
     /** The editor: header, rail and panels, source, preview. */
@@ -118,6 +119,13 @@
                 suggestions: (list) => (s.suggestions = [...list]),
                 selectionButton: (top) => (selButton = top),
                 open: (f, line, col) => openFile(f, line, col),
+                hoverThreads: (ids, at, pin) => {
+                    if (pin && at) {
+                        hover.show(ids, at);
+                        hover.pinned = true;
+                    } else if (at) hover.over(ids, at, 'editor');
+                    else hover.leave();
+                },
             });
             editor = ed;
             // Browser tests read the editor's state through this; nothing else does.
@@ -270,6 +278,7 @@
     }
 
     function focusItem(id: string, opts: { open?: boolean; fromText?: boolean } = {}): void {
+        if (opts.open) hover.hide();
         s.activeThread = id;
         if (opts.open) s.panel = 'comments';
         if (opts.fromText) return;
@@ -283,6 +292,9 @@
         if (!sel) return s.flash('Select text first');
         s.startThread(sel.file, sel.quote, sel.range);
     }
+
+    /** The comment card over commented text, in the editor or the preview. */
+    const hover = new CommentHover();
 
     const ops: CommentOps = {
         get session() {
@@ -710,7 +722,20 @@
         {:else}
             <PreviewErrors session={s} onOpen={openProblem} onLog={showLog} />
         {/if}
-        <Preview bind:this={preview} session={s} {contentOrigin} {onJump} {onAction} onKey={onFrameKey} />
+        <Preview
+            bind:this={preview}
+            session={s}
+            {contentOrigin}
+            {onJump}
+            {onAction}
+            onKey={onFrameKey}
+            onMarksHover={(ids, rect) => {
+                // The frame's ids are only looked up: those that are not shown threads are dropped.
+                const shown = ids.filter((id) => s.visibleThreads.some((t) => t.id === id && !t.root.resolved));
+                if (rect && shown.length > 0) hover.over(shown, rect, 'preview');
+                else hover.leave();
+            }}
+        />
     </div>
 {/snippet}
 
@@ -844,6 +869,11 @@
     <div class="dock" bind:this={dockEl}></div>
 
     {#if s.palette}<Palette {commands} onClose={() => (s.palette = false)} />{/if}
+    {#if hover.open}
+        {#await import('#lib/comments/CommentHoverCard.svelte') then { default: CommentHoverCard }}
+            <CommentHoverCard {hover} {ops} />
+        {/await}
+    {/if}
     <TooltipLayer />
     {#if s.lastRevert}
         {#key s.lastRevert.key}

@@ -1,4 +1,5 @@
 import type { editor as Editor, IDisposable, IPosition, languages } from 'monaco-editor/editor/editor.api';
+import type { ViewportRect } from '@yukibana/papers-frame-protocol';
 import type { Anchor, Cursor, Lines, PlacedSuggestion, Presence, Suggestion, TextRange, Thread, User } from '#lib/model/types.ts';
 import type * as Y from 'yjs';
 import { applyTheme, followPageTheme, languageOf, modelUri, monaco, remeasureWhenFontsLoad } from './monaco.ts';
@@ -27,6 +28,9 @@ export interface SourceEditorEvents {
     selectionButton(top: number | null): void;
     /** Go to definition (or a reference) leads to another file: show it at this position. */
     open(file: string, line: number, col: number): void;
+    /** The pointer is on the text of these threads (smallest anchor first), on the line box `at` in the window; or on
+     *  none (`ids` empty, `at` null). `pin` when asked from the keyboard (Ctrl+K Ctrl+I) at the cursor. */
+    hoverThreads(ids: readonly string[], at: ViewportRect | null, pin?: boolean): void;
 }
 
 export interface Diagnostic {
@@ -124,7 +128,20 @@ export class SourceEditor {
                 this.on.selection(s.isEmpty() ? null : { file: f, startLine: s.startLineNumber, endLine: s.endLineNumber, startColumn: s.startColumn, endColumn: s.endColumn });
                 this.placeSelectionButton();
             }),
-            e.onDidScrollChange(() => this.placeSelectionButton()),
+            e.onDidScrollChange(() => {
+                this.placeSelectionButton();
+                this.on.hoverThreads([], null);
+            }),
+            e.onMouseMove(ev => {
+                const f = this.fileOf(e.getModel());
+                const pos = ev.target.position;
+                const el = ev.target.element;
+                const onText = ev.target.type === monaco.editor.MouseTargetType.CONTENT_TEXT && el?.closest('.cm-anchor');
+                if (f === null || pos === null || !onText || !el) return this.on.hoverThreads([], null);
+                const r = el.getBoundingClientRect();
+                this.on.hoverThreads(this.threadsAt(f, pos), { left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+            }),
+            e.onMouseLeave(() => this.on.hoverThreads([], null)),
             e.onMouseDown(ev => {
                 if (ev.target.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) return;
                 const f = this.fileOf(e.getModel());
@@ -147,6 +164,17 @@ export class SourceEditor {
         e.addCommand(K.CtrlCmd | C.KeyZ, () => shown()?.undo(), 'ykSuggesting');
         e.addCommand(K.CtrlCmd | C.KeyY, () => shown()?.redo(), 'ykSuggesting');
         e.addCommand(K.CtrlCmd | K.Shift | C.KeyZ, () => shown()?.redo(), 'ykSuggesting');
+        // Show hover (Ctrl+K Ctrl+I) on commented text opens its comments, pinned; elsewhere Monaco's own hover.
+        e.addCommand(K.chord(K.CtrlCmd | C.KeyK, K.CtrlCmd | C.KeyI), () => {
+            const f = this.fileOf(e.getModel());
+            const pos = e.getPosition();
+            const ids = f === null || pos === null ? [] : this.threadsAt(f, pos);
+            const at = pos === null ? null : e.getScrolledVisiblePosition(pos);
+            if (ids.length === 0 || at === null || pos === null) return void e.getAction('editor.action.showHover')?.run();
+            const d = e.getDomNode()?.getBoundingClientRect();
+            if (!d) return;
+            this.on.hoverThreads(ids, { left: d.left + at.left, top: d.top + at.top, right: d.left + at.left + 8, bottom: d.top + at.top + at.height }, true);
+        });
         this.stopRemeasure = remeasureWhenFontsLoad();
         this.stopTheme = followPageTheme();
         this.disposables.push(this.latexCompletion(), ...this.latexNavigation(), this.opener());
@@ -402,6 +430,18 @@ export class SourceEditor {
     private anchorOf(threadId: string): Range | null {
         const d = this.threadDeco.get(threadId);
         return d ? (this.models.get(d.file)?.getDecorationRange(d.id) ?? null) : null;
+    }
+
+    /** The open threads whose text holds `pos` in file `f`, the one on the least text first. */
+    private threadsAt(f: string, pos: IPosition): string[] {
+        const size = (r: Range): number => (r.endLineNumber - r.startLineNumber) * 10000 + r.endColumn - r.startColumn;
+        return this.threads
+            .flatMap(t => {
+                const r = t.file === f && !t.root.resolved && !t.draft ? this.anchorOf(t.id) : null;
+                return r?.containsPosition(pos) ? [{ id: t.id, n: size(r) }] : [];
+            })
+            .toSorted((a, b) => a.n - b.n)
+            .map(x => x.id);
     }
 
     private threadAt(f: string, pos: IPosition): string | null {

@@ -49,3 +49,31 @@ export function addReply(root: Comment, parentId: string, reply: Comment): Comme
 export function setResolved(root: Comment, id: string, resolved: boolean): Comment {
     return mapTree(root, id, c => (resolved ? resolveAll(c) : { ...c, resolved: false }));
 }
+
+/** Whether `c` is shown: it is not deleted, or a reply under it is shown. A deleted comment with replies stays as
+ *  "Deleted comment" above them, since someone may be answering it in the shared document right now. */
+export function isShown(c: Comment): boolean {
+    return c.deleted !== true || c.replies.some(isShown);
+}
+
+/** The comments under `c` that are shown and not deleted, in reading order (`c` itself not included). */
+export function repliesUnder(c: Comment): Comment[] {
+    const out: Comment[] = [];
+    const go = (x: Comment): void => {
+        if (!isShown(x)) return;
+        if (x.deleted !== true) out.push(x);
+        x.replies.forEach(go);
+    };
+    c.replies.forEach(go);
+    return out;
+}
+
+/** `root` with the text of comment `id` replaced by `body`, marked edited `when`. An unchanged text changes nothing. */
+export function withEdited(root: Comment, id: string, body: string, when: string): Comment {
+    return mapTree(root, id, c => (c.body === body ? c : { ...c, body, edited: when }));
+}
+
+/** `root` with comment `id` deleted: its text and offered replacement gone, its replies kept. */
+export function withDeleted(root: Comment, id: string): Comment {
+    return mapTree(root, id, ({ replacement: _, edited: __, ...c }) => ({ ...c, body: '', deleted: true }));
+}
