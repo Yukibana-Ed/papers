@@ -42,6 +42,24 @@ test.describe('incremental builds', () => {
         expect(urls.some(u => BUSYTEX.test(u))).toBe(false);
     });
 
+    test('the files that loading the paper’s class and packages reads are fetched together, ahead of the engine', async ({ page }) => {
+        // How each file of TeX Live was asked for: together, ahead (fetch), or by the engine when it reached it (a
+        // synchronous request, one at a time).
+        const ahead: string[] = [];
+        const reached: string[] = [];
+        page.on('request', r => {
+            if (!/\/tl-file\/texmf-dist\/tex\//.test(r.url())) return;
+            (r.resourceType() === 'xhr' ? reached : ahead).push(r.url());
+        });
+        await preview(page);
+        // The demo paper loads about 90 class and package files; the engine is left to ask for a few that depend on
+        // options (size11.clo) and on the fonts.
+        expect(ahead.length).toBeGreaterThan(60);
+        expect(reached.length).toBeLessThan(15);
+        // Nothing of the project's other document, the slides.
+        expect(ahead.some(u => u.includes('beamer'))).toBe(false);
+    });
+
     test('with Incremental turned off, the engine that starts again builds', async ({ page }) => {
         await page.addInitScript(() => localStorage.setItem('yk-papers.incremental-build', 'off'));
         const urls = requests(page);

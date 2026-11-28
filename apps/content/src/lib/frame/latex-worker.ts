@@ -2,7 +2,9 @@
 import { Latex, RemoteTree, type Project } from '@yukibana/papers-tex-engine';
 import type { FileContents } from '@yukibana/papers-frame-protocol';
 import { FORMAT_FILE, FORMAT_PATH, PDFTEX_PATH, TL_FILE_PATH } from '#lib/pdftex-assets.ts';
+import recorded from '#lib/tl-follows.json' with { type: 'json' };
 import type { FromLatexWorker, ToLatexWorker } from './latex-messages.ts';
+import { aheadFor, type Follows } from './tl-ahead.ts';
 
 /** Our pdfTeX in a worker of the content frame, keeping the project's LaTeX document built: after each change, the
  *  passes go on from the last snapshot the change did not reach (packages/tex-engine), and each finished pass is sent
@@ -10,7 +12,8 @@ import type { FromLatexWorker, ToLatexWorker } from './latex-messages.ts';
  *
  *  The engine sees a TeX Live installation at `/texlive`: its file database comes with the engine, and each file is
  *  fetched from the store the first time a run reads it, with a synchronous request (the engine cannot wait otherwise),
- *  which the browser's cache answers from then on. */
+ *  which the browser's cache answers from then on. The files that loading the project's class and packages is known
+ *  to read (tl-ahead.ts) are fetched together before that, while the engine itself loads. */
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -49,6 +52,67 @@ function fetchNow(path: string): Uint8Array {
     return new Uint8Array(body);
 }
 
+const FOLLOWS: Follows = recorded;
+/** pdfTeX's map of fonts to their files, from TeX Live's root. */
+const FONT_MAP = 'texmf-var/fonts/map/pdftex/updmap/pdftex.map';
+/** How many requests for files ahead are in flight at most. */
+const AHEAD_AT_ONCE = 32;
+
+/** The files fetched ahead, by path from TeX Live's root, each asked for once: its bytes, or null when the request
+ *  failed (the engine then asks for it itself). */
+const ahead = new Map<string, Promise<Uint8Array | null>>();
+/** Those of them the tree was not given yet. */
+const ungiven = new Set<string>();
+const queue: (() => Promise<void>)[] = [];
+let flying = 0;
+
+function pump(): void {
+    while (flying < AHEAD_AT_ONCE) {
+        const next = queue.shift();
+        if (next === undefined) return;
+        flying++;
+        void next().finally(() => {
+            flying--;
+            pump();
+        });
+    }
+}
+
+/** Starts fetching the files that loading the classes and packages named in the document of `root` reads, apart from
+ *  those already asked for. */
+function fetchAhead(root: string): void {
+    const texts = new Map<string, string>();
+    for (const [path, bytes] of sources) if (/\.(tex|cls|sty|ltx)$/i.test(path)) texts.set(path, decoder.decode(bytes));
+    for (const path of aheadFor(root, texts, FOLLOWS)) {
+        if (ahead.has(path)) continue;
+        ungiven.add(path);
+        ahead.set(
+            path,
+            new Promise(resolve => {
+                queue.push(async () => {
+                    try {
+                        resolve(await download(`${TL_FILE_PATH}${path.split('/').map(encodeURIComponent).join('/')}`));
+                    } catch {
+                        resolve(null);
+                    }
+                });
+            }),
+        );
+    }
+    pump();
+}
+
+/** Gives `tree` every file fetched ahead that it does not have, once those asked for so far have all come. */
+async function giveAhead(tree: RemoteTree): Promise<void> {
+    const paths = [...ungiven];
+    const fetched = await Promise.all(paths.map(p => ahead.get(p) ?? Promise.resolve(null)));
+    paths.forEach((path, i) => {
+        ungiven.delete(path);
+        const bytes = fetched[i];
+        if (bytes !== null && bytes !== undefined && tree.wants(`${ROOT}/${path}`)) tree.give(`${ROOT}/${path}`, bytes);
+    });
+}
+
 interface Engine {
     readonly pdftex: WebAssembly.Module;
     readonly bibtex: WebAssembly.Module;
@@ -56,13 +120,15 @@ interface Engine {
 }
 
 async function load(): Promise<Engine> {
-    const [pdftex, bibtex, format, dist, variable, cnf] = await Promise.all([
+    const [pdftex, bibtex, format, dist, variable, cnf, map] = await Promise.all([
         compile('pdftex.wasm'),
         compile('bibtex8.wasm'),
         download(`${PDFTEX_PATH}${FORMAT_FILE}`),
         download(`${TL_FILE_PATH}texmf-dist/ls-R`),
         download(`${TL_FILE_PATH}texmf-var/ls-R`),
         download(`${TL_FILE_PATH}texmf-dist/web2c/texmf.cnf`),
+        // Every document with a page of text reads the fonts' map.
+        download(`${TL_FILE_PATH}${FONT_MAP}`),
     ]);
     const tree = new RemoteTree(
         new Map([
@@ -73,6 +139,7 @@ async function load(): Promise<Engine> {
             [`${ROOT}/texmf-var/ls-R`, variable],
             [`${ROOT}/texmf-dist/web2c/texmf.cnf`, cnf],
             [`${ROOT}/${FORMAT_PATH}`, format],
+            [`${ROOT}/${FONT_MAP}`, map],
         ]),
         fetchNow,
     );
@@ -157,19 +224,44 @@ async function work(): Promise<void> {
     }
 }
 
+/** The build the frame asked for last, while its files ahead are awaited. */
+let preparing: { readonly id: number; readonly root: string } | null = null;
+/** Whether `start` is waiting for files ahead. */
+let starting = false;
+
 function build(m: Extract<ToLatexWorker, { type: 'build' }>): void {
     apply(m.changes);
+    fetchAhead(m.root);
     if (engine === null) {
         waiting = { ...m, changes: [] };
         return;
     }
+    preparing = { id: m.id, root: m.root };
+    // The engine may be at work on a text that is gone.
+    wanted = false;
+    if (!starting) void start(engine);
+}
+
+/** Starts the build asked for last, once the files fetched ahead for it are in the tree. */
+async function start(loaded: Engine): Promise<void> {
+    starting = true;
+    try {
+        // A build asked for meanwhile may name more: until nothing is left to give.
+        // oxlint-disable-next-line no-await-in-loop -- each round waits for what the round before it left
+        while (ungiven.size > 0) await giveAhead(loaded.tree);
+    } finally {
+        starting = false;
+    }
+    const asked = preparing;
+    preparing = null;
+    if (asked === null) return;
     const today = new Date().toDateString();
     if (latex === null || day !== today) {
         const now = new Date();
         latex = new Latex({
-            pdftex: engine.pdftex,
-            bibtex: engine.bibtex,
-            tree: engine.tree,
+            pdftex: loaded.pdftex,
+            bibtex: loaded.bibtex,
+            tree: loaded.tree,
             program: `${ROOT}/bin/x86_64-linux/pdftex`,
             format: `${ROOT}/${FORMAT_PATH}`,
             time: Math.floor(now.getTime() / 1000),
@@ -177,16 +269,18 @@ function build(m: Extract<ToLatexWorker, { type: 'build' }>): void {
         });
         day = today;
     }
-    current = m.id;
+    current = asked.id;
     wanted = true;
     const project: Project = new Map(sources);
-    latex.set(project, m.root);
+    latex.set(project, asked.root);
     void work();
 }
 
 self.addEventListener('message', (e: MessageEvent<ToLatexWorker>) => {
-    if (e.data.type === 'stop') wanted = false;
-    else build(e.data);
+    if (e.data.type === 'stop') {
+        wanted = false;
+        preparing = null;
+    } else build(e.data);
 });
 
 const t0 = performance.now();
