@@ -33,7 +33,7 @@ on:
         type: boolean
         default: true
       pdftex:
-        description: Upload our pdfTeX's modules
+        description: Upload our pdfTeX's modules, with the LaTeX format they dump from the deployed snapshot
         type: boolean
         default: true
       texlive:
@@ -126,8 +126,16 @@ jobs:
         if: inputs.pdftex
         working-directory: apps/content
         run: |
-          node scripts/pdftex.ts stage "$RUNNER_TEMP/pdftex-br"
-          rclone copy "$RUNNER_TEMP/pdftex-br" "r2:yukibana-papers-assets" --ignore-times --no-update-modtime \
+          # The modules of the locked build, and the format that build dumps from the TeX Live the origin serves now:
+          # a new build gets its format without TeX Live being installed again. PDFTEX_SNAPSHOT names that TeX Live.
+          snapshot=$(sed -n 's/^ *"PDFTEX_SNAPSHOT": "\([A-Za-z0-9._-]*\)".*/\1/p' wrangler.jsonc)
+          origin=https://$(sed -n 's/.*"pattern": "\([a-z0-9.-]*\)".*/\1/p' wrangler.jsonc)
+          if [ -z "$snapshot" ] || [ "$origin" = "https://" ]; then echo "::error::wrangler.jsonc names no PDFTEX_SNAPSHOT or no route"; exit 1; fi
+          node scripts/pdftex.ts format-from "$origin" "$RUNNER_TEMP/pdflatex-deployed.fmt"
+          node scripts/pdftex.ts stage "$RUNNER_TEMP/pdftex-br" "$RUNNER_TEMP/pdflatex-deployed.fmt" "$snapshot"
+          # What is there stays (--ignore-existing): a build's modules never change, and a format that pages already
+          # run with is not replaced by another dump of the same build and snapshot.
+          rclone copy "$RUNNER_TEMP/pdftex-br" "r2:yukibana-papers-assets" --ignore-existing --no-update-modtime \
             --header-upload "Content-Encoding: br" --header-upload "Cache-Control: public, max-age=31536000, immutable" \
             --transfers 8 --stats-one-line --stats 30s
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FORMAT_FILE, PDFTEX_BUILD, pdftexAssetKey } from '#lib/pdftex-assets.ts';
+import { FORMAT_FILE, PDFTEX_BUILD, pdftexAssetKey, pdftexUrl, requestedBuild } from '#lib/pdftex-assets.ts';
 
 describe("our pdfTeX's assets", () => {
     it('are the modules of one build, and a format of that build and one snapshot', () => {
@@ -9,8 +9,18 @@ describe("our pdfTeX's assets", () => {
         expect(pdftexAssetKey('../secret', '2026-11-28')).toBeNull();
     });
 
-    it('name the build that packages/pdftex-wasm makes', async () => {
+    it('are asked for by build, and a page from before that gets the first build', () => {
+        expect(pdftexAssetKey('pdftex.wasm', '2026-11-28', '1.40.29-yb.7')).toBe('pdftex/1.40.29-yb.7/pdftex.wasm');
+        expect(requestedBuild(new URL(pdftexUrl('pdftex.wasm'), 'https://x.test').searchParams)).toBe(PDFTEX_BUILD);
+        expect(requestedBuild(new URLSearchParams())).toBe('1.40.29-yb.1');
+        expect(requestedBuild(new URLSearchParams({ build: '../x' }))).toBeNull();
+    });
+
+    it('name a build that packages/pdftex-wasm has made: the one it makes now, or one before it while the next is released', async () => {
         const { default: upstream } = await import('../../../packages/pdftex-wasm/upstream.json', { with: { type: 'json' } });
-        expect(PDFTEX_BUILD).toBe(`${upstream.version}-yb.${upstream.build}`);
+        const [version, build] = PDFTEX_BUILD.split('-yb.');
+        expect(version).toBe(upstream.version);
+        expect(Number(build)).toBeGreaterThanOrEqual(1);
+        expect(Number(build)).toBeLessThanOrEqual(upstream.build);
     });
 });

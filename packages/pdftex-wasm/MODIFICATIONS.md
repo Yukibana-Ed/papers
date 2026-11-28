@@ -11,10 +11,15 @@ typeset from the last place the edit did not reach, with the same bytes as a run
 - `patches/0001-pause-at-the-main-loop.patch` (pdftex.web, 7 lines). At the head of its main loop, `main_control`
   asks the host whether to pause (`inc_tick`, every 256 turns and after each page), and when it is entered for a
   paused run it goes on at the loop head instead of starting the job. `pdf_ship_out` tells the host the number of each
-  page it ships (`inc_page`). Nothing else of the engine is changed: what it typesets and writes is upstream's.
+  page it ships (`inc_page`). Nothing else of the engine is changed by us: what it typesets and writes is upstream's.
 - `patches/0002-kpathsea-asks-the-host.patch` (kpathsea, under `INC_HOST`, 2 files). Whether a path is a file or a
   directory is asked from the host without the file's size or times (`dir.c`, `readable.c`), so that a run does not
   depend on the length of a file it only looked for. kpathsea's searches are upstream's.
+- `patches/0003-pdfdest-dimensions-are-zero-unless-fitr.patch` (pdftex.web, 5 lines). Upstream's own fix, from after
+  the release these sources are (TeX Live r81329, https://github.com/TeX-Live/texlive-source/issues/103): `\pdfdest`
+  sets the dimensions of a destination that is not `fitr` to zero. Without it, under `\pdfsetmatrix` (hyperref
+  anchors in `\scalebox`, `\rotatebox` or adjustbox) such a destination moved by whatever its node's memory held
+  before. This patch goes when the pinned sources have the fix.
 - `src/host.c` answers the C library's file system calls from the host's imports, and its local time is the host's
   (`localtime`, `mktime`: the C library of a standalone module knows only UTC, and `\today` is local); `src/inc.c` is the pause itself
   (a `longjmp` out of the main loop to the host's call) and the calls `inc_main`, `inc_resume` and `inc_finish`;
