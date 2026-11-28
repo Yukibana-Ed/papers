@@ -131,6 +131,8 @@ export class Viewer {
     #presence: readonly PreviewPresence[] = [];
     #cursor: SourcePoint | null = null;
     #renderTimer = 0;
+    /** Whether the shown build is one no later pass of the same build replaces. */
+    #settled = true;
     #selFrame = 0;
     #pointerDown: { x: number; y: number } | null = null;
     #printing = false;
@@ -199,7 +201,7 @@ export class Viewer {
         // selection made before the new text layer swaps in would be lost with the old one).
         await Promise.all(this.#pages.map(p => p.rendering ?? Promise.resolve()));
         if (this.#task !== task) return;
-        this.#column.dataset['sync'] = String(++this.#syncs);
+        if (this.#settled) this.#column.dataset['sync'] = String(++this.#syncs);
         this.#drawOverlays();
         // In development and under a browser test only: the maps, the pages and their glyphs with ink boxes, for the
         // sync-accuracy probe and the glyph test to measure.
@@ -250,9 +252,10 @@ export class Viewer {
 
     /** Shows a new build. Precondition: `pdf` is a complete PDF, and `exact`, when given, is the sync to the word of
      *  that very build (a Typst build's, from the compiler); without it the sync to the word is made by aligning the
-     *  build's words with the sources. Resolves once the new pages are laid out and SyncTeX is in use; the pages in
-     *  view draw after that. */
-    async show(pdf: Uint8Array, sync: SourceMap | null, exact: PreciseMap | null = null): Promise<void> {
+     *  build's words with the sources. `settled` is false for a pass that the same build will replace with a later
+     *  one (browser tests are told only of a settled build that it is ready). Resolves once the new pages are laid out
+     *  and SyncTeX is in use; the pages in view draw after that. */
+    async show(pdf: Uint8Array, sync: SourceMap | null, exact: PreciseMap | null = null, settled = true): Promise<void> {
         const task = getDocument({ data: pdf.slice() });
         const doc = await task.promise;
         const proxies = await Promise.all(Array.from({ length: doc.numPages }, (_, i) => doc.getPage(i + 1)));
@@ -261,6 +264,7 @@ export class Viewer {
         this.#pdf = pdf.slice();
         this.#sync = sync;
         this.#exact = exact;
+        this.#settled = settled;
         if (exact !== null) this.#precise = exact;
         // Reuse the page elements that exist; add or remove the difference.
         while (this.#pages.length > proxies.length) {
