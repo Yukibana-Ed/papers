@@ -6,11 +6,13 @@ import { openDemo } from '../support.ts';
 
 type Box = { x: number; y: number; width: number; height: number };
 
-/** Opens the demo and waits for the first page's text layer. */
+/** Opens the demo and waits for the first page's text layer of the finished build, drawn (an earlier pass, shown
+ *  while the build goes on, has "[?]" where the citations will be). */
 async function preview(page: Page): Promise<FrameLocator> {
     await openDemo(page);
     const frame = page.frameLocator('iframe.pv-frame');
     await expect(frame.locator('.pv-page .textLayer span').first()).toBeVisible({ timeout: 170_000 });
+    await expect(frame.locator('.pv-pages[data-sync]')).toBeAttached({ timeout: 170_000 });
     return frame;
 }
 
