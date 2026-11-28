@@ -12,6 +12,8 @@ export class CommentHover {
     ids = $state<readonly string[]>([]);
     /** The mark's box on the line under the pointer, in the app's viewport. */
     anchor = $state<ViewportRect>({ left: 0, top: 0, right: 0, bottom: 0 });
+    /** Where along the line the pointer was when the card opened (the app's viewport x): the card opens there. */
+    x = $state(0);
     /** Clicked in, focused or opened from the keyboard: stays until Escape, a click elsewhere, or Open. */
     pinned = $state(false);
     /** Whether the pointer is over the card. */
@@ -25,8 +27,8 @@ export class CommentHover {
         return this.ids.length > 0;
     }
 
-    /** The pointer is on the marks of `ids` (smallest first) at `anchor`, in `source` ('editor' or 'preview'). */
-    over(ids: readonly string[], anchor: ViewportRect, source: string): void {
+    /** The pointer is at `x` on the marks of `ids` (smallest first) at `anchor`, in `source` ('editor' or 'preview'). */
+    over(ids: readonly string[], anchor: ViewportRect, source: string, x = anchor.left): void {
         if (ids.length === 0) return this.leave();
         const key = `${ids.join(' ')}@${source}`;
         clearTimeout(this.#hideT);
@@ -41,7 +43,7 @@ export class CommentHover {
         this.#pending = key;
         this.#showT = setTimeout(() => {
             this.#showT = undefined;
-            this.show(ids, anchor, key);
+            this.show(ids, anchor, key, x);
         }, HOVER_DELAY);
     }
 
@@ -60,9 +62,10 @@ export class CommentHover {
         }
     }
 
-    /** Opens the card on `ids` at `anchor` now. */
-    show(ids: readonly string[], anchor: ViewportRect, key = ids.join(' ')): void {
+    /** Opens the card on `ids` at `anchor` now, at `x` along the line. */
+    show(ids: readonly string[], anchor: ViewportRect, key = ids.join(' '), x = anchor.left): void {
         this.#key = key;
+        this.x = x;
         this.#pending = '';
         this.anchor = anchor;
         this.ids = ids;
