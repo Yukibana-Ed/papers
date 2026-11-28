@@ -23,6 +23,11 @@ describe('guards', () => {
         expect(isFrameMessage({ type: 'marks-hover', ids: ['t1', 't2'], rect: { left: 1, top: 2, right: 3, bottom: 4 }, x: 2 })).toBe(true);
         expect(isFrameMessage({ type: 'marks-hover', ids: [], rect: null, x: 0 })).toBe(true);
         expect(isFrameMessage({ type: 'marks-hover', ids: [], rect: null })).toBe(false);
+        expect(isFrameMessage({ type: 'open', url: 'https://doi.org/10.1145/359576.359579' })).toBe(true);
+        expect(isFrameMessage({ type: 'open', url: 'mailto:a@b.org' })).toBe(true);
+        expect(isFrameMessage({ type: 'open', url: 'javascript:alert(1)' })).toBe(false);
+        expect(isFrameMessage({ type: 'open', url: 'file:///etc/passwd' })).toBe(false);
+        expect(isFrameMessage({ type: 'open', url: 'not a url' })).toBe(false);
         expect(isAppMessage({ type: 'lsp-start', server: 'tinymist' })).toBe(true);
         for (const mode of ['follow', 'jump', 'stay']) expect(isAppMessage({ type: 'reveal', at: { file: 'a.tex', line: 1 }, mode })).toBe(true);
         expect(isAppMessage({ type: 'reveal', at: { file: 'a.tex', line: 1 }, mode: 'leap' })).toBe(false);

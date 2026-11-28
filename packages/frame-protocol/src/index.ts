@@ -159,6 +159,9 @@ export type FrameMessage =
     /** The pointer, at `x`, is over the marks of these comments (`ids`, the marks' own ids, smallest mark first), in
      *  the box `rect` (the frame's viewport pixels); or over none (`ids` empty, `rect` null). Sent when that changes. */
     | { readonly type: 'marks-hover'; readonly ids: readonly string[]; readonly rect: ViewportRect | null; readonly x: number }
+    /** Ctrl+click on a web link of the document, or a preview's button for a cited work: open `url` in a new tab. Only
+     *  http, https and mailto addresses (`isOpenableUrl`). */
+    | { readonly type: 'open'; readonly url: string }
     /** The person zoomed in the frame (a pinch, Ctrl with the wheel): the zoom on top of fitting the pane's width that
      *  the frame now shows, 0.5 to 4. */
     | { readonly type: 'zoomed'; readonly zoom: number }
@@ -359,6 +362,8 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
             const rect = x['rect'];
             return Array.isArray(ids) && ids.length <= 64 && ids.every(isString) && (rect === null || isViewportRect(rect)) && isNumber(x['x']);
         }
+        case 'open':
+            return isString(x['url']) && isOpenableUrl(x['url']);
         case 'scale':
             return isNumber(x['scale']) && x['scale'] > 0;
         case 'zoomed':
@@ -372,6 +377,14 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
         default:
             return false;
     }
+}
+
+/** Whether `url` is an address a document's link may open in a new tab: http, https or mailto, at most 4096
+ *  characters. */
+export function isOpenableUrl(url: string): boolean {
+    if (url.length > 4096 || !URL.canParse(url)) return false;
+    const p = new URL(url).protocol;
+    return p === 'https:' || p === 'http:' || p === 'mailto:';
 }
 
 /** Whether `x` is exactly one of `AppMessage`'s shapes: every field is checked, not only `type`. */

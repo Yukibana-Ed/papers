@@ -306,3 +306,166 @@ body {
         break-after: auto;
     }
 }
+
+/* Links of the document: a tint over the one under the pointer; with Ctrl (⌘) held, a click follows it. */
+.pv-link-hover {
+    position: absolute;
+    border-radius: 2px;
+    background: color-mix(in oklab, var(--yk-accent) 12%, transparent);
+    box-shadow: inset 0 -1px 0 color-mix(in oklab, var(--yk-accent) 60%, transparent);
+}
+.pv-scroll.pv-on-link.pv-following,
+.pv-scroll.pv-on-link.pv-following .textLayer span {
+    cursor: pointer;
+}
+
+/* What a link points to, in a card under it. */
+.pv-link-card {
+    position: fixed;
+    z-index: 30;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    background: var(--yk-surface);
+    border: 1px solid var(--yk-line);
+    border-radius: var(--yk-radius-md);
+    box-shadow:
+        0 12px 32px -8px oklch(20% 0.02 260 / 0.22),
+        0 2px 6px oklch(20% 0.02 260 / 0.08);
+    font-family: var(--yk-font-family-body);
+    font-size: var(--yk-font-size-sm);
+    color: var(--yk-ink);
+    animation: pv-link-pop 0.12s var(--yk-motion-ease, ease-out);
+}
+.pv-link-card[hidden] {
+    display: none;
+}
+@keyframes pv-link-pop {
+    from {
+        opacity: 0;
+        transform: translateY(-2px);
+    }
+}
+.pv-link-body {
+    min-width: 220px;
+    overflow: auto;
+}
+.pv-link-pic {
+    display: block;
+    /* Paper stays white, as on the pages. */
+    background: #fff;
+}
+.pv-link-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 3px 4px 3px 8px;
+    border-top: 1px solid var(--yk-line);
+    background: var(--yk-sunken);
+}
+.pv-link-where {
+    flex: 1;
+    color: var(--yk-soft);
+    font-size: var(--yk-font-size-xs);
+    font-variant-numeric: tabular-nums;
+}
+.pv-link-tabs {
+    display: flex;
+    gap: 2px;
+}
+.pv-link-tab {
+    border: 0;
+    background: transparent;
+    color: var(--yk-soft);
+    font: inherit;
+    font-size: var(--yk-font-size-xs);
+    padding: 2px 7px;
+    border-radius: var(--yk-radius-sm);
+    cursor: pointer;
+}
+.pv-link-tab:hover {
+    color: var(--yk-ink);
+}
+.pv-link-tab[aria-selected='true'] {
+    background: var(--yk-surface);
+    color: var(--yk-ink);
+    box-shadow: 0 0 0 1px var(--yk-line);
+}
+.pv-link-url {
+    padding: 6px 10px;
+    max-width: 360px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--yk-accent-strong);
+}
+.pv-link-none {
+    padding: 10px 14px;
+    color: var(--yk-soft);
+}
+.pv-link-src {
+    width: 380px;
+    cursor: pointer;
+}
+.pv-link-file {
+    padding: 5px 10px 0;
+    color: var(--yk-soft);
+    font-size: var(--yk-font-size-xs);
+}
+.pv-link-src pre {
+    margin: 4px 0 6px;
+    font-family: var(--yk-font-family-mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    overflow: hidden;
+}
+.pv-src-line {
+    display: block;
+    padding: 0 10px;
+    white-space: pre;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.pv-src-line.is-target {
+    background: var(--yk-accent-bg);
+}
+.pv-link-entry {
+    width: 340px;
+    padding: 9px 11px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.pv-entry-authors,
+.pv-entry-venue {
+    color: var(--yk-soft);
+}
+.pv-entry-title {
+    font-weight: var(--yk-font-weight-semibold);
+    line-height: 1.35;
+}
+.pv-entry-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+.pv-entry-open {
+    border: 1px solid var(--yk-line);
+    background: var(--yk-surface);
+    color: var(--yk-ink);
+    font: inherit;
+    font-size: var(--yk-font-size-xs);
+    padding: 2px 8px;
+    border-radius: var(--yk-radius-pill);
+    cursor: pointer;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.pv-entry-open:hover {
+    border-color: var(--yk-line-strong);
+}

@@ -1,4 +1,4 @@
-import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentLoadingTask, type PDFPageProxy } from 'pdfjs-dist';
+import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist';
 // Vite's `?url` import: the worker's own URL, emitted as an asset. The import plugin cannot see Vite's default export.
 // oxlint-disable-next-line import/default
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -24,6 +24,8 @@ interface CharAt {
     readonly y: number;
 }
 import { lineBeside, lineOf, mergeLineRects, nearestBox, type Rect } from '#lib/rects.ts';
+import { linkAt, openable, type PageLink } from '#lib/links.ts';
+import { LinkPreviews } from './link-preview.ts';
 import type { PageText, SourceMap } from '#lib/sourcemap.ts';
 import type { PageBox } from '@yukibana/papers-tex';
 
@@ -67,6 +69,8 @@ export interface ViewerEvents {
     /** The pointer moved onto the marks `ids` (smallest first) in `rect` (viewport pixels), or off every mark (`ids`
      *  empty, `rect` null). */
     readonly marksHover: (ids: readonly string[], rect: ViewportRect | null, x: number) => void;
+    /** Open this web address (http, https or mailto) in a new tab: the frame may not open windows itself. */
+    readonly open: (url: string) => void;
 }
 
 interface PageView {
@@ -83,6 +87,8 @@ interface PageView {
     /** The scale the canvas was last drawn at, or 0 when it shows an older build. */
     drawn: number;
     rendering: Promise<void> | null;
+    /** The page's links, once read from its annotations. */
+    links: readonly PageLink[];
 }
 
 /** The file name a build is saved under when asked to save it as `name`: the last part of `name` without characters
@@ -106,6 +112,7 @@ export class Viewer {
     readonly #events: ViewerEvents;
     /** The shown build's loading task, which owns its document. */
     #task: PDFDocumentLoadingTask | null = null;
+    #doc: PDFDocumentProxy | null = null;
     #sync: SourceMap | null = null;
     /** The sync to the word, over `#sync`, once the shown build's text is read; null until then or without sources. */
     #precise: PreciseMap | null = null;
@@ -127,6 +134,11 @@ export class Viewer {
     #markBoxes: { readonly id: string; readonly el: HTMLElement }[] = [];
     /** The marks the pointer was last said to be over, joined; '' for none. */
     #hovered = '';
+    readonly #previews: LinkPreviews;
+    /** The link under the pointer, with its page, and the box drawn over it. */
+    #overLink: { link: PageLink; page: number; el: HTMLDivElement } | null = null;
+    /** Where the view was before each link followed (scroll offsets), for going back. */
+    #back: { top: number; left: number }[] = [];
     #mirror: SourceLines | null = null;
     #presence: readonly PreviewPresence[] = [];
     #cursor: SourcePoint | null = null;
@@ -160,8 +172,22 @@ export class Viewer {
         scroller.addEventListener('gesturechange', this.#onGesture);
         scroller.addEventListener('pointerdown', this.#onPointerDown);
         scroller.addEventListener('pointermove', this.#onPointerMove, { passive: true });
-        scroller.addEventListener('pointerleave', () => this.#hover([], null));
-        scroller.addEventListener('scroll', () => this.#hover([], null), { passive: true });
+        scroller.addEventListener('pointerleave', () => {
+            this.#hover([], null);
+            this.#offLink();
+        });
+        scroller.addEventListener(
+            'scroll',
+            () => {
+                this.#hover([], null);
+                this.#offLink();
+                this.#previews.hideNow();
+            },
+            { passive: true },
+        );
+        scroller.addEventListener('auxclick', e => {
+            if (e.button === 3) this.back();
+        });
         scroller.addEventListener('click', this.#onClick);
         // The third press would select the page's whole text before the click selects the line.
         scroller.addEventListener('mousedown', e => {
@@ -169,6 +195,24 @@ export class Viewer {
         });
         document.addEventListener('selectionchange', this.#onSelectionChange);
         document.addEventListener('keydown', this.#onKeydown);
+        document.addEventListener('keydown', this.#onLinkKey);
+        document.addEventListener('keyup', this.#onLinkKey);
+        this.#previews = new LinkPreviews({
+            doc: () => this.#doc,
+            page: n => this.#pages[n - 1]?.proxy ?? null,
+            sources: () => this.#sources,
+            sourceAt: (n, x, y) => {
+                const exact = this.#precise?.pointToSource(n, x, y) ?? null;
+                if (exact !== null) return { file: exact.file, line: exact.line, column: exact.column };
+                const hit = this.#sync?.backward(n, x, y) ?? null;
+                return hit === null ? null : { file: hit.file, line: hit.line, column: null };
+            },
+            linkText: (n, b) => this.#textIn(n, b),
+            jump: at => this.#events.jump(at, null),
+            open: url => {
+                if (openable(url)) this.#events.open(url);
+            },
+        });
     }
 
     /** Replaces the source map of the shown build (a Typst build's, made from the text layer after `show`). */
@@ -261,6 +305,10 @@ export class Viewer {
         const proxies = await Promise.all(Array.from({ length: doc.numPages }, (_, i) => doc.getPage(i + 1)));
         const old = this.#task;
         this.#task = task;
+        this.#doc = doc;
+        this.#offLink();
+        this.#previews.reset();
+        this.#back = [];
         this.#pdf = pdf.slice();
         this.#sync = sync;
         this.#exact = exact;
@@ -280,11 +328,14 @@ export class Viewer {
                 existing.width = vp.width;
                 existing.height = vp.height;
                 existing.drawn = 0;
+                existing.links = [];
+                void this.#readLinks(existing);
                 return;
             }
             const view = this.#createPage(proxy, vp.width, vp.height, i + 1);
             this.#pages.push(view);
             this.#column.append(view.el);
+            void this.#readLinks(view);
         });
         this.#relayout();
         this.#drawOverlays();
@@ -376,7 +427,7 @@ export class Viewer {
         const decor = document.createElement('div');
         decor.className = 'pv-decor';
         el.append(canvas, marks, sel, text, decor);
-        return { el, canvas, marks, sel, text, decor, proxy, width, height, drawn: 0, rendering: null };
+        return { el, canvas, marks, sel, text, decor, proxy, width, height, drawn: 0, rendering: null, links: [] };
     }
 
     /** The user's zoom on top of fitting the width, clamped to 0.5–4. */
@@ -585,7 +636,11 @@ export class Viewer {
 
     /** Which marks are under the pointer: each box is tested by its place on screen, since marks sit under the text. */
     readonly #onPointerMove = (e: PointerEvent): void => {
-        if (e.pointerType === 'touch' || e.buttons !== 0) return this.#hover([], null);
+        if (e.pointerType === 'touch' || e.buttons !== 0) {
+            this.#offLink();
+            return this.#hover([], null);
+        }
+        this.#linkHover(e);
         const hits = new Map<string, DOMRect>();
         for (const b of this.#markBoxes) {
             const r = b.el.getBoundingClientRect();
@@ -602,6 +657,126 @@ export class Viewer {
         if (key === this.#hovered) return;
         this.#hovered = key;
         this.#events.marksHover(ids, rect, x);
+    }
+
+    // --- links ---------------------------------------------------------------------------------------------------------
+
+    /** Reads `view`'s links from its page's annotations: the PDF's own, so the preview has exactly the links the
+     *  exported PDF has (a LaTeX document without hyperref has none). */
+    async #readLinks(view: PageView): Promise<void> {
+        const proxy = view.proxy;
+        const annotations: unknown[] = await proxy.getAnnotations({ intent: 'display' }).catch(() => []);
+        if (view.proxy !== proxy) return;
+        const vp = proxy.getViewport({ scale: 1 });
+        const links: PageLink[] = [];
+        for (const a of annotations) {
+            if (typeof a !== 'object' || a === null || !('subtype' in a) || a.subtype !== 'Link' || !('rect' in a) || !Array.isArray(a.rect)) continue;
+            const [ax, ay, bx, by] = a.rect.map(Number);
+            if (ax === undefined || ay === undefined || bx === undefined || by === undefined) continue;
+            const [x1, y1]: number[] = vp.convertToViewportPoint(ax, ay);
+            const [x2, y2]: number[] = vp.convertToViewportPoint(bx, by);
+            if (x1 === undefined || y1 === undefined || x2 === undefined || y2 === undefined) continue;
+            const url = 'url' in a && typeof a.url === 'string' ? a.url : null;
+            const dest = 'dest' in a && (typeof a.dest === 'string' || Array.isArray(a.dest)) ? (a.dest as string | unknown[]) : null;
+            if (url === null && dest === null) continue;
+            links.push({ box: { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) }, url, dest });
+        }
+        view.links = links;
+        // For browser tests: how many links the page has.
+        view.el.dataset['links'] = String(links.length);
+    }
+
+    /** The link under the viewport point (`x`, `y`), with its page number, or null. */
+    #linkUnder(x: number, y: number): { link: PageLink; page: number; view: PageView } | null {
+        const s = this.scale;
+        for (const [i, view] of this.#pages.entries()) {
+            if (view.links.length === 0) continue;
+            const r = view.el.getBoundingClientRect();
+            if (x < r.left || x > r.right || y < r.top || y > r.bottom) continue;
+            const link = linkAt(view.links, (x - r.left) / s, (y - r.top) / s);
+            return link === null ? null : { link, page: i + 1, view };
+        }
+        return null;
+    }
+
+    /** Marks the link under the pointer and asks for its preview; Ctrl (⌘) shows that a click would follow it. */
+    #linkHover(e: PointerEvent): void {
+        this.#scroller.classList.toggle('pv-following', e.ctrlKey || e.metaKey);
+        const at = this.#linkUnder(e.clientX, e.clientY);
+        if (at === null) return this.#offLink();
+        if (this.#overLink?.link !== at.link) {
+            this.#offLink();
+            const el = box(at.link.box, this.scale, 'pv-link-hover', 1);
+            at.view.decor.append(el);
+            this.#overLink = { link: at.link, page: at.page, el };
+            this.#scroller.classList.add('pv-on-link');
+        }
+        this.#previews.enter(at.link, at.page, this.#overLink.el.getBoundingClientRect(), e.clientX);
+    }
+
+    #offLink(): void {
+        if (this.#overLink === null) return;
+        this.#overLink.el.remove();
+        this.#overLink = null;
+        this.#scroller.classList.remove('pv-on-link');
+        this.#previews.leave();
+    }
+
+    readonly #onLinkKey = (e: KeyboardEvent): void => {
+        if (e.key === 'Control' || e.key === 'Meta') this.#scroller.classList.toggle('pv-following', e.type === 'keydown');
+        if (e.type !== 'keydown') return;
+        if (e.key === 'Escape' && this.#previews.visible) this.#previews.hideNow();
+        else if (e.key === 'ArrowLeft' && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && this.#back.length > 0) {
+            e.preventDefault();
+            this.back();
+        }
+    };
+
+    /** The text of page `n` that lies in `b` (PDF points from the page's top-left), from its text layer. */
+    #textIn(n: number, b: Rect): string {
+        const view = this.#pages[n - 1];
+        if (view === undefined) return '';
+        const r = view.el.getBoundingClientRect();
+        const s = this.scale;
+        const out: string[] = [];
+        for (const run of textRuns(view.el)) {
+            const t = run.box;
+            const x = (t.left + t.right) / 2 - r.left;
+            const y = (t.top + t.bottom) / 2 - r.top;
+            if (x >= b.x * s - 2 && x <= (b.x + b.width) * s + 2 && y >= b.y * s - 2 && y <= (b.y + b.height) * s + 2) out.push(run.text.data);
+        }
+        return out.join(' ');
+    }
+
+    /** Follows `link` of page `n`: a web address opens in a new tab; a place in the document is scrolled to, a third
+     *  of the way down the view, and what is there flashes. Alt+← (`back`) returns. */
+    async #follow(link: PageLink, n: number): Promise<void> {
+        this.#previews.hideNow();
+        if (link.url !== null) {
+            if (openable(link.url)) this.#events.open(link.url);
+            return;
+        }
+        const target = await this.#previews.target(link, n);
+        const view = target === null ? undefined : this.#pages[target.place.page - 1];
+        if (target === null || view === undefined) return;
+        const s = this.scale;
+        this.#back.push({ top: this.#scroller.scrollTop, left: this.#scroller.scrollLeft });
+        if (this.#back.length > 100) this.#back.shift();
+        const y = target.place.y ?? 0;
+        const behavior = document.visibilityState === 'visible' ? 'smooth' : 'instant';
+        this.#scroller.scrollTo({ top: view.el.offsetTop + y * s - this.#scroller.clientHeight / 3, behavior });
+        const region = await this.#previews.region(target, target.kind === 'figure' ? 'figure' : 'page');
+        const flash = region === null ? { x: 0, y, width: view.width, height: 14 } : target.kind === 'figure' ? region : { ...region, height: Math.min(region.height, 28) };
+        const f = box(flash, s, 'pv-flash', 3);
+        view.marks.append(f);
+        f.addEventListener('animationend', () => f.remove());
+    }
+
+    /** Back to where the view was before the last link followed; nothing when no link was followed. */
+    back(): void {
+        const at = this.#back.pop();
+        if (at === undefined) return;
+        this.#scroller.scrollTo({ top: at.top, left: at.left, behavior: document.visibilityState === 'visible' ? 'smooth' : 'instant' });
     }
 
     // --- overlays ------------------------------------------------------------------------------------------------------
@@ -876,6 +1051,15 @@ export class Viewer {
     };
 
     #onClick = (e: MouseEvent): void => {
+        if ((e.ctrlKey || e.metaKey) && e.detail === 1) {
+            const at = this.#linkUnder(e.clientX, e.clientY);
+            if (at !== null) {
+                e.preventDefault();
+                window.getSelection()?.removeAllRanges();
+                void this.#follow(at.link, at.page);
+                return;
+            }
+        }
         if (e.detail === 3) {
             this.#selectLineAt(e.clientX, e.clientY);
             return;
@@ -1255,6 +1439,9 @@ export class Viewer {
         this.#resize.disconnect();
         document.removeEventListener('selectionchange', this.#onSelectionChange);
         document.removeEventListener('keydown', this.#onKeydown);
+        document.removeEventListener('keydown', this.#onLinkKey);
+        document.removeEventListener('keyup', this.#onLinkKey);
+        this.#previews.hideNow();
         void this.#task?.destroy();
     }
 }
