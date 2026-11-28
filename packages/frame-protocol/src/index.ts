@@ -122,6 +122,14 @@ export type LanguageServer = 'tinymist';
 /** The actions of the preview's selection toolbar. */
 export type SelectionAction = 'comment' | 'suggest' | 'source';
 
+/** A box in a window's viewport, in CSS pixels. */
+export interface ViewportRect {
+    readonly left: number;
+    readonly top: number;
+    readonly right: number;
+    readonly bottom: number;
+}
+
 /** What the frame sends the app. */
 export type FrameMessage =
     /** A build finished. `ok` false keeps the last good pages on screen. */
@@ -148,6 +156,9 @@ export type FrameMessage =
     | { readonly type: 'selection'; readonly lines: SourceLines | null; readonly text: string }
     | { readonly type: 'action'; readonly action: SelectionAction; readonly lines: SourceLines; readonly text: string }
     | { readonly type: 'centre'; readonly at: SourcePoint | null }
+    /** The pointer is over the marks of these comments (`ids`, the marks' own ids, smallest mark first), in the box
+     *  `rect` (the frame's viewport pixels); or over none (`ids` empty, `rect` null). Sent when that changes. */
+    | { readonly type: 'marks-hover'; readonly ids: readonly string[]; readonly rect: ViewportRect | null }
     /** The person zoomed in the frame (a pinch, Ctrl with the wheel): the zoom on top of fitting the pane's width that
      *  the frame now shows, 0.5 to 4. */
     | { readonly type: 'zoomed'; readonly zoom: number }
@@ -225,6 +236,9 @@ function arrayOf(x: unknown, item: (y: unknown) => boolean): boolean {
     return Array.isArray(x) && x.every(item);
 }
 
+function isViewportRect(x: unknown): x is ViewportRect {
+    return isRecord(x) && isNumber(x['left']) && isNumber(x['top']) && isNumber(x['right']) && isNumber(x['bottom']);
+}
 function isPoint(x: unknown): x is SourcePoint {
     return isRecord(x) && isString(x['file']) && isLine(x['line']) && (x['column'] === undefined || isLine(x['column']));
 }
@@ -340,6 +354,11 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
             return oneOf(x['action'], 'comment', 'suggest', 'source') && isLines(x['lines']) && isString(x['text']);
         case 'centre':
             return x['at'] === null || isPoint(x['at']);
+        case 'marks-hover': {
+            const ids = x['ids'];
+            const rect = x['rect'];
+            return Array.isArray(ids) && ids.length <= 64 && ids.every(isString) && (rect === null || isViewportRect(rect));
+        }
         case 'scale':
             return isNumber(x['scale']) && x['scale'] > 0;
         case 'zoomed':

@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { FrameMessage, LanguageServer, PreviewMark, SelectionAction, SourceLines, SourcePoint } from '@yukibana/papers-frame-protocol';
+    import type { FrameMessage, LanguageServer, PreviewMark, SelectionAction, SourceLines, SourcePoint, ViewportRect } from '@yukibana/papers-frame-protocol';
     import type { Session } from '#lib/session.svelte.ts';
     import { onDestroy } from 'svelte';
     import { RunnerClient } from '#lib/runner/client.ts';
@@ -14,12 +14,15 @@
         onJump,
         onAction,
         onKey,
+        onMarksHover,
     }: {
         session: Session;
         contentOrigin: string;
         onJump: (at: SourcePoint, word: string | null) => void;
         onAction: (action: SelectionAction, lines: SourceLines, text: string) => void;
         onKey: (m: Extract<FrameMessage, { type: 'key' }>) => void;
+        /** The pointer is on the marks `ids` in `rect` (the app's viewport), or on none (`rect` null). */
+        onMarksHover: (ids: readonly string[], rect: ViewportRect | null) => void;
     } = $props();
 
     /** The zoom the frame last said the person set there, until the session's zoom is another. */
@@ -74,6 +77,12 @@
             case 'action':
                 onAction(m.action, m.lines, m.text);
                 break;
+            case 'marks-hover': {
+                const f = frame?.getBoundingClientRect();
+                const r = m.rect;
+                onMarksHover(m.ids, f && r ? { left: f.left + r.left, top: f.top + r.top, right: f.left + r.right, bottom: f.top + r.bottom } : null);
+                break;
+            }
             case 'centre':
                 centreWaiter?.(m.at);
                 centreWaiter = null;

@@ -25,6 +25,8 @@ function isComment(x: unknown, depth: number): x is Comment {
         typeof x['resolved'] === 'boolean' &&
         typeof x['body'] === 'string' &&
         optional(x['replacement'], 'string') &&
+        optional(x['edited'], 'string') &&
+        (x['deleted'] === undefined || x['deleted'] === true) &&
         Array.isArray(x['replies']) &&
         x['replies'].every(r => isComment(r, depth + 1))
     );

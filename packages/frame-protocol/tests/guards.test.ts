@@ -20,6 +20,8 @@ describe('guards', () => {
         expect(isFrameMessage({ type: 'built', ok: true, pages: 2, ms: 10, diagnostics: [{ file: 'a.tex', line: 3, severity: 'error', message: 'x' }] })).toBe(true);
         expect(isFrameMessage({ type: 'jump', at: { file: 'a.tex', line: 1 }, word: null })).toBe(true);
         expect(isFrameMessage({ type: 'selection', lines: null, text: '' })).toBe(true);
+        expect(isFrameMessage({ type: 'marks-hover', ids: ['t1', 't2'], rect: { left: 1, top: 2, right: 3, bottom: 4 } })).toBe(true);
+        expect(isFrameMessage({ type: 'marks-hover', ids: [], rect: null })).toBe(true);
         expect(isAppMessage({ type: 'lsp-start', server: 'tinymist' })).toBe(true);
         for (const mode of ['follow', 'jump', 'stay']) expect(isAppMessage({ type: 'reveal', at: { file: 'a.tex', line: 1 }, mode })).toBe(true);
         expect(isAppMessage({ type: 'reveal', at: { file: 'a.tex', line: 1 }, mode: 'leap' })).toBe(false);
@@ -34,6 +36,9 @@ describe('guards', () => {
         expect(isFrameMessage({ type: 'jump', at: { file: 'a.tex' }, word: null })).toBe(false);
         expect(isFrameMessage({ type: 'selection', lines: { file: 'a', startLine: 5, endLine: 2 }, text: '' })).toBe(false);
         expect(isFrameMessage({ type: 'scale', scale: Number.NaN })).toBe(false);
+        expect(isFrameMessage({ type: 'marks-hover', ids: [1], rect: null })).toBe(false);
+        expect(isFrameMessage({ type: 'marks-hover', ids: ['a'], rect: { left: 1, top: 2, right: 3 } })).toBe(false);
+        expect(isFrameMessage({ type: 'marks-hover', ids: Array.from({ length: 65 }, (_, i) => `t${i}`), rect: null })).toBe(false);
         expect(isFrameMessage({ type: 'scale', scale: -1 })).toBe(false);
         expect(isFrameMessage({ type: 'zoomed', zoom: 1.37 })).toBe(true);
         expect(isFrameMessage({ type: 'zoomed', zoom: 9 })).toBe(false);

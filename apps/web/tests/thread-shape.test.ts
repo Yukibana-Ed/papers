@@ -9,6 +9,8 @@ describe('threads from the room', () => {
         expect(parseRoomThread('t1', JSON.stringify(thread))).toEqual(thread);
         const nested = { ...thread, root: { ...comment, replacement: 'central', replies: [{ ...comment, id: 'c2', resolved: true }] } };
         expect(parseRoomThread('t1', JSON.stringify(nested))).toEqual(nested);
+        const changed = { ...thread, root: { ...comment, body: '', deleted: true, replies: [{ ...comment, id: 'c2', edited: 'now' }] } };
+        expect(parseRoomThread('t1', JSON.stringify(changed))).toEqual(changed);
         const { range: _, ...anywhere } = thread;
         expect(parseRoomThread('t1', JSON.stringify(anywhere))).toEqual(anywhere);
     });
@@ -27,6 +29,8 @@ describe('threads from the room', () => {
             JSON.stringify({ ...thread, root: { ...comment, body: { html: '<img onerror=x>' } } }),
             JSON.stringify({ ...thread, root: { ...comment, replies: [{ id: 'c2' }] } }),
             JSON.stringify({ ...thread, root: { ...comment, replies: 'none' } }),
+            JSON.stringify({ ...thread, root: { ...comment, deleted: false } }),
+            JSON.stringify({ ...thread, root: { ...comment, edited: 1 } }),
         ])
             expect(parseRoomThread('t1', bad), bad).toBeNull();
     });

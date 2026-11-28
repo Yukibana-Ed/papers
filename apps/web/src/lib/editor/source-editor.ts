@@ -1,4 +1,5 @@
 import type { editor as Editor, IDisposable, IPosition, languages } from 'monaco-editor/editor/editor.api';
+import type { ViewportRect } from '@yukibana/papers-frame-protocol';
 import type { Anchor, Cursor, Lines, PlacedSuggestion, Presence, Suggestion, TextRange, Thread, User } from '#lib/model/types.ts';
 import type * as Y from 'yjs';
 import { applyTheme, followPageTheme, languageOf, modelUri, monaco, remeasureWhenFontsLoad } from './monaco.ts';
@@ -27,6 +28,9 @@ export interface SourceEditorEvents {
     selectionButton(top: number | null): void;
     /** Go to definition (or a reference) leads to another file: show it at this position. */
     open(file: string, line: number, col: number): void;
+    /** The pointer is on the text of these threads (smallest anchor first), on the line box `at` in the window; or on
+     *  none (`ids` empty, `at` null). */
+    hoverThreads(ids: readonly string[], at: ViewportRect | null): void;
 }
 
 export interface Diagnostic {
@@ -124,7 +128,20 @@ export class SourceEditor {
                 this.on.selection(s.isEmpty() ? null : { file: f, startLine: s.startLineNumber, endLine: s.endLineNumber, startColumn: s.startColumn, endColumn: s.endColumn });
                 this.placeSelectionButton();
             }),
-            e.onDidScrollChange(() => this.placeSelectionButton()),
+            e.onDidScrollChange(() => {
+                this.placeSelectionButton();
+                this.on.hoverThreads([], null);
+            }),
+            e.onMouseMove(ev => {
+                const f = this.fileOf(e.getModel());
+                const pos = ev.target.position;
+                const el = ev.target.element;
+                const onText = ev.target.type === monaco.editor.MouseTargetType.CONTENT_TEXT && el?.closest('.cm-anchor');
+                if (f === null || pos === null || !onText || !el) return this.on.hoverThreads([], null);
+                const r = el.getBoundingClientRect();
+                this.on.hoverThreads(this.threadsAt(f, pos), { left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+            }),
+            e.onMouseLeave(() => this.on.hoverThreads([], null)),
             e.onMouseDown(ev => {
                 if (ev.target.type !== monaco.editor.MouseTargetType.GUTTER_GLYPH_MARGIN) return;
                 const f = this.fileOf(e.getModel());
@@ -404,6 +421,18 @@ export class SourceEditor {
         return d ? (this.models.get(d.file)?.getDecorationRange(d.id) ?? null) : null;
     }
 
+    /** The open threads whose text holds `pos` in file `f`, the one on the least text first. */
+    private threadsAt(f: string, pos: IPosition): string[] {
+        const size = (r: Range): number => (r.endLineNumber - r.startLineNumber) * 10000 + r.endColumn - r.startColumn;
+        return this.threads
+            .flatMap(t => {
+                const r = t.file === f && !t.root.resolved && !t.draft ? this.anchorOf(t.id) : null;
+                return r?.containsPosition(pos) ? [{ id: t.id, n: size(r) }] : [];
+            })
+            .toSorted((a, b) => a.n - b.n)
+            .map(x => x.id);
+    }
+
     private threadAt(f: string, pos: IPosition): string | null {
         return this.threads.find(t => t.file === f && !t.root.resolved && this.anchorOf(t.id)?.containsPosition(pos))?.id ?? null;
     }
@@ -593,6 +622,20 @@ export class SourceEditor {
     }
 
     /** The selection with its text, or null when it is empty. */
+    /** The open threads on the text at the cursor (smallest anchor first) and the cursor's box in the window, or null
+     *  when the cursor is on no commented text. */
+    threadsAtCursor(): { ids: string[]; at: ViewportRect } | null {
+        const e = this.ed;
+        const f = this.fileOf(e.getModel());
+        const pos = e.getPosition();
+        if (f === null || pos === null) return null;
+        const ids = this.threadsAt(f, pos);
+        const p = e.getScrolledVisiblePosition(pos);
+        const d = e.getDomNode()?.getBoundingClientRect();
+        if (ids.length === 0 || p === null || !d) return null;
+        return { ids, at: { left: d.left + p.left, top: d.top + p.top, right: d.left + p.left + 8, bottom: d.top + p.top + p.height } };
+    }
+
     selection(): { file: string; range: TextRange; quote: string } | null {
         const s = this.ed.getSelection();
         const m = this.ed.getModel();

@@ -2,7 +2,7 @@ import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentLoadingTas
 // Vite's `?url` import: the worker's own URL, emitted as an asset. The import plugin cannot see Vite's default export.
 // oxlint-disable-next-line import/default
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import type { PreviewMark, PreviewPresence, SourceLines, SourcePoint } from '@yukibana/papers-frame-protocol';
+import type { PreviewMark, PreviewPresence, SourceLines, SourcePoint, ViewportRect } from '@yukibana/papers-frame-protocol';
 import { charBoxes, pageGlyphs } from '#lib/glyphs.ts';
 import { extendByWord, wordBeside } from '#lib/word-motion.ts';
 import { docWords, preciseMap, refineWords, type DocWord, type PreciseMap } from '#lib/precise.ts';
@@ -64,7 +64,9 @@ export interface ViewerEvents {
     /** The selection changed. `anchor` is where its toolbar goes; null while the pointer is still dragging, and with
      *  `lines` null when nothing is selected. */
     readonly selection: (lines: SourceLines | null, text: string, anchor: ToolbarAnchor | null) => void;
-    /** The pointer is over the typeset text of these source lines, or (null) over none. */
+    /** The pointer moved onto the marks `ids` (smallest first) in `rect` (viewport pixels), or off every mark (`ids`
+     *  empty, `rect` null). */
+    readonly marksHover: (ids: readonly string[], rect: ViewportRect | null) => void;
 }
 
 interface PageView {
@@ -121,6 +123,10 @@ export class Viewer {
     #fit = 1;
     #resize: ResizeObserver;
     #marks: readonly PreviewMark[] = [];
+    /** Every painted box of a mark, with the mark's id, for telling the app which marks the pointer is over. */
+    #markBoxes: { readonly id: string; readonly el: HTMLElement }[] = [];
+    /** The marks the pointer was last said to be over, joined; '' for none. */
+    #hovered = '';
     #mirror: SourceLines | null = null;
     #presence: readonly PreviewPresence[] = [];
     #cursor: SourcePoint | null = null;
@@ -153,6 +159,9 @@ export class Viewer {
         scroller.addEventListener('gesturestart', this.#onGesture);
         scroller.addEventListener('gesturechange', this.#onGesture);
         scroller.addEventListener('pointerdown', this.#onPointerDown);
+        scroller.addEventListener('pointermove', this.#onPointerMove, { passive: true });
+        scroller.addEventListener('pointerleave', () => this.#hover([], null));
+        scroller.addEventListener('scroll', () => this.#hover([], null), { passive: true });
         scroller.addEventListener('click', this.#onClick);
         // The third press would select the page's whole text before the click selects the line.
         scroller.addEventListener('mousedown', e => {
@@ -574,6 +583,27 @@ export class Viewer {
         this.#redrawSelection();
     }
 
+    /** Which marks are under the pointer: each box is tested by its place on screen, since marks sit under the text. */
+    readonly #onPointerMove = (e: PointerEvent): void => {
+        if (e.pointerType === 'touch' || e.buttons !== 0) return this.#hover([], null);
+        const hits = new Map<string, DOMRect>();
+        for (const b of this.#markBoxes) {
+            const r = b.el.getBoundingClientRect();
+            if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom && !hits.has(b.id)) hits.set(b.id, r);
+        }
+        const area = (id: string): number => this.#markBoxes.filter(b => b.id === id).reduce((n, b) => n + b.el.offsetWidth * b.el.offsetHeight, 0);
+        const ids = [...hits.keys()].toSorted((a, b) => area(a) - area(b));
+        const r = ids[0] === undefined ? undefined : hits.get(ids[0]);
+        this.#hover(ids, r === undefined ? null : { left: r.left, top: r.top, right: r.right, bottom: r.bottom });
+    };
+
+    #hover(ids: readonly string[], rect: ViewportRect | null): void {
+        const key = ids.join(' ');
+        if (key === this.#hovered) return;
+        this.#hovered = key;
+        this.#events.marksHover(ids, rect);
+    }
+
     // --- overlays ------------------------------------------------------------------------------------------------------
 
     setMarks(marks: readonly PreviewMark[]): void {
@@ -620,15 +650,20 @@ export class Viewer {
         }
         const s = this.scale;
         // To the word where the range has columns and the sync to the word places both ends; else its lines.
-        const paint = (lines: SourceLines, cls: string): void => {
+        const paint = (lines: SourceLines, cls: string, id: string | null): void => {
             for (const [n, rects] of this.#exactBoxes(lines) ?? this.#linesBoxes(lines)) {
                 const page = this.#pages[n - 1];
                 if (page === undefined) continue;
-                for (const r of rects) page.marks.append(box(r, s, `pv-hl ${cls}`, 1.5));
+                for (const r of rects) {
+                    const el = box(r, s, `pv-hl ${cls}`, 1.5);
+                    page.marks.append(el);
+                    if (id !== null) this.#markBoxes.push({ id, el });
+                }
             }
         };
-        for (const m of this.#marks) paint(m, `pv-hl-${m.kind}`);
-        if (this.#mirror !== null) paint(this.#mirror, 'pv-hl-mirror');
+        this.#markBoxes = [];
+        for (const m of this.#marks) paint(m, `pv-hl-${m.kind}`, m.id);
+        if (this.#mirror !== null) paint(this.#mirror, 'pv-hl-mirror', null);
         if (this.#cursor !== null) {
             const at = this.#firstBox(this.#cursor);
             const page = at === null ? undefined : this.#pages[at.page - 1];
