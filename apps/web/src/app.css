@@ -591,75 +591,6 @@ button {
     place-items: center;
     color: var(--yk-ink);
 }
-.cm-node {
-    display: grid;
-    gap: 2px;
-}
-.cm-node .cm-node {
-    margin-top: 6px;
-}
-.cm-node.d1,
-.cm-node.d2 {
-    padding-left: 12px;
-    border-left: 1px solid var(--yk-line);
-    margin-left: 9px;
-}
-.cm-node.d2 .cm-node.d2 {
-    padding-left: 0;
-    border-left: 0;
-    margin-left: 0;
-}
-.cm-head {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 24px;
-}
-.cm-author {
-    font-weight: var(--yk-font-weight-bold);
-    font-size: var(--yk-font-size-sm);
-}
-.cm-when {
-    color: var(--yk-soft);
-    font-size: var(--yk-font-size-xs);
-}
-.cm-count {
-    font-size: 11px;
-    color: var(--yk-soft);
-    font-variant-numeric: tabular-nums;
-    padding: 0 5px;
-    border-radius: 8px;
-    background: var(--yk-sunken);
-}
-.cm-body {
-    padding-left: 26px;
-    line-height: 1.45;
-}
-.cm-node.d1 .cm-body,
-.cm-node.d2 .cm-body {
-    padding-left: 26px;
-}
-.cm-replying {
-    padding-left: 26px;
-    font-size: 11px;
-    color: var(--yk-soft);
-}
-.cm-actions {
-    padding-left: 26px;
-}
-.cm-link {
-    border: 0;
-    background: none;
-    padding: 0;
-    color: var(--yk-soft);
-    font-size: var(--yk-font-size-xs);
-    font-weight: var(--yk-font-weight-semibold);
-    cursor: pointer;
-}
-.cm-link:hover {
-    color: var(--yk-ink);
-    text-decoration: underline;
-}
 .cm-sugg {
     display: flex;
     flex-wrap: wrap;
@@ -714,9 +645,6 @@ button {
 }
 .cm-fold-n {
     font-size: 11px;
-}
-.folded {
-    margin-top: 4px;
 }
 .composer {
     display: grid;
@@ -1784,4 +1712,292 @@ button {
 }
 .hl-b {
     font-weight: var(--yk-font-weight-bold);
+}
+
+/* One comment at any depth. Everything under a comment's name starts at the same x (the gutter); the replies sit
+   beside a line that folds them, and the fold arrow is at the left edge, under the avatar. */
+.cm-node {
+    --gut: 26px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    min-width: 0;
+}
+.cm-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    min-width: 0;
+}
+.cm-author {
+    font-weight: var(--yk-font-weight-bold);
+    font-size: var(--yk-font-size-sm);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.cm-when {
+    color: var(--yk-soft);
+    font-size: var(--yk-font-size-xs);
+    white-space: nowrap;
+    flex: none;
+}
+.cm-acts {
+    display: inline-flex;
+    opacity: 0;
+    transition: opacity var(--yk-motion-fast);
+}
+.cm-node:hover:not(:has(.cm-node:hover)) > .cm-head .cm-acts,
+.cm-acts:focus-within,
+.cm-node.is-target > .cm-head .cm-acts {
+    opacity: 1;
+}
+@media (hover: none) {
+    .cm-acts {
+        opacity: 1;
+    }
+}
+.cm-text,
+.cm-edit,
+.cm-node > .cm-foot {
+    padding-left: var(--gut);
+}
+.cm-text .cm-body {
+    padding-left: 0;
+    overflow-wrap: anywhere;
+}
+.cm-text.clamp {
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+.cm-node > .cm-sugg {
+    margin-left: var(--gut);
+}
+.cm-tomb {
+    color: var(--yk-soft);
+    font-style: italic;
+}
+.cm-tomb-icon {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    display: inline-grid;
+    place-items: center;
+    border: 1px dashed var(--yk-line-strong);
+    box-sizing: border-box;
+    flex: none;
+}
+.cm-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 10px;
+    min-height: 20px;
+    min-width: 0;
+    margin-top: 2px;
+    font-size: var(--yk-font-size-xs);
+}
+.cm-node > .cm-foot.has-fold {
+    padding-left: 0;
+}
+.cm-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    background: none;
+    padding: 0;
+    color: var(--yk-ink);
+    font: inherit;
+    cursor: pointer;
+}
+.cm-more:hover > span:last-child {
+    text-decoration: underline;
+}
+.cm-chev {
+    display: inline-grid;
+    place-items: center;
+    width: calc(var(--gut) - 6px);
+    height: 20px;
+    border-radius: var(--yk-radius-sm);
+    transform: rotate(-90deg);
+    transition: transform var(--yk-motion-fast) var(--yk-motion-ease);
+}
+.cm-more:hover .cm-chev {
+    background: var(--yk-sunken);
+}
+.cm-more[aria-expanded='true'] .cm-chev {
+    transform: none;
+}
+.cm-faces {
+    display: inline-flex;
+    gap: 2px;
+}
+.cm-last {
+    color: var(--yk-soft);
+    white-space: nowrap;
+}
+.cm-reply {
+    border: 0;
+    background: none;
+    padding: 0;
+    font: inherit;
+    font-weight: var(--yk-font-weight-semibold);
+    color: var(--yk-soft);
+    cursor: pointer;
+}
+.cm-reply:hover,
+.cm-reply[aria-pressed='true'] {
+    color: var(--yk-ink);
+}
+.cm-reply:hover {
+    text-decoration: underline;
+}
+.cm-kids {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    min-width: 0;
+    margin: 4px 0 0 calc(var(--gut) - 17px);
+    padding-left: 10px;
+    border-left: 1px solid var(--yk-line);
+}
+.cm-line {
+    position: absolute;
+    left: -6px;
+    top: 0;
+    bottom: 0;
+    width: 11px;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    background: none;
+    cursor: pointer;
+}
+.cm-line::after {
+    content: '';
+    position: absolute;
+    left: 4px;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    border-radius: 2px;
+    background: transparent;
+    transition: background-color var(--yk-motion-fast);
+}
+.cm-line:hover::after {
+    background: var(--yk-ink);
+}
+.cm-compose {
+    display: flex;
+    gap: 6px;
+    align-items: flex-start;
+    min-width: 0;
+}
+.cm-compose > .composer {
+    flex: 1;
+    min-width: 0;
+    margin-top: 0;
+}
+.cm-compose > :first-child {
+    margin-top: 6px;
+}
+.cm-edit > .composer {
+    margin-top: 2px;
+}
+/* Deep or narrow: the step per level gets smaller, the line stays. */
+.cm-card,
+.hv-card {
+    container-type: inline-size;
+}
+.cm-kids .cm-kids .cm-kids .cm-kids .cm-kids .cm-kids {
+    margin-left: 2px;
+    padding-left: 5px;
+}
+@container (max-width: 300px) {
+    .cm-node {
+        --gut: 8px;
+    }
+    .cm-kids {
+        margin-left: 5px;
+        padding-left: 6px;
+    }
+    .cm-chev {
+        width: 14px;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .cm-chev,
+    .cm-acts {
+        transition: none;
+    }
+}
+.composer-tools {
+    position: fixed;
+    z-index: 80;
+    display: flex;
+    align-items: center;
+    gap: 1px;
+    padding: 3px;
+    background: var(--yk-surface);
+    border: 1px solid var(--yk-line);
+    border-radius: var(--yk-radius-md);
+    box-shadow: 0 8px 24px -8px oklch(20% 0.02 260 / 0.25);
+}
+.composer-tools-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--yk-line);
+    margin: 0 3px;
+}
+.composer-format[aria-expanded='true'] {
+    background: var(--yk-sunken);
+    color: var(--yk-ink);
+}
+.cm-body {
+    padding-left: 26px;
+    line-height: 1.45;
+}
+/* The card over commented text: the thread as the Comments panel shows it, floating. */
+.hv-card {
+    position: fixed;
+    z-index: 60;
+    width: 360px;
+    max-width: calc(100vw - 16px);
+    max-height: min(460px, calc(100vh - 16px));
+    overflow: auto;
+    background: var(--yk-surface);
+    border: 1px solid var(--yk-line);
+    border-radius: var(--yk-radius-md);
+    box-shadow:
+        0 12px 32px -8px oklch(20% 0.02 260 / 0.22),
+        0 2px 6px oklch(20% 0.02 260 / 0.08);
+    font-size: var(--yk-font-size-sm);
+    color: var(--yk-ink);
+    animation: hv-pop 0.12s var(--yk-motion-ease);
+}
+.hv-card:focus {
+    outline: none;
+}
+.hv-thread {
+    padding: 8px 10px;
+}
+.hv-thread + .hv-thread {
+    border-top: 1px solid var(--yk-line);
+}
+@keyframes hv-pop {
+    from {
+        opacity: 0;
+        transform: translateY(-2px);
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .hv-card {
+        animation: none;
+    }
 }

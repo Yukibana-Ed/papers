@@ -28,6 +28,10 @@ export interface Comment {
     readonly body: string;
     /** A replacement for the thread's quote, offered in the comment. */
     readonly replacement?: string;
+    /** When the text was last changed after posting, as `when` reads. */
+    readonly edited?: string;
+    /** Deleted by its author: no text left, kept while replies under it are shown (`isShown`). */
+    readonly deleted?: true;
     readonly replies: readonly Comment[];
 }
 

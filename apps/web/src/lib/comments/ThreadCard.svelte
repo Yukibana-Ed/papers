@@ -5,9 +5,9 @@
     import { tip } from '#lib/ui/tooltip.ts';
     import CommentNode from './CommentNode.svelte';
     import Composer from './Composer.svelte';
-    import ReplyField from './ReplyField.svelte';
     import { plainText } from './markdown.ts';
     import type { CommentOps } from './ops.ts';
+    import { ThreadView } from './thread-view.svelte.ts';
 
     let { t, ops }: { t: Thread; ops: CommentOps } = $props();
 
@@ -17,8 +17,11 @@
     // svelte-ignore state_referenced_locally
     let target = $state<'team' | 'github'>(session.pr ? 'github' : 'team');
     let card = $state<HTMLDivElement | null>(null);
+    /** The current thread's card shows its replies; the others show their first comment and a count. */
+    const view = new ThreadView();
 
     $effect(() => {
+        view.rootOpen = active;
         if (active) card?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     });
 
@@ -53,11 +56,7 @@
     </div>
 {:else}
     <div bind:this={card} class="cm-card" class:is-active={active} class:is-gh={flat} role="button" tabindex="-1" onclick={focus} onkeydown={(e) => e.key === 'Enter' && e.target === card && focus()}>
-        <div class="cm-quote">
-            {#if flat}<span class="gh-badge" {...tip('GitHub review thread', null, 'flat, resolved as a whole')}><Icon name="github" size={11} /></span>{/if}
-            <span>{t.quote}</span>
-        </div>
-        <CommentNode c={t.root} depth={0} thread={t} {ops} {flat} />
-        <ReplyField placeholder={flat ? 'Reply on GitHub' : 'Reply'} onSend={(text) => session.reply(t.id, t.root.id, text)} />
+        <div class="cm-quote"><span>{t.quote}</span></div>
+        <CommentNode c={t.root} depth={0} thread={t} {ops} {view} />
     </div>
 {/if}

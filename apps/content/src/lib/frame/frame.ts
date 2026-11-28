@@ -52,6 +52,7 @@ export class Frame {
             scale: scale => this.#bridge.send({ type: 'scale', scale }),
             zoomed: zoom => this.#bridge.send({ type: 'zoomed', zoom }),
             jump: (at, word) => this.#bridge.send({ type: 'jump', at, word }),
+            marksHover: (ids, rect) => this.#bridge.send({ type: 'marks-hover', ids, rect }),
             selection: (lines, text, anchor) => {
                 this.#selection = { lines, text };
                 this.#bridge.send({ type: 'selection', lines, text });
