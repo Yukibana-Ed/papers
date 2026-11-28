@@ -119,11 +119,8 @@
                 suggestions: (list) => (s.suggestions = [...list]),
                 selectionButton: (top) => (selButton = top),
                 open: (f, line, col) => openFile(f, line, col),
-                hoverThreads: (ids, at, pin) => {
-                    if (pin && at) {
-                        hover.show(ids, at);
-                        hover.pinned = true;
-                    } else if (at) hover.over(ids, at, 'editor');
+                hoverThreads: (ids, at) => {
+                    if (at) hover.over(ids, at, 'editor');
                     else hover.leave();
                 },
             });
@@ -287,8 +284,15 @@
         setTimeout(() => editor?.revealItem(id), 0);
     }
 
+    /** Comment (Ctrl+Alt+M): on a selection, starts a thread on it; on commented text, opens its comments there. */
     function newComment(): void {
         const sel = editor?.selection();
+        const here = sel ? null : editor?.threadsAtCursor();
+        if (here) {
+            hover.show(here.ids, here.at);
+            hover.pinned = true;
+            return;
+        }
         if (!sel) return s.flash('Select text first');
         s.startThread(sel.file, sel.quote, sel.range);
     }
@@ -417,7 +421,7 @@
         { id: 'close-tab', name: 'Close tab', kbd: 'Ctrl+Alt+W', run: () => s.activeFile && s.closeTab(s.activeFile) },
         { id: 'new', name: 'New paper', run: () => location.assign('/new') },
         { id: 'suggest', name: s.suggestMode ? 'Stop suggesting' : 'Suggest edits', kbd: 'Ctrl+Alt+S', run: () => (s.suggestMode = !s.suggestMode) },
-        { id: 'comment', name: 'Comment on selection', kbd: 'Ctrl+Alt+M', run: newComment },
+        { id: 'comment', name: 'Comment', kbd: 'Ctrl+Alt+M', run: newComment },
         { id: 'jump', name: 'Jump to the other side', kbd: 'Ctrl+J', run: () => void jumpOther() },
         { id: 'outline', name: 'Outline', kbd: 'Ctrl+Shift+O', run: () => s.togglePanel('outline') },
         { id: 'files', name: 'Files', kbd: 'Ctrl+Shift+E', run: () => s.togglePanel('files') },

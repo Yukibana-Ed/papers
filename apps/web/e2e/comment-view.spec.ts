@@ -37,6 +37,17 @@ test.describe('comment view', () => {
         await expect(card).toBeHidden();
     });
 
+    test('Ctrl+Alt+M on commented text opens its comments, focused; Escape closes them', async ({ page }) => {
+        await openDemo(page);
+        await page.locator('.monaco-editor .cm-anchor').first().click();
+        await page.keyboard.press('Control+Alt+M');
+        const card = page.locator('.hv-card');
+        await expect(card).toBeFocused();
+        await expect(card.locator('.cm-node').first()).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(card).toBeHidden();
+    });
+
     test('Reply in the hover card opens the box where the reply lands, and sends it there', async ({ page }) => {
         await openDemo(page);
         await hoverMark(page);

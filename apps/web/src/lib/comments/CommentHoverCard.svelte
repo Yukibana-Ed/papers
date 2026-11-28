@@ -61,6 +61,11 @@
     $effect(() => {
         if (hover.open && threads.length === 0) hover.hide();
     });
+
+    // Opened from the keyboard (pinned at once): the keys go to the card, Tab reaches its buttons.
+    $effect(() => {
+        if (card && hover.pinned && !card.contains(document.activeElement)) card.focus();
+    });
 </script>
 
 <svelte:window

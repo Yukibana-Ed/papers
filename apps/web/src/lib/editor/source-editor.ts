@@ -29,8 +29,8 @@ export interface SourceEditorEvents {
     /** Go to definition (or a reference) leads to another file: show it at this position. */
     open(file: string, line: number, col: number): void;
     /** The pointer is on the text of these threads (smallest anchor first), on the line box `at` in the window; or on
-     *  none (`ids` empty, `at` null). `pin` when asked from the keyboard (Ctrl+K Ctrl+I) at the cursor. */
-    hoverThreads(ids: readonly string[], at: ViewportRect | null, pin?: boolean): void;
+     *  none (`ids` empty, `at` null). */
+    hoverThreads(ids: readonly string[], at: ViewportRect | null): void;
 }
 
 export interface Diagnostic {
@@ -164,17 +164,6 @@ export class SourceEditor {
         e.addCommand(K.CtrlCmd | C.KeyZ, () => shown()?.undo(), 'ykSuggesting');
         e.addCommand(K.CtrlCmd | C.KeyY, () => shown()?.redo(), 'ykSuggesting');
         e.addCommand(K.CtrlCmd | K.Shift | C.KeyZ, () => shown()?.redo(), 'ykSuggesting');
-        // Show hover (Ctrl+K Ctrl+I) on commented text opens its comments, pinned; elsewhere Monaco's own hover.
-        e.addCommand(K.chord(K.CtrlCmd | C.KeyK, K.CtrlCmd | C.KeyI), () => {
-            const f = this.fileOf(e.getModel());
-            const pos = e.getPosition();
-            const ids = f === null || pos === null ? [] : this.threadsAt(f, pos);
-            const at = pos === null ? null : e.getScrolledVisiblePosition(pos);
-            if (ids.length === 0 || at === null || pos === null) return void e.getAction('editor.action.showHover')?.run();
-            const d = e.getDomNode()?.getBoundingClientRect();
-            if (!d) return;
-            this.on.hoverThreads(ids, { left: d.left + at.left, top: d.top + at.top, right: d.left + at.left + 8, bottom: d.top + at.top + at.height }, true);
-        });
         this.stopRemeasure = remeasureWhenFontsLoad();
         this.stopTheme = followPageTheme();
         this.disposables.push(this.latexCompletion(), ...this.latexNavigation(), this.opener());
@@ -633,6 +622,20 @@ export class SourceEditor {
     }
 
     /** The selection with its text, or null when it is empty. */
+    /** The open threads on the text at the cursor (smallest anchor first) and the cursor's box in the window, or null
+     *  when the cursor is on no commented text. */
+    threadsAtCursor(): { ids: string[]; at: ViewportRect } | null {
+        const e = this.ed;
+        const f = this.fileOf(e.getModel());
+        const pos = e.getPosition();
+        if (f === null || pos === null) return null;
+        const ids = this.threadsAt(f, pos);
+        const p = e.getScrolledVisiblePosition(pos);
+        const d = e.getDomNode()?.getBoundingClientRect();
+        if (ids.length === 0 || p === null || !d) return null;
+        return { ids, at: { left: d.left + p.left, top: d.top + p.top, right: d.left + p.left + 8, bottom: d.top + p.top + p.height } };
+    }
+
     selection(): { file: string; range: TextRange; quote: string } | null {
         const s = this.ed.getSelection();
         const m = this.ed.getModel();
