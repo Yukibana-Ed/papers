@@ -119,8 +119,8 @@
                 suggestions: (list) => (s.suggestions = [...list]),
                 selectionButton: (top) => (selButton = top),
                 open: (f, line, col) => openFile(f, line, col),
-                hoverThreads: (ids, at) => {
-                    if (at) hover.over(ids, at, 'editor');
+                hoverThreads: (ids, at, x) => {
+                    if (at) hover.over(ids, at, 'editor', x);
                     else hover.leave();
                 },
             });
@@ -733,10 +733,10 @@
             {onJump}
             {onAction}
             onKey={onFrameKey}
-            onMarksHover={(ids, rect) => {
+            onMarksHover={(ids, rect, x) => {
                 // The frame's ids are only looked up: those that are not shown threads are dropped.
                 const shown = ids.filter((id) => s.visibleThreads.some((t) => t.id === id && !t.root.resolved));
-                if (rect && shown.length > 0) hover.over(shown, rect, 'preview');
+                if (rect && shown.length > 0) hover.over(shown, rect, 'preview', x);
                 else hover.leave();
             }}
         />

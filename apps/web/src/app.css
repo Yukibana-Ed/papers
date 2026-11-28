@@ -1221,7 +1221,8 @@ button {
     white-space: pre-wrap;
     word-wrap: break-word;
 }
-.composer-field.is-empty .cm-rich > p:first-child::before {
+/* The editor holds the placeholder (data-placeholder): shown over the empty first line. */
+.composer-field.is-empty .cm-rich::before {
     content: attr(data-placeholder);
     color: var(--yk-soft);
     pointer-events: none;

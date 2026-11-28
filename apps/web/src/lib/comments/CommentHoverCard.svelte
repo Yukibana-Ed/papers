@@ -5,8 +5,9 @@
     import { ThreadView } from './thread-view.svelte.ts';
 
     /** The card over commented text: every thread of the marks under the pointer, the first already showing its
-     *  replies, each a thread as the Comments panel shows it. It opens under the text (above when there is no room) and
-     *  then grows from the edge nearest the text, so nothing it showed moves. Loaded with the comment editor. */
+     *  replies, each a thread as the Comments panel shows it. It opens at the pointer, under the line (above when there
+     *  is no room), then grows from the edge nearest the text, so nothing it showed moves. Loaded with the comment
+     *  editor. */
     let { hover, ops }: { hover: CommentHover; ops: CommentOps } = $props();
 
     const threads = $derived(hover.ids.flatMap((id) => ops.session.visibleThreads.filter((t) => t.id === id && !t.draft)));
@@ -32,7 +33,9 @@
         const a = hover.anchor;
         const w = card.offsetWidth;
         const h = card.offsetHeight;
-        const left = Math.max(8, Math.min(a.left - 8, innerWidth - w - 8));
+        // At the pointer along the line (its left edge a little before it), never past the window's edges; vertically
+        // by the line.
+        const left = Math.max(8, Math.min(hover.x - 24, innerWidth - w - 8));
         let top: number;
         if (edge === null) {
             top = a.bottom + 4;
