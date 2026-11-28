@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 import { Latex, RemoteTree, type Project } from '@yukibana/papers-tex-engine';
 import type { FileContents } from '@yukibana/papers-frame-protocol';
-import { FORMAT_FILE, FORMAT_PATH, PDFTEX_PATH, TL_FILE_PATH } from '#lib/pdftex-assets.ts';
+import { FORMAT_FILE, FORMAT_PATH, pdftexUrl, TL_FILE_PATH } from '#lib/pdftex-assets.ts';
 import recorded from '#lib/tl-follows.json' with { type: 'json' };
 import type { FromLatexWorker, ToLatexWorker } from './latex-messages.ts';
 import { aheadFor, type Follows } from './tl-ahead.ts';
@@ -35,7 +35,7 @@ async function download(url: string): Promise<Uint8Array> {
 }
 
 async function compile(file: string): Promise<WebAssembly.Module> {
-    const r = await fetch(`${PDFTEX_PATH}${file}`);
+    const r = await fetch(pdftexUrl(file));
     if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`);
     return WebAssembly.compileStreaming(r);
 }
@@ -123,7 +123,7 @@ async function load(): Promise<Engine> {
     const [pdftex, bibtex, format, dist, variable, cnf, map] = await Promise.all([
         compile('pdftex.wasm'),
         compile('bibtex8.wasm'),
-        download(`${PDFTEX_PATH}${FORMAT_FILE}`),
+        download(pdftexUrl(FORMAT_FILE)),
         download(`${TL_FILE_PATH}texmf-dist/ls-R`),
         download(`${TL_FILE_PATH}texmf-var/ls-R`),
         download(`${TL_FILE_PATH}texmf-dist/web2c/texmf.cnf`),
