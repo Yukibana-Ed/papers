@@ -32,6 +32,8 @@ export interface Comment {
     readonly edited?: string;
     /** Deleted by its author: no text left, kept while replies under it are shown (`isShown`). */
     readonly deleted?: true;
+    /** Who reacted with what: user ids by emoji (one of `REACTIONS`), in the order they reacted. No key has no one. */
+    readonly reactions?: Readonly<Record<string, readonly string[]>>;
     readonly replies: readonly Comment[];
 }
 
@@ -50,6 +52,8 @@ export interface Thread {
     readonly range?: TextRange;
     /** A thread being written: not yet posted. */
     readonly draft?: boolean;
+    /** The user the thread is assigned to, when it is. */
+    readonly assignee?: string;
     readonly root: Comment;
 }
 

@@ -86,7 +86,8 @@ test.describe('comment view', () => {
         await openComments(page);
         const card = await myComment(page, 'first words');
         await card.locator('.cm-head').first().hover();
-        await card.locator('[data-tip="Edit"]').first().click();
+        await card.locator('[data-tip="More"]').first().click();
+        await page.getByRole('menuitem', { name: 'Edit' }).click();
         await expect(card.locator('.composer .cm-rich')).toBeFocused();
         await page.keyboard.type(' and more');
         await card.locator('.composer button', { hasText: 'Save' }).click();
@@ -99,8 +100,41 @@ test.describe('comment view', () => {
         await expect(card.locator('.cm-kids .cm-body', { hasText: 'an answer' })).toBeVisible();
 
         await card.locator('.cm-head').first().hover();
-        await card.locator('[data-tip="Delete"]').first().click();
+        await card.locator('[data-tip="More"]').first().click();
+        await page.getByRole('menuitem', { name: 'Delete comment' }).click();
         await expect(card.locator('.cm-tomb', { hasText: 'Deleted comment' })).toBeVisible();
         await expect(card.locator('.cm-kids .cm-body', { hasText: 'an answer' })).toBeVisible();
+    });
+
+    test('a comment takes reactions, and its thread an assignee, from its buttons', async ({ page }) => {
+        await openDemo(page);
+        await openComments(page);
+        const card = await myComment(page, 'react to me');
+        const head = card.locator('.cm-head').first();
+        await head.hover();
+        await head.locator('[data-tip="React"]').click();
+        await expect(page.getByRole('menuitemcheckbox')).toHaveCount(10);
+        await page.getByRole('menuitemcheckbox', { name: 'Fire' }).click();
+        const chip = card.locator('.cm-react', { hasText: '🔥' });
+        await expect(chip).toHaveAttribute('aria-pressed', 'true');
+        await expect(chip).toContainText('1');
+
+        await head.hover();
+        await head.locator('[data-tip="More"]').click();
+        await expect(page.getByRole('menuitem', { name: 'Assign to' })).toBeFocused();
+        await page.keyboard.press('ArrowRight');
+        await expect(page.getByRole('menuitemradio', { name: 'You' })).toBeFocused();
+        await page.keyboard.press('Enter');
+        await expect(card.locator('.cm-assignee', { hasText: 'You' })).toBeVisible();
+
+        await head.hover();
+        await head.locator('[data-tip="More"]').click();
+        await expect(page.getByRole('menuitem', { name: 'Assign to' })).toBeFocused();
+        await page.keyboard.press('Escape');
+        await expect(page.getByRole('menu')).toHaveCount(0);
+        await expect(head.locator('[data-tip="More"]')).toBeFocused();
+
+        await chip.click();
+        await expect(card.locator('.cm-react')).toHaveCount(0);
     });
 });

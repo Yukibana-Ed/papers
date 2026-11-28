@@ -1,33 +1,41 @@
 <script lang="ts">
+    import { reactionOf } from '#lib/model/reactions.ts';
     import { isShown, repliesUnder } from '#lib/model/threads.ts';
     import type { Comment, Thread } from '#lib/model/types.ts';
     import Avatar from '#lib/ui/Avatar.svelte';
     import Icon from '#lib/ui/Icon.svelte';
     import { tip } from '#lib/ui/tooltip.ts';
     import CommentBody from './CommentBody.svelte';
+    import CommentMenu from './CommentMenu.svelte';
     import CommentNode from './CommentNode.svelte';
     import Composer from './Composer.svelte';
+    import ReactionPicker from './ReactionPicker.svelte';
     import { plainText } from './markdown.ts';
     import { displayName, type CommentOps } from './ops.ts';
     import { replyTargets, type ThreadView } from './thread-view.svelte.ts';
 
-    /** One comment, the same at every depth: who and when, its actions, its text, then its replies behind a count that
+    /** One comment, the same at every depth: who and when, its actions (react, the ⋯ menu, resolve), its text, its reactions, then its replies behind a count that
      *  folds them (the arrow at the left edge, the line beside the replies folds them too). Reply opens the thread's one
      *  box at the end of this comment's replies, where the reply will land. A deleted comment with replies shows as
      *  "Deleted comment" above them. A GitHub thread is flat: replies go under its first comment only. In a hover card
-     *  (`hover`) the first comment can open the thread in the Comments panel. */
+     *  (`hover`) the first comment's menu can open the thread in the Comments panel. */
     let { c, depth, thread, ops, view, hover = false }: { c: Comment; depth: number; thread: Thread; ops: CommentOps; view: ThreadView; hover?: boolean } = $props();
 
     const s = $derived(ops.session);
     const isRoot = $derived(depth === 0);
     const flat = $derived(thread.source === 'github');
-    const mine = $derived(c.author === s.me && !flat && c.deleted !== true);
+    const reactions = $derived(Object.entries(c.reactions ?? {}).filter(([e, who]) => who.length > 0 && reactionOf(e) !== undefined));
     const kids = $derived(repliesUnder(c));
     const composing = $derived(view.compose === c.id);
     const open = $derived(composing || (isRoot ? view.rootOpen : (view.folds[c.id] ?? true)));
     const canReply = $derived(!thread.root.resolved && c.deleted !== true && (!flat || isRoot));
     const name = (id: string): string => (id === s.me ? 'You' : displayName(s.users[id]?.name));
     const last = $derived(kids.at(-1));
+    /** "Ada", "Ada and You", "Ada, Ben and You". */
+    function names(ids: readonly string[]): string {
+        const n = ids.map(name);
+        return n.length < 3 ? n.join(' and ') : `${n.slice(0, -1).join(', ')} and ${n.at(-1) ?? ''}`;
+    }
     const faces = $derived([...new Set(kids.map((k) => k.author))].slice(0, 4));
 
     function toggle(e: Event): void {
@@ -91,31 +99,8 @@
                     {#if c.edited}<span class="cm-when" {...tip('Edited', null, c.edited)}>· edited</span>{/if}
                     <span class="grow"></span>
                     <span class="cm-acts">
-                        {#if mine}
-                            <button
-                                type="button"
-                                class="yk-icon-btn icon-xs"
-                                onclick={(e) => {
-                                    e.stopPropagation();
-                                    view.edit(c.id, c.body);
-                                }}
-                                {...tip('Edit')}
-                            >
-                                <Icon name="edit" size={14} />
-                            </button>
-                            <button
-                                type="button"
-                                class="yk-icon-btn icon-xs"
-                                onclick={(e) => {
-                                    e.stopPropagation();
-                                    if (view.compose === c.id) view.compose = null;
-                                    ops.session.deleteComment(thread.id, c.id);
-                                }}
-                                {...tip('Delete', null, kids.length > 0 ? 'its replies stay' : isRoot ? 'removes the thread' : null)}
-                            >
-                                <Icon name="trash" size={14} />
-                            </button>
-                        {/if}
+                        <ReactionPicker {c} {thread} {ops} />
+                        <CommentMenu {c} {thread} {ops} {view} {isRoot} {hover} />
                         {#if !flat || isRoot}
                             <button
                                 type="button"
@@ -128,19 +113,6 @@
                                 {...tip(c.resolved ? 'Reopen' : 'Resolve', null, flat ? 'on GitHub' : isRoot ? 'closes the whole thread' : 'closes this reply and its answers')}
                             >
                                 <Icon name={c.resolved ? 'undo' : 'check'} size={14} />
-                            </button>
-                        {/if}
-                        {#if isRoot && hover}
-                            <button
-                                type="button"
-                                class="yk-icon-btn icon-xs"
-                                onclick={(e) => {
-                                    e.stopPropagation();
-                                    ops.focusItem(thread.id, { open: true });
-                                }}
-                                {...tip('Open in Comments', 'Ctrl+Shift+M')}
-                            >
-                                <Icon name="open" size={14} />
                             </button>
                         {/if}
                     </span>
@@ -163,6 +135,30 @@
                     </div>
                 {:else}
                     <div class="cm-text" class:clamp={isRoot && hover && !open && kids.length > 0}><CommentBody markdown={c.body} /></div>
+                {/if}
+                {#if reactions.length > 0}
+                    <div class="cm-reacts">
+                        {#each reactions as [emoji, who] (emoji)}
+                            <button
+                                type="button"
+                                class="cm-react"
+                                aria-pressed={who.includes(s.me)}
+                                onclick={(e) => {
+                                    e.stopPropagation();
+                                    s.react(thread.id, c.id, emoji);
+                                }}
+                                {...tip(reactionOf(emoji)?.name ?? emoji, null, names(who))}
+                            >
+                                <span class="cm-react-e">{emoji}</span>{who.length}
+                            </button>
+                        {/each}
+                    </div>
+                {/if}
+                {#if isRoot && thread.assignee !== undefined}
+                    <div class="cm-assignee" {...tip('Assigned')}>
+                        <Avatar user={s.users[thread.assignee]} size={16} />
+                        <span>{name(thread.assignee)}</span>
+                    </div>
                 {/if}
                 {#if c.replacement !== undefined}
                     <div class="cm-sugg">
