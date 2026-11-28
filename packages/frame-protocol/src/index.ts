@@ -236,6 +236,9 @@ function arrayOf(x: unknown, item: (y: unknown) => boolean): boolean {
     return Array.isArray(x) && x.every(item);
 }
 
+function isViewportRect(x: unknown): x is ViewportRect {
+    return isRecord(x) && isNumber(x['left']) && isNumber(x['top']) && isNumber(x['right']) && isNumber(x['bottom']);
+}
 function isPoint(x: unknown): x is SourcePoint {
     return isRecord(x) && isString(x['file']) && isLine(x['line']) && (x['column'] === undefined || isLine(x['column']));
 }
@@ -351,12 +354,11 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
             return oneOf(x['action'], 'comment', 'suggest', 'source') && isLines(x['lines']) && isString(x['text']);
         case 'centre':
             return x['at'] === null || isPoint(x['at']);
-        case 'marks-hover':
-            return (
-                arrayOf(x['ids'], isString) &&
-                (x['ids'] as unknown[]).length <= 64 &&
-                (x['rect'] === null || (isRecord(x['rect']) && (['left', 'top', 'right', 'bottom'] as const).every(k => isNumber((x['rect'] as Record<string, unknown>)[k]))))
-            );
+        case 'marks-hover': {
+            const ids = x['ids'];
+            const rect = x['rect'];
+            return Array.isArray(ids) && ids.length <= 64 && ids.every(isString) && (rect === null || isViewportRect(rect));
+        }
         case 'scale':
             return isNumber(x['scale']) && x['scale'] > 0;
         case 'zoomed':
