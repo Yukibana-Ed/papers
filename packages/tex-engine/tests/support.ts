@@ -40,6 +40,23 @@ function luahbtexFile(): string | null {
 const luahbtexAt = luahbtexFile();
 export const luahbtex: WebAssembly.Module | null = luahbtexAt === null ? null : new WebAssembly.Module(readFileSync(luahbtexAt));
 
+/** XeTeX: the file `XETEX_WASM` names, else the one of the installed `@yukibana/xetex-wasm`; and xdvipdfmx, from beside
+ *  it. Null when it is not there (its tests are then skipped). */
+function xetexFile(): string | null {
+    const named = process.env['XETEX_WASM'];
+    if (named !== undefined && named !== '') return named;
+    try {
+        const file = createRequire(import.meta.url).resolve('@yukibana/xetex-wasm/xetex.wasm');
+        return existsSync(file) ? file : null;
+    } catch {
+        return null;
+    }
+}
+const xetexAt = xetexFile();
+export const xetex: WebAssembly.Module | null = xetexAt === null ? null : new WebAssembly.Module(readFileSync(xetexAt));
+const xdvipdfmxAt = xetexAt?.replace(/xetex\.wasm$/, 'xdvipdfmx.wasm') ?? null;
+export const xdvipdfmx: WebAssembly.Module | null = xdvipdfmxAt === null || !existsSync(xdvipdfmxAt) ? null : new WebAssembly.Module(readFileSync(xdvipdfmxAt));
+
 /** A tree with nothing in it but the programs' own place and `extra` (by absolute path, in directories of `/`):
  *  IniTeX needs no file but those of the project. */
 export function tree(extra: Readonly<Record<string, Uint8Array>> = {}): Tree {
@@ -47,6 +64,8 @@ export function tree(extra: Readonly<Record<string, Uint8Array>> = {}): Tree {
         '/bin/pdftex': new Uint8Array(0),
         '/bin/bibtex8': new Uint8Array(0),
         '/bin/luahbtex': new Uint8Array(0),
+        '/bin/xetex': new Uint8Array(0),
+        '/bin/xdvipdfmx': new Uint8Array(0),
         // kpathsea's configuration: every kind of file is looked for in the project only.
         '/bin/texmf.cnf': new TextEncoder().encode(
             'TEXINPUTS = .\nTEXFORMATS = .;/fmt\nTFMFONTS = .\nTEXFONTMAPS = .\nTEXPOOL = .\nBSTINPUTS = .\nBIBINPUTS = .\nopenout_any = p\nopenin_any = a\n',

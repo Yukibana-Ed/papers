@@ -1,20 +1,27 @@
-/** A LaTeX document kept built while its sources are edited: passes of pdfLaTeX or LuaLaTeX that go on from snapshots,
- *  BibTeX when the document asks for it, and passes again until nothing a pass reads has changed. */
+/** A LaTeX document kept built while its sources are edited: passes of pdfLaTeX, LuaLaTeX or XeLaTeX that go on from
+ *  snapshots, BibTeX when the document asks for it, and passes again until nothing a pass reads has changed. */
 import type { Project, Tree } from './files.ts';
 import { Machine } from './memory.ts';
 import { Run, type JobSettings } from './run.ts';
 import { Session } from './session.ts';
 
-/** The LaTeX a document is built with, named as its command is: pdfTeX's or LuaHBTeX's. */
-export type Flavor = 'pdflatex' | 'lualatex';
+/** The LaTeX a document is built with, named as its command is: pdfTeX's, LuaHBTeX's or XeTeX's. */
+export type Flavor = 'pdflatex' | 'lualatex' | 'xelatex';
 
 export interface LatexSettings {
     /** Default 'pdflatex'. */
     readonly flavor?: Flavor;
-    /** The engine of `flavor` (pdfTeX of the pdftex-wasm package, LuaHBTeX of the luatex-wasm package) and, to make
-     *  bibliographies, BibTeX (bibtex8 of the pdftex-wasm package): the modules, compiled. */
+    /** The engine of `flavor` (pdfTeX of the pdftex-wasm package, LuaHBTeX of the luatex-wasm package, XeTeX of the
+     *  xetex-wasm package) and, to make bibliographies, BibTeX (bibtex8 of the pdftex-wasm package): the modules,
+     *  compiled. */
     readonly engine: WebAssembly.Module;
     readonly bibtex: WebAssembly.Module | null;
+    /** For XeLaTeX, which writes XDV: xdvipdfmx of the xetex-wasm package, compiled, which makes the PDF of it, as the
+     *  `xelatex` command has it made. Required for XeLaTeX. */
+    readonly xdvipdfmx?: WebAssembly.Module;
+    /** For XeLaTeX: the path, in `tree`, of the index of the installation's fonts that XeTeX finds fonts by name in
+     *  (see the xetex-wasm package). Without one, fonts are found by file name only. */
+    readonly fontIndex?: string;
     readonly tree: Tree;
     /** The path, in `tree`, that kpathsea takes the program to be at: its configuration is looked for from there. */
     readonly program: string;
@@ -68,7 +75,7 @@ const ROOT = '/project';
 const CACHE_DIR = '.texmf-var';
 const CACHE = `${ROOT}/${CACHE_DIR}`;
 /** Outputs that no later pass reads. */
-const FINAL = /\.(pdf|log|synctex|blg)$/;
+const FINAL = /\.(pdf|xdv|log|synctex|blg)$/;
 
 const decoder = new TextDecoder();
 
@@ -79,13 +86,22 @@ function sameBytes(a: Uint8Array | undefined, b: Uint8Array): boolean {
 }
 
 /** What the engine of a flavor is told beyond its command line. LuaTeX's Lua libraries look for the program's
- *  directory on PATH, and keep their cache where TEXMFCACHE says. */
-function environment(flavor: Flavor, program: string): Record<string, string> {
-    return flavor === 'lualatex' ? { PATH: program.slice(0, program.lastIndexOf('/')) || '/', TEXMFVAR: CACHE, TEXMFCACHE: CACHE, XDG_CONFIG_HOME: `${CACHE}/config` } : {};
+ *  directory on PATH, and keep their cache where TEXMFCACHE says; XeTeX finds fonts by name in FONTCONFIG_INDEX. */
+function environment(flavor: Flavor, program: string, fontIndex?: string): Record<string, string> {
+    if (flavor === 'lualatex') return { PATH: program.slice(0, program.lastIndexOf('/')) || '/', TEXMFVAR: CACHE, TEXMFCACHE: CACHE, XDG_CONFIG_HOME: `${CACHE}/config` };
+    if (flavor === 'xelatex' && fontIndex !== undefined) return { FONTCONFIG_INDEX: fontIndex };
+    return {};
 }
 
+/** The command line of a format's dump, after the program, as the installation's `fmtutil.cnf` has it. */
+const DUMP: Readonly<Record<Flavor, readonly string[]>> = {
+    pdflatex: ['-ini', '-jobname=pdflatex', '-progname=pdflatex', '-translate-file=cp227.tcx', '*pdflatex.ini'],
+    lualatex: ['-ini', '-jobname=lualatex', '-progname=lualatex', 'lualatex.ini'],
+    xelatex: ['-ini', '-jobname=xelatex', '-progname=xelatex', '-etex', 'xelatex.ini'],
+};
+
 /** The LaTeX format of `flavor` (default pdfLaTeX) of the TeX Live in `tree`, dumped by `engine` as the installation's
- *  own `fmtutil` has it dumped. `program` is the path, in `tree`, that kpathsea takes the program to be at. Throws,
+ *  own `fmtutil` has it dumped (XeTeX told to write no PDF, which it would have xdvipdfmx make). `program` is the path, in `tree`, that kpathsea takes the program to be at. Throws,
  *  with what the engine printed, when no format was made. A format is only good for the engine that made it. */
 export function dumpFormat(engine: WebAssembly.Module, tree: Tree, program: string, time: number, flavor: Flavor = 'pdflatex'): Uint8Array {
     const cwd = '/format';
@@ -93,10 +109,7 @@ export function dumpFormat(engine: WebAssembly.Module, tree: Tree, program: stri
         tree,
         root: cwd,
         cwd,
-        args:
-            flavor === 'lualatex'
-                ? [program, '-ini', '-jobname=lualatex', '-progname=lualatex', 'lualatex.ini']
-                : [program, '-ini', '-jobname=pdflatex', '-progname=pdflatex', '-translate-file=cp227.tcx', '*pdflatex.ini'],
+        args: [program, ...DUMP[flavor], ...(flavor === 'xelatex' ? ['-no-pdf'] : [])],
         env: environment(flavor, program),
         time,
         zone: 0,
@@ -117,6 +130,8 @@ export class Latex {
     readonly #now: () => number;
     #root = '';
     #session: Session | null = null;
+    /** For XeLaTeX: xdvipdfmx's runs, which go on from where it has read its configuration and font maps. */
+    #xdvipdfmx: Session | null = null;
     #sources: Project = new Map();
     /** What passes and BibTeX wrote for later passes to read (.aux, .toc, .bbl, ...), by project path. */
     #generated = new Map<string, Uint8Array>();
@@ -130,7 +145,9 @@ export class Latex {
     #ms = 0;
     #result: LatexResult | null = null;
 
+    /** Precondition: `settings.xdvipdfmx` is given when the flavor is XeLaTeX. */
     constructor(settings: LatexSettings) {
+        if (settings.flavor === 'xelatex' && settings.xdvipdfmx === undefined) throw new Error('XeLaTeX needs xdvipdfmx');
         this.#settings = settings;
         this.#generated = new Map([...(settings.cache ?? [])].map(([rel, bytes]) => [`${CACHE_DIR}/${rel}`, bytes]));
         this.#now = settings.now ?? ((): number => performance.now());
@@ -172,8 +189,17 @@ export class Latex {
                 tree: this.#settings.tree,
                 root: ROOT,
                 cwd: slash < 0 ? ROOT : `${ROOT}/${root.slice(0, slash)}`,
-                args: [this.#settings.program, `-fmt=${this.#settings.format}`, `-progname=${flavor}`, '-interaction=nonstopmode', '-synctex=-1', '-no-shell-escape', name],
-                env: environment(flavor, this.#settings.program),
+                args: [
+                    this.#settings.program,
+                    `-fmt=${this.#settings.format}`,
+                    `-progname=${flavor}`,
+                    '-interaction=nonstopmode',
+                    '-synctex=-1',
+                    '-no-shell-escape',
+                    ...(flavor === 'xelatex' ? ['-no-pdf'] : []),
+                    name,
+                ],
+                env: environment(flavor, this.#settings.program, this.#settings.fontIndex),
                 time: this.#settings.time,
                 zone: this.#settings.zone,
             };
@@ -184,6 +210,18 @@ export class Latex {
                 ...(this.#settings.budget === undefined ? {} : { budget: this.#settings.budget }),
                 ...(this.#settings.now === undefined ? {} : { now: this.#settings.now }),
             });
+            const xdvipdfmx = this.#settings.xdvipdfmx;
+            const stem = name.replace(/\.tex$/, '');
+            this.#xdvipdfmx =
+                flavor === 'xelatex' && xdvipdfmx !== undefined
+                    ? new Session({
+                          module: xdvipdfmx,
+                          job: { ...job, args: [this.#settings.program.replace(/[^/]*$/, 'xdvipdfmx'), '-q', '-E', '-o', `${stem}.pdf`, `${stem}.xdv`], env: {} },
+                          // A snapshot at its one pause, after its configuration.
+                          snapshotEvery: 0,
+                          ...(this.#settings.now === undefined ? {} : { now: this.#settings.now }),
+                      })
+                    : null;
             this.#root = root;
             // The cache is good for every document.
             this.#generated = new Map([...this.#generated].filter(([rel]) => rel.startsWith(`${CACHE_DIR}/`)));
@@ -217,13 +255,14 @@ export class Latex {
             this.#generated = next;
             const again = !settled && this.#pass < (this.#settings.maxPasses ?? 5);
             this.#working = again;
-            const pdf = out.get(`${base}.pdf`)?.slice() ?? null;
+            const driver = this.#driver(out, next);
+            const pdf = driver === null ? (out.get(`${base}.pdf`)?.slice() ?? null) : driver.pdf;
             this.#result = {
-                ok: run.exitCode === 0 && pdf !== null,
+                ok: run.exitCode === 0 && pdf !== null && (driver === null || driver.ok),
                 pdf,
                 synctex: out.get(`${base}.synctex`)?.slice() ?? null,
                 log: decoder.decode(out.get(`${base}.log`)),
-                terminal: decoder.decode(out.get('<stdout>')) + decoder.decode(out.get('<stderr>')),
+                terminal: decoder.decode(out.get('<stdout>')) + decoder.decode(out.get('<stderr>')) + (driver?.terminal ?? ''),
                 bibtexLog: this.#bibtexLog,
                 pass: this.#pass,
                 settled: !again,
@@ -234,6 +273,31 @@ export class Latex {
         } finally {
             this.#ms += this.#now() - t0;
         }
+    }
+
+    /** For XeLaTeX, the PDF that xdvipdfmx makes of the XDV file of a pass, with XeTeX's own command for it, whose
+     *  outputs are `out`, reading the files the pass could (`generated` over the sources: the images the document
+     *  includes); null for the other flavors. */
+    #driver(
+        out: ReadonlyMap<string, Uint8Array>,
+        generated: ReadonlyMap<string, Uint8Array>,
+    ): { readonly ok: boolean; readonly pdf: Uint8Array | null; readonly terminal: string } | null {
+        const driver = this.#xdvipdfmx;
+        if (driver === null) return null;
+        const cwd = driver.job.cwd;
+        const name = this.#name();
+        const xdv = out.get(`${cwd}/${name}.xdv`);
+        if (xdv === undefined) return { ok: false, pdf: null, terminal: '' };
+        const dir = cwd === ROOT ? '' : `${cwd.slice(ROOT.length + 1)}/`;
+        driver.edit(new Map([...this.#merge(generated), [`${dir}${name}.xdv`, xdv]]));
+        driver.advance();
+        const run = driver.run;
+        const made = run.outputs();
+        return {
+            ok: run.exitCode === 0,
+            pdf: made.get(`${cwd}/${name}.pdf`)?.slice() ?? null,
+            terminal: decoder.decode(made.get('<stdout>')) + decoder.decode(made.get('<stderr>')),
+        };
     }
 
     /** The main file's name without its directory and `.tex`: the name of the job. */
