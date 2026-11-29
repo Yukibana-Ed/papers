@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { furthest, heldBytes, Machine, Run, Session, type Project, type Snapshot } from '../src/index.ts';
-import { edited, engine, job, outputs, pdfPages, PREAMBLE, project, text, tree } from './support.ts';
+import { built, edited, engine, job, outputs, pdfPages, PREAMBLE, project, text, tree } from './support.ts';
 
 const ready = engine !== null;
 /** A machine that checks, at every capture and restore, that the engine marked every page it wrote. */
@@ -24,6 +24,11 @@ const three = project({
 });
 
 describe.runIf(ready)('a run', () => {
+    it.runIf(built('PDFTEX_WASM') !== null)('is of the version and the TeX Live year the build was of', () => {
+        const banner = text(plain(three).get('main.log')).split('\n')[0];
+        expect(banner).toContain(`-${built('PDFTEX_WASM')?.version} (TeX Live ${built('PDFTEX_WASM')?.year})`);
+    });
+
     it('makes a PDF with the pages shipped out', () => {
         const out = plain(three);
         expect(pdfPages(out.get('main.pdf'))).toBe(19);

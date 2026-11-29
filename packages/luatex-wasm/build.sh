@@ -156,8 +156,8 @@ em++ -O2 -o "$O/luahbtex.untracked.wasm" "$L/luatexdir/luahbtex-luatex.o" "$L/mp
     -sEXPORTED_FUNCTIONS=_emscripten_stack_get_current,__emscripten_stack_restore -Wl,--export=inc_dirty
 node "$shared/src/dirty.mjs" "$O/luahbtex.untracked.wasm" "$O/luahbtex.wasm"
 
-# The check: the host library's tests on what was built.
-LUAHBTEX_WASM="$O/luahbtex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
+# The check: the host library's tests on what was built. Its banner must name the version and the year.
+ENGINE_VERSION="$version" ENGINE_YEAR="$year" LUAHBTEX_WASM="$O/luahbtex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
 
 # The package.
 stage="$work/package-$year"

@@ -2,6 +2,18 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { DirEntry, JobSettings, Kind, Project, Tree } from '../src/index.ts';
 
+/** Whether a build runs the tests: one of `PDFTEX_WASM`, `LUAHBTEX_WASM`, `XETEX_WASM` is set. */
+const BUILT = ['PDFTEX_WASM', 'LUAHBTEX_WASM', 'XETEX_WASM'].some(v => (process.env[v] ?? '') !== '');
+
+/** What the build that runs the tests made, when the engine of `variable` is the build's: its version and its TeX Live
+ *  year (`ENGINE_VERSION`, `ENGINE_YEAR`), which its banner must name; else null (the installed engines are not checked). */
+export function built(variable: 'PDFTEX_WASM' | 'LUAHBTEX_WASM' | 'XETEX_WASM'): { version: string; year: string } | null {
+    const version = process.env['ENGINE_VERSION'] ?? '';
+    const year = process.env['ENGINE_YEAR'] ?? '';
+    if ((process.env[variable] ?? '') === '' || version === '' || year === '') return null;
+    return { version, year };
+}
+
 /** The engine: the file `PDFTEX_WASM` names, else the one of the installed `@yukibana/pdftex-wasm`; null when neither is
  *  there (the tests that run the engine are then skipped). */
 function engineFile(): string | null {
@@ -15,11 +27,19 @@ function engineFile(): string | null {
     }
 }
 
-function compiled(name: string): WebAssembly.Module | null {
-    const file = engineFile();
+/** The module `name` beside `file`: null when there is none, unless `file` is a build's (named by its variable), whose
+ *  modules must all be there: a build's check never skips a test. */
+function beside(file: string | null, name: string): WebAssembly.Module | null {
     if (file === null) return null;
-    const named = file.replace(/pdftex\.wasm$/, name);
-    return existsSync(named) ? new WebAssembly.Module(readFileSync(named)) : null;
+    const named = file.replace(/[^/]*$/, name);
+    if (!existsSync(named)) {
+        if (BUILT) throw new Error(`the build has no ${named}`);
+        return null;
+    }
+    return new WebAssembly.Module(readFileSync(named));
+}
+function compiled(name: string): WebAssembly.Module | null {
+    return beside(engineFile(), name);
 }
 export const engine: WebAssembly.Module | null = compiled('pdftex.wasm');
 /** BibTeX, from beside the engine. */
@@ -59,8 +79,7 @@ function xetexFile(): string | null {
 }
 const xetexAt = xetexFile();
 export const xetex: WebAssembly.Module | null = xetexAt === null ? null : new WebAssembly.Module(readFileSync(xetexAt));
-const xdvipdfmxAt = xetexAt?.replace(/xetex\.wasm$/, 'xdvipdfmx.wasm') ?? null;
-export const xdvipdfmx: WebAssembly.Module | null = xdvipdfmxAt === null || !existsSync(xdvipdfmxAt) ? null : new WebAssembly.Module(readFileSync(xdvipdfmxAt));
+export const xdvipdfmx: WebAssembly.Module | null = beside(xetexAt, 'xdvipdfmx.wasm');
 
 /** A tree with nothing in it but the programs' own place and `extra` (by absolute path, in directories of `/`):
  *  IniTeX needs no file but those of the project. */

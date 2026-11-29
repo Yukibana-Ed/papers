@@ -165,8 +165,9 @@ link() { # link <name> <object prefixes...>
 link pdftex z png k x l md5 p e h
 link bibtex8 k b h
 
-# The check: the host library's tests on what was built (runs, snapshots, a format dumped and loaded, BibTeX).
-PDFTEX_WASM="$O/pdftex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
+# The check: the host library's tests on what was built (runs, snapshots, a format dumped and loaded, BibTeX, write
+# tracking), and its banner names the version and the year.
+ENGINE_VERSION="$version" ENGINE_YEAR="$year" PDFTEX_WASM="$O/pdftex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
 
 # The package.
 stage="$work/package-$year"
