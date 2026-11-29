@@ -98,7 +98,18 @@ test('the zoom readout steps by 1% with the wheel and a drag, and a click offers
 
     await readout.click();
     await menu.getByRole('button', { name: 'Fit page' }).click();
-    // The page in view is whole in the pane.
+    // The page in view is whole in the pane, and fills it edge to edge one way: as tall as the view, or as wide.
+    const fill = (): Promise<{ height: number; width: number; across: number }> =>
+        frame.locator('.pv-scroll').evaluate(el => {
+            const first = el.querySelector('.pv-page')?.getBoundingClientRect();
+            return { height: (first?.height ?? 0) - el.clientHeight, width: (first?.width ?? 0) - el.clientWidth, across: el.scrollWidth - el.clientWidth };
+        });
+    await expect
+        .poll(async () => {
+            const f = await fill();
+            return Math.min(Math.abs(f.height), Math.abs(f.width));
+        })
+        .toBeLessThan(1);
     await expect
         .poll(() =>
             frame.locator('.pv-scroll').evaluate(el => {
@@ -113,7 +124,9 @@ test('the zoom readout steps by 1% with the wheel and a drag, and a click offers
 
     await readout.click();
     await menu.getByRole('button', { name: 'Fit width' }).click();
-    await expect.poll(() => frame.locator('.pv-scroll').evaluate(el => (el.querySelector('.pv-page')?.getBoundingClientRect().width ?? 0) / el.clientWidth)).toBeGreaterThan(0.85);
+    // As wide as the view, with nothing to scroll across.
+    await expect.poll(async () => Math.abs((await fill()).width)).toBeLessThan(1);
+    await expect.poll(async () => (await fill()).across).toBe(0);
     // Fit width is marked as the zoom chosen.
     await readout.click();
     await expect(menu.locator('.is-current')).toHaveText('Fit width');
@@ -222,4 +235,54 @@ test('a steady stream of steps over the zoom readout only ever zooms one way', a
     scales = await recorded();
     expect(backwards(scales, false)).toBeLessThan(0.002);
     await expect.poll(() => scaleOf(frame)).toBeCloseTo((from - 40) / 100, 3);
+});
+
+test('through a fast pinch and after it, the gap between pages stays the same and nothing moves once it stops', async ({ page }) => {
+    test.setTimeout(240_000);
+    await preview(page);
+    const inFrame = page.frames().find(f => f.url().endsWith('/frame'));
+    if (inFrame === undefined) throw new Error('no preview frame');
+    // Out to a third and back in to three times, one Ctrl+wheel a frame as a touchpad sends them, about a point left
+    // of the middle (where the pages, narrower than the view zooming out, are kept in its middle); then a still
+    // second. Each frame: the first two pages in view, their left edge, top, width and the gap between them.
+    const frames = await inFrame.evaluate(
+        () =>
+            new Promise<number[][]>(done => {
+                const scroller = document.querySelector('.pv-scroll');
+                if (scroller === null) throw new Error('no scroller');
+                const at = scroller.getBoundingClientRect();
+                const x = at.left + at.width * 0.3;
+                const y = at.top + at.height * 0.4;
+                const out: number[][] = [];
+                const steps = [...Array.from({ length: 20 }, () => 5.5), ...Array.from({ length: 30 }, () => -7.3)];
+                let n = 0;
+                const tick = (): void => {
+                    const shown = [...document.querySelectorAll('.pv-page')].map(p => p.getBoundingClientRect()).filter(r => r.bottom > at.top && r.top < at.bottom);
+                    const [a, b] = shown;
+                    // The frame's number among those after the last step (else 0), the first page's edges, the gap.
+                    if (a !== undefined) out.push([Math.max(0, n - steps.length), a.left, a.top, a.width, b === undefined ? Number.NaN : b.top - a.bottom]);
+                    const step = steps[n++];
+                    if (step !== undefined)
+                        scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: step, ctrlKey: true, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+                    if (n < steps.length + 60) requestAnimationFrame(tick);
+                    else done(out);
+                };
+                requestAnimationFrame(tick);
+            }),
+    );
+    expect(frames.length).toBeGreaterThan(60);
+    const gaps = frames.map(f => f[4] ?? Number.NaN).filter(g => !Number.isNaN(g));
+    // As the frame's styles have it, at every scale.
+    expect(gaps.length).toBeGreaterThan(10);
+    expect(Math.max(...gaps) - Math.min(...gaps)).toBeLessThan(1);
+    // Once the zoom stops, the pages stay where they are while it is laid out.
+    const still = frames.filter(f => (f[0] ?? 0) > 1);
+    expect(still.length).toBeGreaterThan(30);
+    for (const [i, f] of still.entries()) {
+        const before = still[i - 1];
+        if (before === undefined) continue;
+        expect(Math.abs((f[1] ?? 0) - (before[1] ?? 0))).toBeLessThan(1);
+        expect(Math.abs((f[2] ?? 0) - (before[2] ?? 0))).toBeLessThan(1);
+        expect(Math.abs((f[3] ?? 0) - (before[3] ?? 0))).toBeLessThan(1);
+    }
 });
