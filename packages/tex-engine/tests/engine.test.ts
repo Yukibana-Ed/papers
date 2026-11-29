@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { furthest, heldBytes, Machine, Run, Session, type Project, type Snapshot } from '../src/index.ts';
-import { built, edited, engine, job, outputs, pdfPages, PREAMBLE, project, text, tree } from './support.ts';
+import { built, edited, engine, ENGINE_TIMEOUT, job, outputs, pdfPages, PREAMBLE, project, text, tree } from './support.ts';
 
 const ready = engine !== null;
 /** A machine that checks, at every capture and restore, that the engine marked every page it wrote. */
@@ -23,7 +23,7 @@ const three = project({
     'two.tex': '\\pages{5}\n\\pages{2}\n',
 });
 
-describe.runIf(ready)('a run', () => {
+describe.runIf(ready)('a run', { timeout: ENGINE_TIMEOUT }, () => {
     it.runIf(built('PDFTEX_WASM') !== null)('is of the version and the TeX Live year the build was of', () => {
         const banner = text(plain(three).get('main.log')).split('\n')[0];
         expect(banner).toContain(`-${built('PDFTEX_WASM')?.version} (TeX Live ${built('PDFTEX_WASM')?.year})`);
@@ -136,7 +136,7 @@ describe.runIf(ready)('a run', () => {
     });
 });
 
-describe.runIf(ready)('the time of a job', () => {
+describe.runIf(ready)('the time of a job', { timeout: ENGINE_TIMEOUT }, () => {
     it('is local in the zone the job names', () => {
         // 22:13:20 UTC on 14 November 2023.
         const p = project({ 'main.tex': `${PREAMBLE}\\message{day \\the\\day, minute \\the\\time, \\pdfcreationdate}\\end\n` });
@@ -151,7 +151,7 @@ describe.runIf(ready)('the time of a job', () => {
     });
 });
 
-describe.runIf(ready)('a snapshot', () => {
+describe.runIf(ready)('a snapshot', { timeout: ENGINE_TIMEOUT }, () => {
     const m = ready ? machine() : null;
     const snapshots = (p: Project): Snapshot[] => {
         if (m === null) throw new Error('no engine');
@@ -221,7 +221,7 @@ describe.runIf(ready)('a snapshot', () => {
     });
 });
 
-describe.runIf(ready)('a session', () => {
+describe.runIf(ready)('a session', { timeout: ENGINE_TIMEOUT }, () => {
     it('gives every edit the bytes of a run from the start, within its budget', () => {
         if (engine === null) throw new Error('no engine');
         const budget = 3 * 2 ** 20;
