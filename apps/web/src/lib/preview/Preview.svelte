@@ -108,6 +108,10 @@
             case 'key':
                 onKey(m);
                 break;
+            case 'open':
+                // The guard let only http, https and mailto through; the new tab gets no handle on this one.
+                window.open(m.url, '_blank', 'noopener,noreferrer');
+                break;
             case 'lsp':
                 lspListeners.get(m.server)?.(m.message);
                 break;
