@@ -36,8 +36,12 @@ on:
         description: Upload our pdfTeX's modules, with the LaTeX format they dump from the deployed snapshot
         type: boolean
         default: true
+      luatex:
+        description: Upload our LuaTeX's module, with the LuaLaTeX format and font names it makes from the deployed snapshot
+        type: boolean
+        default: true
       texlive:
-        description: Build and upload a TeX Live snapshot, with the LaTeX format our pdfTeX dumps from it
+        description: Build and upload a TeX Live snapshot, with the formats (and LuaTeX's font names) our engines make from it
         type: boolean
         default: false
       snapshot:
@@ -139,6 +143,23 @@ jobs:
             --header-upload "Content-Encoding: br" --header-upload "Cache-Control: public, max-age=31536000, immutable" \
             --transfers 8 --stats-one-line --stats 30s
 
+      - name: Upload LuaTeX
+        if: inputs.luatex
+        working-directory: apps/content
+        run: |
+          # As for pdfTeX: the module of the locked build, and what that build makes from the TeX Live the origin
+          # serves now. The font names come from reading every font of that TeX Live, which the snapshot's path index
+          # (lengths of files) and many fetches at a time make quick.
+          snapshot=$(sed -n 's/^ *"PDFTEX_SNAPSHOT": "\([A-Za-z0-9._-]*\)".*/\1/p' wrangler.jsonc)
+          origin=https://$(sed -n 's/.*"pattern": "\([a-z0-9.-]*\)".*/\1/p' wrangler.jsonc)
+          if [ -z "$snapshot" ] || [ "$origin" = "https://" ]; then echo "::error::wrangler.jsonc names no PDFTEX_SNAPSHOT or no route"; exit 1; fi
+          rclone copy "r2:yukibana-papers-assets/tl/$snapshot/paths" "$RUNNER_TEMP/tl-paths" --transfers 32 --stats-one-line --stats 30s
+          node scripts/luatex.ts make-from "$origin" "$RUNNER_TEMP/tl-paths" "$RUNNER_TEMP/luatex-made"
+          node scripts/luatex.ts stage "$RUNNER_TEMP/luatex-br" "$RUNNER_TEMP/luatex-made" "$snapshot"
+          rclone copy "$RUNNER_TEMP/luatex-br" "r2:yukibana-papers-assets" --ignore-existing --no-update-modtime \
+            --header-upload "Content-Encoding: br" --header-upload "Cache-Control: public, max-age=31536000, immutable" \
+            --transfers 8 --stats-one-line --stats 30s
+
       # TeX Live from a CTAN mirror, runtime files only: what kpathsea can be asked for.
       - name: Install TeX Live
         if: inputs.texlive
@@ -166,6 +187,9 @@ jobs:
           # The LaTeX format of this installation, dumped by our pdfTeX as the installation's own fmtutil dumps its own.
           node scripts/pdftex.ts format "$RUNNER_TEMP/texlive" "$RUNNER_TEMP/pdflatex.fmt"
           node scripts/pdftex.ts stage "$RUNNER_TEMP/format-br" "$RUNNER_TEMP/pdflatex.fmt" "$SNAPSHOT"
+          # LuaTeX's format and the installation's font names, made by our LuaTeX.
+          node scripts/luatex.ts make "$RUNNER_TEMP/texlive" "$RUNNER_TEMP/luatex-made"
+          node scripts/luatex.ts stage "$RUNNER_TEMP/format-br" "$RUNNER_TEMP/luatex-made" "$SNAPSHOT"
           rm -rf "$RUNNER_TEMP/texlive"
           # The objects first, then the index that names them: a reader never sees a name without its object.
           rclone copy "$RUNNER_TEMP/tlstore/objects" "r2:yukibana-papers-assets/tl/$SNAPSHOT/objects" --no-update-modtime \

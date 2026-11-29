@@ -29,6 +29,10 @@ export function requestedBuild(search: URLSearchParams): string | null {
 }
 /** Where TeX Live's files are served by their path from its root. */
 export const TL_FILE_PATH = `${ASSETS}/tl-file/`;
+/** When an engine is told the files served there were last written, in seconds since 1970: the store keeps no times,
+ *  so all have one, which never changes (2026-03-01, the date of TeX Live 2026's sources). luaotfload keeps with each
+ *  font it read the font's time, and reads the font again when the time is another. */
+export const TL_FILE_TIME = 1_772_323_200;
 
 /** Where an installation has pdfLaTeX's format, from TeX Live's root. */
 export const FORMAT_PATH = 'texmf-var/web2c/pdftex/pdflatex.fmt';

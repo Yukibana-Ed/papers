@@ -1,4 +1,5 @@
 import type { FileContents } from '@yukibana/papers-frame-protocol';
+import type { Flavor } from '@yukibana/papers-tex-engine';
 import type { BuildOutput } from './engine.ts';
 import type { FromLatexWorker, ToLatexWorker } from './latex-messages.ts';
 
@@ -13,23 +14,26 @@ interface Pending {
     readonly resolve: (out: BuildOutput | NoBuild) => void;
 }
 
-/** The LaTeX document kept built by our pdfTeX, in a worker of its own (latex-worker.ts): a build after a change goes
- *  on from where the last one was still the same, and gives the same PDF as a build from nothing.
+/** The LaTeX document kept built by our pdfTeX or LuaTeX, in a worker of its own (latex-worker.ts): a build after a
+ *  change goes on from where the last one was still the same, and gives the same PDF as a build from nothing.
  *
- *  pdfLaTeX with BibTeX only. The worker starts with the first build, which downloads the engine (about 1 MB), the
- *  format and TeX Live's file database. */
+ *  pdfLaTeX or LuaLaTeX, with BibTeX only. The worker starts with the first build, which downloads pdfTeX (about
+ *  1 MB), its format and TeX Live's file database; the first LuaLaTeX build downloads LuaTeX, its format and the
+ *  database of TeX Live's fonts. */
 export class IncrementalTex {
     #worker: Worker | null = null;
     #unavailable = false;
+    /** The flavors whose engine could not be loaded, while the worker builds the others. */
+    readonly #unavailableFlavors = new Set<Flavor>();
     #crashes = 0;
     /** What the worker was told the project is. */
     #sent = new Map<string, FileContents>();
     #id = 0;
     #pending: Pending | null = null;
 
-    /** False once the engine could not be loaded: builds answer `unavailable`. */
-    get available(): boolean {
-        return !this.#unavailable;
+    /** False once the engine of `flavor` could not be loaded: its builds answer `unavailable`. */
+    available(flavor: Flavor): boolean {
+        return !this.#unavailable && !this.#unavailableFlavors.has(flavor);
     }
 
     #start(): Worker {
@@ -61,6 +65,10 @@ export class IncrementalTex {
 
     #receive(m: FromLatexWorker): void {
         if (m.type === 'ready') return;
+        if (m.type === 'unavailable' && m.flavor !== undefined) {
+            this.#unavailableFlavors.add(m.flavor);
+            return this.#end('unavailable');
+        }
         if (m.type === 'unavailable') {
             this.#unavailable = true;
             this.#worker?.terminate();
@@ -86,9 +94,9 @@ export class IncrementalTex {
      *  earlier pass that made a PDF (references may still be open in it). A build asked for while another runs takes
      *  its place, and the earlier one resolves `superseded`. Never rejects: a failure of the engine itself is a build
      *  that is not `ok`, with `failure` set. Precondition: `files` has `root`, and is not changed in place. */
-    build(files: ReadonlyMap<string, FileContents>, root: string, shown: (out: BuildOutput) => void): Promise<BuildOutput | NoBuild> {
+    build(files: ReadonlyMap<string, FileContents>, root: string, flavor: Flavor, shown: (out: BuildOutput) => void): Promise<BuildOutput | NoBuild> {
         this.#end('superseded');
-        if (this.#unavailable) return Promise.resolve('unavailable');
+        if (!this.available(flavor)) return Promise.resolve('unavailable');
         // Only what changed crosses to the worker: figures stay where they are while the text is typed.
         const changes: [string, FileContents | null][] = [];
         for (const [path, contents] of files) if (this.#sent.get(path) !== contents) changes.push([path, contents]);
@@ -96,7 +104,7 @@ export class IncrementalTex {
         const id = ++this.#id;
         return new Promise(resolve => {
             this.#pending = { id, t0: performance.now(), shown, resolve };
-            this.#send({ type: 'build', id, changes, root });
+            this.#send({ type: 'build', id, changes, root, flavor });
             this.#sent = new Map(files);
         });
     }

@@ -25,6 +25,7 @@
     "@sveltejs/vite-plugin-svelte": "catalog:",
     "@types/node": "catalog:",
     "@yukibana/design": "catalog:",
+    "@yukibana/luatex-wasm": "catalog:",
     "@yukibana/pdftex-wasm": "catalog:",
     "fast-check": "catalog:",
     "pdfjs-dist": "catalog:",

@@ -6,6 +6,7 @@ import { Bridge } from './bridge.ts';
 import { bibliographyTool, TexEngine, type BuildOutput } from './engine.ts';
 import { IncrementalTex } from './incremental.ts';
 import { FORMAT_FILE, pdftexUrl } from '#lib/pdftex-assets.ts';
+import { LUA_FORMAT_FILE, luatexUrl } from '#lib/luatex-assets.ts';
 import { TypstEngine } from './typst-engine.ts';
 import { spansMap } from '#lib/typst-spans.ts';
 import { Viewer, type ToolbarAnchor } from './viewer.ts';
@@ -208,10 +209,11 @@ export class Frame {
         this.#timer = window.setTimeout(() => void this.#build(), delay);
     }
 
-    /** Whether the document is one our pdfTeX keeps built: pdfLaTeX, without biber, while the user wants it and the
-     *  engine could be loaded. */
+    /** Whether the document is one our pdfTeX or LuaTeX keeps built: pdfLaTeX or LuaLaTeX, without biber, while the
+     *  user wants it and the engine could be loaded. */
     #incrementally(): boolean {
-        if (!this.#incrementalOn || this.#engineName !== 'pdflatex' || !this.#incremental.available) return false;
+        const flavor = this.#engineName;
+        if (!this.#incrementalOn || (flavor !== 'pdflatex' && flavor !== 'lualatex') || !this.#incremental.available(flavor)) return false;
         const sources: string[] = [];
         for (const c of this.#files.values()) if (typeof c === 'string') sources.push(c);
         return bibliographyTool(sources) !== 'biber';
@@ -237,10 +239,16 @@ export class Frame {
                 return;
             }
             if (this.#incrementally()) {
-                const out = await this.#incremental.build(files, root, pass => void this.#showPass(pass));
+                const flavor = this.#engineName === 'lualatex' ? 'lualatex' : 'pdflatex';
+                const out = await this.#incremental.build(files, root, flavor, pass => void this.#showPass(pass));
                 if (out === 'superseded') return;
                 if (out !== 'unavailable') {
-                    if (out.failure !== undefined) await this.#fail('tex-engine', out.failure, [pdftexUrl('pdftex.wasm'), pdftexUrl(FORMAT_FILE)]);
+                    if (out.failure !== undefined)
+                        await this.#fail(
+                            'tex-engine',
+                            out.failure,
+                            flavor === 'lualatex' ? [luatexUrl('luahbtex.wasm'), luatexUrl(LUA_FORMAT_FILE)] : [pdftexUrl('pdftex.wasm'), pdftexUrl(FORMAT_FILE)],
+                        );
                     else await this.#built(out, files, root);
                     return;
                 }
