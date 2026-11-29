@@ -27,6 +27,20 @@ typedef int FcBool;
 #define FC_WIDTH "width"
 #define FC_SLANT "slant"
 #define FC_FONTFORMAT "fontformat"
+/* Not fontconfig's: what XeTeX reads of a font itself, which the index holds too (see ../fontconfig.c). */
+#define YB_READ "yb-read"
+#define YB_PSNAME "yb-psname"
+#define YB_FAMILY "yb-family"
+#define YB_STYLE "yb-style"
+#define YB_FULLNAME "yb-fullname"
+#define YB_DESIGNSIZE "yb-designsize"
+#define YB_OPSIZE_ID "yb-opsize-id"
+#define YB_OPSIZE_MIN "yb-opsize-min"
+#define YB_OPSIZE_MAX "yb-opsize-max"
+#define YB_WEIGHT "yb-weight"
+#define YB_WIDTH "yb-width"
+#define YB_SLANT "yb-slant"
+#define YB_FLAGS "yb-flags"
 
 typedef enum _FcResult { FcResultMatch, FcResultNoMatch, FcResultTypeMismatch, FcResultNoId, FcResultOutOfMemory } FcResult;
 
@@ -49,6 +63,7 @@ void FcObjectSetDestroy(FcObjectSet *os);
 FcFontSet *FcFontList(FcConfig *config, FcPattern *p, FcObjectSet *os);
 FcResult FcPatternGetString(const FcPattern *p, const char *object, int n, FcChar8 **s);
 FcResult FcPatternGetInteger(const FcPattern *p, const char *object, int n, int *i);
+FcResult FcPatternGetDouble(const FcPattern *p, const char *object, int n, double *d);
 
 #ifdef __cplusplus
 }

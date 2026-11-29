@@ -169,11 +169,12 @@ O="$work/link"
 rm -rf "$O"
 mkdir -p "$O"
 opt="-O2 -w -sSUPPORT_LONGJMP=wasm -ffile-prefix-map=$work=."
-# inc.c is compiled as XeTeX's own C is, with the flags web2c's Makefile gives it.
+# inc.c and facts.cpp are compiled as XeTeX's own C and C++ are, with the flags web2c's Makefile gives them.
 L="$W/texk/web2c"
 xetex_flags="$(make -s -C "$L" -f Makefile -f <(printf 'flags:\n\t@echo $(DEFS) $(DEFAULT_INCLUDES) $(INCLUDES) $(AM_CPPFLAGS) $(xetex_CPPFLAGS)\n') flags)"
 # shellcheck disable=SC2086
 (cd "$L" && emcc $opt $xetex_flags -c -o "$O/inc.o" "$here/src/inc.c")
+(cd "$L" && em++ $opt $xetex_flags -c -o "$O/facts.o" "$here/src/facts.cpp")
 emcc $opt -c -o "$O/drive.o" "$here/src/drive.c"
 emcc $opt -c -o "$O/host.o" "$shared/src/host.c"
 link() { # link <name> <objects and libraries...>
@@ -183,7 +184,7 @@ link() { # link <name> <objects and libraries...>
         -sMAXIMUM_MEMORY=1GB -sSTACK_SIZE=8MB -sEXPORTED_FUNCTIONS=_emscripten_stack_get_current,__emscripten_stack_restore -Wl,--export=inc_dirty
     node "$shared/src/dirty.mjs" "$O/$name.untracked.wasm" "$O/$name.wasm"
 }
-link xetex "$L/xetexdir/xetex-xetexextra.o" "$L/synctexdir/xetex-synctex.o" "$L/xetex-xetexini.o" "$L/xetex-xetex0.o" "$L/xetex-xetex-pool.o" "$O/inc.o" "$O/host.o" "$L/libxetex.a" \
+link xetex "$L/xetexdir/xetex-xetexextra.o" "$L/synctexdir/xetex-synctex.o" "$L/xetex-xetexini.o" "$L/xetex-xetex0.o" "$L/xetex-xetex-pool.o" "$O/inc.o" "$O/facts.o" "$O/host.o" "$L/libxetex.a" \
     "$W/libs/harfbuzz/libharfbuzz.a" "$W/libs/graphite2/libgraphite2.a" "$W/libs/icu/icu-build/lib/libicuuc.a" "$D/icudata.o" "$W/libs/teckit/libTECkit.a" \
     "$W/libs/libpng/libpng.a" "$W/libs/freetype2/libfreetype.a" "$W/libs/pplib/libpplib.a" "$W/libs/zlib/libz.a" "$L/libmd5.a" "$F/lib/libfontconfig.a" "$L/lib/lib.a" \
     "$W/texk/kpathsea/.libs/libkpathsea.a"

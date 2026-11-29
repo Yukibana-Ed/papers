@@ -6,14 +6,27 @@
    TeX Live's own fontconfig configuration names them). Without an index, or with one that cannot be read, there are no
    fonts by name, and fonts are still found by file name.
 
-   The index is text, one font (a face of a file) on each line, its fields parted by tabs:
+   The index is text, one font (a face of a file) on each line, its fields parted by tabs. First what fontconfig says
+   of the font (src/fontconfig/list.c writes them):
 
      file  index  families  styles  full names  weight  width  slant  font format
 
    `file` is the font's path as the engine opens it; `index` its face in the file; `families`, `styles` and `full names`
-   are each the property's values in fontconfig's order, parted by the byte 0x1F (none is empty); `weight`, `width` and
+   are each the property's values in fontconfig's order, parted by the byte 0x1F (none is empty); in a value a tab,
+   a line's end, a 0x1F and a backslash are written \t, \n, \u and \\; `weight`, `width` and
    `slant` are fontconfig's numbers, or empty when fontconfig has none; `font format` is fontconfig's (for example
-   "CFF", "TrueType", "Type 1"). The fonts are listed in the order of the lines. */
+   "CFF", "TrueType", "Type 1"). The fonts are listed in the order of the lines.
+
+   Then, on a line of an index made for the engine (by XeTeX itself, src/facts.cpp), what XeTeX reads of the font when
+   it looks for a font by name, so that it need not open the font for it (patches/0004):
+
+     PostScript name  families  styles  full names  design size  size range id  smallest size  largest size
+     weight  width  slant  flags
+
+   the names as XeTeX's readNames reads them (the PostScript name is empty when it has none); then what its
+   getOpSizeRecAndStyleFlags reads: the optical size (design size in points; the id of the 'size' feature's range, 0
+   when it has none, and the range, in points), weight, width and slant, and flags: 1 regular, 2 bold, 4 italic. A
+   number is written so that it reads back exactly. */
 #include <fontconfig/fontconfig.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,30 +36,57 @@
 typedef struct {
     int count;
     char **strings;
-    int number;
+    double number;
 } Values;
 
-enum { FILE_, INDEX, FAMILY, STYLE, FULLNAME, WEIGHT, WIDTH, SLANT, FONTFORMAT, FIELDS };
-static const char *const names[FIELDS] = {FC_FILE, FC_INDEX, FC_FAMILY, FC_STYLE, FC_FULLNAME, FC_WEIGHT, FC_WIDTH, FC_SLANT, FC_FONTFORMAT};
-static const int numeric[FIELDS] = {0, 1, 0, 0, 0, 1, 1, 1, 0};
+typedef enum { STRINGS, INTEGER, DOUBLE } Kind;
+
+enum {
+    FILE_, INDEX, FAMILY, STYLE, FULLNAME, WEIGHT, WIDTH, SLANT, FONTFORMAT,
+    PSNAME, XFAMILY, XSTYLE, XFULLNAME, DESIGNSIZE, OPSIZE_ID, OPSIZE_MIN, OPSIZE_MAX, XWEIGHT, XWIDTH, XSLANT, FLAGS,
+    FIELDS,
+    READ = FIELDS, /* not a field: 1 when the line has XeTeX's fields */
+    PROPERTIES
+};
+static const char *const names[PROPERTIES] = {
+    FC_FILE, FC_INDEX, FC_FAMILY, FC_STYLE, FC_FULLNAME, FC_WEIGHT, FC_WIDTH, FC_SLANT, FC_FONTFORMAT,
+    YB_PSNAME, YB_FAMILY, YB_STYLE, YB_FULLNAME, YB_DESIGNSIZE, YB_OPSIZE_ID, YB_OPSIZE_MIN, YB_OPSIZE_MAX, YB_WEIGHT, YB_WIDTH, YB_SLANT, YB_FLAGS,
+    YB_READ,
+};
+static const Kind kinds[PROPERTIES] = {
+    STRINGS, INTEGER, STRINGS, STRINGS, STRINGS, INTEGER, INTEGER, INTEGER, STRINGS,
+    STRINGS, STRINGS, STRINGS, STRINGS, DOUBLE, INTEGER, DOUBLE, DOUBLE, INTEGER, INTEGER, INTEGER, INTEGER,
+    INTEGER,
+};
 
 struct _FcPattern {
-    Values values[FIELDS];
+    Values values[PROPERTIES];
 };
 
 static FcFontSet fonts;
 static int loaded;
 
+/* Undoes the escapes of a value in place (see above). */
+static void unescape(char *text) {
+    char *to = text;
+    for (const char *c = text; *c != '\0'; ++c) {
+        if (*c == '\\' && c[1] != '\0') {
+            ++c;
+            *to++ = *c == 't' ? '\t' : *c == 'n' ? '\n' : *c == 'u' ? '\x1f' : *c;
+        } else
+            *to++ = *c;
+    }
+    *to = '\0';
+}
+
 /* The field number `field` of a line, the text `text`, into `v`. */
 static void parse(Values *v, int field, char *text) {
-    if (numeric[field]) {
-        if (*text != '\0') {
-            v->count = 1;
-            v->number = atoi(text);
-        }
+    if (*text == '\0') return;
+    if (kinds[field] != STRINGS) {
+        v->count = 1;
+        v->number = kinds[field] == INTEGER ? (double)atoi(text) : strtod(text, NULL);
         return;
     }
-    if (*text == '\0') return;
     int n = 1;
     for (char *c = text; *c != '\0'; ++c)
         if (*c == '\x1f') ++n;
@@ -60,6 +100,7 @@ static void parse(Values *v, int field, char *text) {
             *sep = '\0';
             text = sep + 1;
         }
+        unescape(v->strings[i]);
     }
 }
 
@@ -96,11 +137,16 @@ static void load(void) {
         FcPattern *p = calloc(1, sizeof(FcPattern));
         if (p == NULL) break;
         char *field = line;
-        for (int i = 0; i < FIELDS && field != NULL; ++i) {
+        int i = 0;
+        for (; i < FIELDS && field != NULL; ++i) {
             char *tab = strchr(field, '\t');
             if (tab != NULL) *tab = '\0';
             parse(&p->values[i], i, field);
             field = tab == NULL ? NULL : tab + 1;
+        }
+        if (i == FIELDS) {
+            p->values[READ].count = 1;
+            p->values[READ].number = 1;
         }
         if (p->values[FILE_].count == 1 && p->values[INDEX].count == 1) fonts.fonts[fonts.nfont++] = p;
         else free(p);
@@ -110,7 +156,7 @@ static void load(void) {
 
 static const Values *property(const FcPattern *p, const char *object) {
     if (p == NULL) return NULL;
-    for (int i = 0; i < FIELDS; ++i)
+    for (int i = 0; i < PROPERTIES; ++i)
         if (strcmp(object, names[i]) == 0) return &p->values[i];
     return NULL;
 }
@@ -158,18 +204,31 @@ FcFontSet *FcFontList(FcConfig *config, FcPattern *p, FcObjectSet *os) {
     return &fonts;
 }
 
+static FcResult get(const FcPattern *p, const char *object, int n, Kind kind, const Values **v) {
+    *v = property(p, object);
+    if (*v == NULL || n < 0 || n >= (*v)->count) return FcResultNoMatch;
+    for (int i = 0; i < PROPERTIES; ++i)
+        if (*v == &p->values[i]) return kinds[i] == kind ? FcResultMatch : FcResultTypeMismatch;
+    return FcResultNoMatch;
+}
+
 FcResult FcPatternGetString(const FcPattern *p, const char *object, int n, FcChar8 **s) {
-    const Values *v = property(p, object);
-    if (v == NULL || n < 0 || n >= v->count) return FcResultNoMatch;
-    if (v->strings == NULL) return FcResultTypeMismatch;
-    *s = (FcChar8 *)v->strings[n];
-    return FcResultMatch;
+    const Values *v;
+    FcResult r = get(p, object, n, STRINGS, &v);
+    if (r == FcResultMatch) *s = (FcChar8 *)v->strings[n];
+    return r;
 }
 
 FcResult FcPatternGetInteger(const FcPattern *p, const char *object, int n, int *i) {
-    const Values *v = property(p, object);
-    if (v == NULL || n < 0 || n >= v->count) return FcResultNoMatch;
-    if (v->strings != NULL) return FcResultTypeMismatch;
-    *i = v->number;
-    return FcResultMatch;
+    const Values *v;
+    FcResult r = get(p, object, n, INTEGER, &v);
+    if (r == FcResultMatch) *i = (int)v->number;
+    return r;
+}
+
+FcResult FcPatternGetDouble(const FcPattern *p, const char *object, int n, double *d) {
+    const Values *v;
+    FcResult r = get(p, object, n, DOUBLE, &v);
+    if (r == FcResultMatch) *d = v->number;
+    return r;
 }

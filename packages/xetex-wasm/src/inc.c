@@ -40,9 +40,17 @@ void maincontrol(void);
 void finalcleanup(void);
 void closefilesandterminate(void);
 
-/* Starts a run. Returns 1 when it paused; when the run ends, the host sees proc_exit instead. */
+int xetex_font_facts(const char *out); /* facts.cpp */
+
+/* Starts a run. Returns 1 when it paused; when the run ends, the host sees proc_exit instead. With XETEX_FONT_FACTS
+   in the environment, the run writes an index of fonts with what XeTeX reads of them instead (facts.cpp). */
 EXPORT(inc_main) int inc_main(int argc, char **argv) {
   if (setjmp(inc_host)) return 1;
+  const char *facts = getenv("XETEX_FONT_FACTS");
+  if (facts != NULL && *facts != '\0') {
+    kpse_set_program_name(argv[0], "xetex");
+    exit(xetex_font_facts(facts));
+  }
   exit(__main_argc_argv(argc, argv));
 }
 /* Goes on after a pause; as inc_main. What follows main_control is the end of the engine's main body. */

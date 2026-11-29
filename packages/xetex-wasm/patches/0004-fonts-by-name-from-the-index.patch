@@ -1,0 +1,63 @@
+--- a/texk/web2c/xetexdir/XeTeXFontMgr_FC.cpp
++++ b/texk/web2c/xetexdir/XeTeXFontMgr_FC.cpp
+@@ -85,6 +85,24 @@
+ {
+     NameCollection* names = new NameCollection;
+ 
++#ifdef __EMSCRIPTEN__
++    // xetex-wasm: a font of its index of fonts has there what this function reads of it (src/fontconfig/fontconfig.c),
++    // so the font is not opened (and fetched) to be looked at.
++    int read;
++    if (FcPatternGetInteger(pat, YB_READ, 0, &read) == FcResultMatch) {
++        char* s;
++        if (FcPatternGetString(pat, YB_PSNAME, 0, (FcChar8**)&s) == FcResultMatch)
++            names->m_psName = s;
++        for (int i = 0; FcPatternGetString(pat, YB_FAMILY, i, (FcChar8**)&s) == FcResultMatch; ++i)
++            names->m_familyNames.push_back(s);
++        for (int i = 0; FcPatternGetString(pat, YB_STYLE, i, (FcChar8**)&s) == FcResultMatch; ++i)
++            names->m_styleNames.push_back(s);
++        for (int i = 0; FcPatternGetString(pat, YB_FULLNAME, i, (FcChar8**)&s) == FcResultMatch; ++i)
++            names->m_fullNames.push_back(s);
++        return names;
++    }
++#endif
++
+     char* pathname;
+     if (FcPatternGetString(pat, FC_FILE, 0, (FcChar8**)&pathname) != FcResultMatch)
+         return names;
+@@ -189,6 +207,35 @@
+ void
+ XeTeXFontMgr_FC::getOpSizeRecAndStyleFlags(Font* theFont)
+ {
++#ifdef __EMSCRIPTEN__
++    // xetex-wasm: as in readNames, what this function reads of a font of the index is there.
++    int read;
++    if (FcPatternGetInteger(theFont->fontRef, YB_READ, 0, &read) == FcResultMatch) {
++        int id, weight, width, slant, flags;
++        double size, min, max;
++        if (FcPatternGetDouble(theFont->fontRef, YB_DESIGNSIZE, 0, &size) == FcResultMatch)
++            theFont->opSizeInfo.designSize = size;
++        if (FcPatternGetInteger(theFont->fontRef, YB_OPSIZE_ID, 0, &id) == FcResultMatch && id != 0
++                && FcPatternGetDouble(theFont->fontRef, YB_OPSIZE_MIN, 0, &min) == FcResultMatch
++                && FcPatternGetDouble(theFont->fontRef, YB_OPSIZE_MAX, 0, &max) == FcResultMatch) {
++            theFont->opSizeInfo.subFamilyID = id;
++            theFont->opSizeInfo.minSize = min;
++            theFont->opSizeInfo.maxSize = max;
++        }
++        if (FcPatternGetInteger(theFont->fontRef, YB_WEIGHT, 0, &weight) == FcResultMatch)
++            theFont->weight = weight;
++        if (FcPatternGetInteger(theFont->fontRef, YB_WIDTH, 0, &width) == FcResultMatch)
++            theFont->width = width;
++        if (FcPatternGetInteger(theFont->fontRef, YB_SLANT, 0, &slant) == FcResultMatch)
++            theFont->slant = slant;
++        if (FcPatternGetInteger(theFont->fontRef, YB_FLAGS, 0, &flags) == FcResultMatch) {
++            theFont->isReg = (flags & 1) != 0;
++            theFont->isBold = (flags & 2) != 0;
++            theFont->isItalic = (flags & 4) != 0;
++        }
++        return;
++    }
++#endif
+     XeTeXFontMgr::getOpSizeRecAndStyleFlags(theFont);
+ 
+     if (theFont->weight == 0 && theFont->width == 0) {
