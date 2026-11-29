@@ -55,5 +55,9 @@ Every session ended with the bytes of a run from the start.
 - Without write tracking the host compares every page of the memory at each snapshot and each resumption: 68 ms a
   snapshot against 4 ms, 21 ms a resumption against 1.4 ms, and a first pass that takes snapshots 3.5 s against
   1.8 s (medians). Its price is the 12% on a pass.
+- Upstream's `\pdfdest` fix (0003) is for correctness: upstream's `destmatrix.tex` has 6 of its 10 destinations 30bp
+  off without it and none with it (the host library's tests hold this). Built with and without it, 18 of the 22 papers
+  gave the same PDF bytes (none has a destination under a transformation), the full build took 1.005 times as long
+  (0.95 to 1.06 per paper: noise), and the two engines dump the same LaTeX format, byte for byte.
 - The local time (`host.c`) changes no timing: without it `\today` is the UTC day.
 

@@ -30,6 +30,40 @@ describe.runIf(ready)('a run', () => {
         expect(text(out.get('main.log'))).toContain('Output written on main.pdf (19 pages');
     });
 
+    it('puts a destination under a transformation where the transformation puts its point', () => {
+        // Upstream's tests/destmatrix.tex (TeX Live r81329): destinations of the five kinds without dimensions, under
+        // the identity and under a rotation, each in a node whose memory last held a destination 30bp high. All are
+        // at (100bp, 100bp), the origin of the transformation; an engine without the fix moves six of them by 30bp.
+        const kinds = String.raw`\d{xyz}\d{fith}\d{fitv}\d{fitbh}\d{fitbv}`;
+        const out = plain(
+            project({
+                'main.tex':
+                    String.raw`\catcode` +
+                    '`' +
+                    String.raw`\{=1 \catcode` +
+                    '`' +
+                    String.raw`\}=2 \catcode` +
+                    '`' +
+                    String.raw`\#=6
+\pdfoutput=1 \pdfcompresslevel=0 \pdfobjcompresslevel=0
+\pdfhorigin=0pt \pdfvorigin=0pt \pdfpagewidth=200bp \pdfpageheight=200bp
+\countdef\n=1
+\def\leftover{{\setbox0\hbox{\pdfdest num 99 fitr width 10bp height 30bp depth 20bp}}}
+\def\d#1{\leftover\advance\n1 \pdfdest num\n #1}
+\def\dests#1{\pdfsave\pdfsetmatrix{#1}${kinds}\pdfrestore}
+\leftover
+\shipout\vbox{\kern100bp \hbox{\kern100bp \dests{1 0 0 1}\dests{0 1 -1 0}}}
+\end
+`,
+            }),
+        );
+        const destinations = text(out.get('main.pdf'))
+            .split('\n')
+            .filter(line => line.startsWith('[2 0 R /'));
+        const once = ['[2 0 R /XYZ 100 100 null]', '[2 0 R /FitH 100]', '[2 0 R /FitV 100]', '[2 0 R /FitBH 100]', '[2 0 R /FitBV 100]'];
+        expect(destinations).toEqual([...once, ...once]);
+    });
+
     it('gives the same bytes when it pauses at every chance', () => {
         const want = plain(three);
         const run = new Run({ machine: machine(), job, project: three, snapshotEvery: 0 });

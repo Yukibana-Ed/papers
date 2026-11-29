@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pdfName } from '../src/lib/frame/viewer.ts';
+import { pdfName } from '#lib/preview/pdf-name.ts';
 
 describe('pdfName', () => {
     it('names the file after the last part of the name, ending in .pdf once', () => {
