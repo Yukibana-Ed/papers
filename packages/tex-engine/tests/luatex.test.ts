@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { furthest, Machine, Run, type JobSettings, type Project } from '../src/index.ts';
-import { edited, emptyTree, ENGINE_TIMEOUT, luahbtex, outputs, pdfPages, project, text } from './support.ts';
+import { built, edited, emptyTree, ENGINE_TIMEOUT, luahbtex, outputs, pdfPages, project, text } from './support.ts';
 
 /** LuaTeX's IniTeX on `main.tex` in `/project`, at a fixed time. */
 const job: JobSettings = {
@@ -52,6 +52,11 @@ const three = project({
 });
 
 describe.runIf(luahbtex !== null)('a run of LuaTeX', { timeout: ENGINE_TIMEOUT }, () => {
+    it.runIf(built('LUAHBTEX_WASM') !== null)('is of the version and the TeX Live year the build was of', () => {
+        const banner = text(plain(three).get('main.log')).split('\n')[0];
+        expect(banner).toContain(`Version ${built('LUAHBTEX_WASM')?.version} (TeX Live ${built('LUAHBTEX_WASM')?.year})`);
+    });
+
     it('makes a PDF with the pages shipped out', () => {
         const out = plain(three);
         expect(pdfPages(out.get('main.pdf'))).toBe(19);

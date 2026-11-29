@@ -1,0 +1,53 @@
+--- a/texk/dvipdfm-x/dvipdfmx.c
++++ b/texk/dvipdfm-x/dvipdfmx.c
+@@ -1045,6 +1045,11 @@
+ #  define main Main
+ #endif
+ 
++#ifdef __EMSCRIPTEN__
++void incready (int argc, char *argv[]);
++int increst (int argc, char *argv[]);
++#endif
++
+ int
+ #if defined(DLLPROC)
+ DLLPROC (int argc, char *argv[])
+@@ -1056,13 +1061,7 @@
+ #endif /* LIBDPX */
+ #endif
+ {
+-  double             dvi2pts;
+   char              *base;
+-  struct pdf_setting settings;
+-  char               uplain[MAX_PWD_LEN+1], oplain[MAX_PWD_LEN+1]; /* encryption password */
+-  const char        *creator = NULL;
+-  unsigned char      id1[16], id2[16];
+-  int                has_id = 0;
+ 
+ #ifdef WIN32
+   int ac;
+@@ -1126,6 +1125,24 @@
+ 
+   read_config_file(DPX_CONFIG_FILE);
+ 
++#ifdef __EMSCRIPTEN__
++  /* As a module of xetex-wasm: what comes before is the same for every DVI file, and a run may pause here and go on
++     with the rest (its src/drive.c), from a copy of the memory of a run that paused here. */
++  incready(argc, argv);
++  return increst(argc, argv);
++}
++
++int
++increst (int argc, char *argv[])
++{
++#endif
++  double             dvi2pts;
++  struct pdf_setting settings;
++  char               uplain[MAX_PWD_LEN+1], oplain[MAX_PWD_LEN+1]; /* encryption password */
++  const char        *creator = NULL;
++  unsigned char      id1[16], id2[16];
++  int                has_id = 0;
++
+ #ifndef MIKTEX
+   kpse_init_prog("", font_dpi, NULL, NULL);
+   kpse_set_program_enabled(kpse_pk_format, true, kpse_src_texmf_cnf);

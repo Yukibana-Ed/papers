@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { Machine } from '../src/index.ts';
-import { engine } from './support.ts';
+import { engine, luahbtex, xdvipdfmx, xetex } from './support.ts';
 
-describe.runIf(engine !== null)('a machine', () => {
-    it('keeps the marks of a starting module inside the write-tracking table', () => {
-        const module = engine;
-        if (module === null) throw new Error('no engine');
+const modules = Object.entries({ pdfTeX: engine, LuaHBTeX: luahbtex, XeTeX: xetex, xdvipdfmx }).filter((m): m is [string, WebAssembly.Module] => m[1] !== null);
+
+describe.runIf(modules.length > 0)('a machine', () => {
+    it.each(modules)('keeps the marks of a starting module inside the write-tracking table (%s)', (_, module) => {
         // A host that answers every call of the starting module with zeros where it is given a place to write, and
         // marks them or not.
         const started = (marking: boolean): Uint8Array => {

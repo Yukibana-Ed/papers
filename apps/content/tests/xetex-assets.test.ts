@@ -16,11 +16,12 @@ describe("our XeTeX's assets", () => {
         expect(requestedXetexBuild(new URLSearchParams({ build: '../x' }))).toBeNull();
     });
 
-    it('name a build that packages/xetex-wasm has made: the one it makes now, or one before it while the next is released', async () => {
+    it('name a build that packages/xetex-wasm makes for a TeX Live year: the one it makes now, or one before it while the next is released', async () => {
         const { default: upstream } = await import('../../../packages/xetex-wasm/upstream.json', { with: { type: 'json' } });
         const [version, build] = XETEX_BUILD.split('-yb.');
-        expect(version).toBe(upstream.version);
+        const year = Object.values(upstream.years).find(entry => entry.version === version);
+        expect(year).toBeDefined();
         expect(Number(build)).toBeGreaterThanOrEqual(1);
-        expect(Number(build)).toBeLessThanOrEqual(upstream.build);
+        expect(Number(build)).toBeLessThanOrEqual(year?.build ?? 0);
     });
 });

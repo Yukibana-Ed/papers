@@ -6,25 +6,57 @@ before the edit (`packages/tex-engine`). For that the engine must be a module th
 the outside goes through the host, which no published build is. So Papers builds it itself: pdfTeX and BibTeX from TeX
 Live's sources, with the patches here.
 
-- `upstream.json`: TeX Live's source archive and its SHA-256, pdfTeX's version, the Emscripten release, and `build`, the
-  number of our build of that version.
-- `patches/0*.patch`: applied to the sources. `MODIFICATIONS.md` says what each changes and why.
+- `upstream.json`: the Emscripten release, and for each TeX Live year: its sources, pdfTeX's version, and `build`, the
+  number of our build of that version (see "Every TeX Live year").
+- `patches/0*.patch`: applied to the sources. `MODIFICATIONS.md` says what each changes and why. `patches/<year>/` holds
+  a year's own version of a patch that does not apply to that year's sources.
+- `sources.sh`: what the build scripts of every engine share: reading `upstream.json` and fetching a year's sources.
+- `newer.sh`: whether TeX Live fixed an engine of its current year after the sources pinned (see below).
 - `src/`: what is added: the pause (`inc.c`, `inc.h`), the host interface in place of the system's files (`host.c`), the
   entry of a program that does not pause (`plain.c`), and the pass that makes a module mark the pages it writes
   (`dirty.mjs`).
-- `build.sh`: builds `pdftex.wasm` and `bibtex8.wasm`, checks them with the tests of `packages/tex-engine`, and packs
-  them as `pdftex-wasm-<version>-yb.<build>.tgz` with the patches and `src/` inside.
+- `build.sh <year> <work> <out>`: builds `pdftex.wasm` and `bibtex8.wasm` of a year, checks them with the tests of
+  `packages/tex-engine`, and packs them as `pdftex-wasm-<version>-yb.<build>.tgz` with the patches and `src/` inside.
 
-`.github/workflows/pdftex-wasm.yml` runs it: twice on every pull request that changes this folder (the two archives must
-be identical), and, by hand on main, into a release.
+`.github/workflows/pdftex-wasm.yml` runs it for every year: twice on every pull request that changes this folder (the
+two archives must be identical), and, by hand on main, into a release per year (one that exists must be the same
+archive).
+
+## Every TeX Live year
+
+A project is locked to a TeX Live snapshot, and a snapshot belongs to the TeX Live year that was current on its date:
+TeX Live of year Y is released around March of Y and its packages change until the freeze before Y+1. Packages use an
+engine's new primitives a year or two after it gets them, so an older engine cannot run newer packages, while the
+newest pdfTeX gives the same pages on every older year's packages (LuaTeX does not: its line breaks change between
+releases). So every year from 2020 has its build, from the sources of the programs TeX Live shipped that year:
+
+- 2020 and the current year: the release's source archive, by SHA-256.
+- 2021 to 2025: the head of TeX Live's branch of the year, by commit (`branch<year>` of
+  https://github.com/TeX-Live/texlive-source). TeX Live fixes a year's programs on that branch after the release and rebuilds them for a serious bug
+  (pdfTeX 1.40.23 in 2021 and 1.40.28 in 2025, LuaTeX 1.13.2 and 1.22.0), and its final binaries are that branch's
+  versions. A commit's files all get the entry's `time`, so that the build sees none of autotools' inputs newer than its
+  outputs.
+
+The modules hold the paths of the sources' assertions, relative to the work directory: a work directory is one year's
+(no year in its paths), and a commit's sources may name their directory (`directory`, else `texlive-source-<commit>`).
+
+Every engine's patches apply to every year's sources, with offsets; one hunk of XeTeX's xdvipdfmx patch has its own
+version for 2020 (`packages/xetex-wasm/patches/2020/`).
+
+`.github/workflows/engine-updates.yml` runs `newer.sh` for each engine once a month: when the head of the current year's
+branch is not the pinned commit, it builds the engine from there with the year's entry otherwise unchanged (the
+sources' directory too) and compares the modules with the released ones. When they differ (TeX Live fixed the engine), or when TeX Live's next year has a
+branch, it says so in an issue; the new pin is then a new build as below.
 
 The modules are TeX Live's programs and stay under their licences (pdfTeX: GPL 2 or later; BibTeX 8-bit: GPL 2 or
 later). What this folder adds is under the same terms.
 
 ## A new build
 
-Change a patch, `src/` or `upstream.json`, and raise `build` (or set it to 1 for a new upstream version). After the
-merge, run the workflow on main with `release`. A release is never replaced.
+Change a patch, `src/` or a year of `upstream.json`, and raise `build` of every year whose archive changes (or set it to
+1 for a new upstream version). Every run checks each year whose build is released already against its release, so a
+change that changes an archive fails until its build is raised. After the merge, run the workflow on main with
+`release`. A release is never replaced.
 
 A format is only good for the engine that made it: whatever dumps the LaTeX format must run the same build. So the
 site moves to a new build in three steps, and has an engine at each:
