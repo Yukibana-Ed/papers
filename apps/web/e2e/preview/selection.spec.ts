@@ -2,7 +2,7 @@ import { expect, test, type FrameLocator, type Page } from '@playwright/test';
 import { openDemo } from '../support.ts';
 
 /** Selecting in the LaTeX preview, with the real TeX engine: the text layer lies on the glyphs, the selection's
- *  highlight covers what is selected at full line height in the paper's colours, and its toolbar covers no text. */
+ *  highlight covers what is selected at full line height in the paper's colours, and the comment box under it covers none of it. */
 
 type Box = { x: number; y: number; width: number; height: number };
 
@@ -88,7 +88,7 @@ for (const deviceScaleFactor of [1, 2]) {
             }
         });
 
-        test('a drag across lines is highlighted at full line height, and its toolbar covers no text', async ({ page }) => {
+        test('a drag across lines is highlighted at full line height, and its comment box covers none of it', async ({ page }) => {
             const frame = await preview(page);
             const runs = frame.locator('.pv-page').first().locator('.textLayer span');
             const iframe = await page.locator('iframe.pv-frame').boundingBox();
@@ -109,10 +109,9 @@ for (const deviceScaleFactor of [1, 2]) {
             await page.mouse.move(iframe.x + a.x + 1, iframe.y + a.y + a.height / 2);
             await page.mouse.down();
             await page.mouse.move(iframe.x + b.x + b.width / 2, iframe.y + b.y + b.height / 2, { steps: 15 });
-            await expect(frame.locator('.pv-toolbar')).toHaveCount(0);
+            await expect(page.locator('.pv-comment')).toHaveCount(0);
             await page.mouse.up();
-            const toolbar = frame.locator('.pv-toolbar');
-            await expect(toolbar).toBeVisible();
+            await expect(page.locator('.pv-comment')).toBeVisible();
 
             const highlight = await frame.locator('.pv-sel-rect').evaluateAll(els =>
                 els.map(e => {
@@ -142,20 +141,12 @@ for (const deviceScaleFactor of [1, 2]) {
                     return (r + g + bl) / 3;
                 });
             expect(colour).toBeGreaterThan(200);
-            // The toolbar overlaps no text run.
-            const tb = await toolbar.evaluate(e => {
-                const r = e.getBoundingClientRect();
-                return { x: r.left, y: r.top, width: r.width, height: r.height };
-            });
-            const all = await frame.locator('.textLayer span').evaluateAll(spans =>
-                spans
-                    .filter(s => (s.textContent ?? '').trim() !== '')
-                    .map(s => {
-                        const r = s.getBoundingClientRect();
-                        return { x: r.left, y: r.top, width: r.width, height: r.height };
-                    }),
-            );
-            const overlaps = all.filter(r => r.x < tb.x + tb.width && tb.x < r.x + r.width && r.y < tb.y + tb.height && tb.y < r.y + r.height);
+            // The comment box covers none of the selected text.
+            const tb = await page.locator('.pv-comment').boundingBox();
+            if (tb === null) throw new Error('no comment box');
+            const overlaps = highlight
+                .map(h => ({ x: h.x + iframe.x, y: h.y + iframe.y, width: h.width, height: h.height }))
+                .filter(r => r.x < tb.x + tb.width && tb.x < r.x + r.width && r.y < tb.y + tb.height && tb.y < r.y + r.height);
             expect(overlaps).toEqual([]);
             const text = await frame.locator('body').evaluate(() => window.getSelection()?.toString() ?? '');
             expect(text.length).toBeGreaterThan(100);
@@ -196,7 +187,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         await page.mouse.down();
         await page.mouse.move(last.x + last.width * 0.6, last.y + last.height / 2, { steps: 10 });
         await page.mouse.up();
-        await expect(frame.locator('.pv-toolbar')).toBeVisible();
+        await expect(page.locator('.pv-comment')).toBeVisible();
         await info.attach(`selection-${colorScheme}`, { body: await page.locator('iframe.pv-frame').screenshot(), contentType: 'image/png' });
     });
 }
