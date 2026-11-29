@@ -27,20 +27,31 @@ test.describe('zooming in the preview', () => {
                 .first()
                 .evaluate(el => Number(getComputedStyle(el).getPropertyValue('--scale-factor')));
         // A line some way down and to the right of the page's middle: the pages have to scroll both ways to keep it.
-        const run = frame.locator('.textLayer span[data-run]', { hasText: 'where most of them' }).first();
-        /** Where the pointer is in the run, as fractions of the run's box. The run is looked up in the page each time,
-         *  in one go: a page drawn anew swaps its text in, and a run found a moment earlier may have left the page. */
-        const held = (at: { x: number; y: number }): Promise<{ fx: number; fy: number }> =>
-            frame.locator('body').evaluate((body, p) => {
-                const el = [...body.querySelectorAll('.textLayer span[data-run]')].find(span => span.textContent.includes('where most of them'));
-                if (el === undefined) throw new Error('no run');
-                const r = el.getBoundingClientRect();
-                return { fx: (p.x - r.left) / r.width, fy: (p.y - r.top) / r.height };
-            }, at);
-        const box = await run.evaluate(el => {
-            const r = el.getBoundingClientRect();
-            return { x: r.left, y: r.top, width: r.width, height: r.height };
-        });
+        /** The run's box, once it has one. The run is looked up in the page each time, in one go: a page drawn anew
+         *  swaps its text in, and a run found a moment earlier may have left the page (its box is then empty). */
+        const runBox = async (): Promise<{ x: number; y: number; width: number; height: number }> => {
+            const find = (): Promise<{ x: number; y: number; width: number; height: number } | null> =>
+                frame.locator('body').evaluate(body => {
+                    for (const span of body.querySelectorAll('.textLayer span[data-run]')) {
+                        if (!span.textContent.includes('where most of them')) continue;
+                        const r = span.getBoundingClientRect();
+                        if (r.width > 0 && r.height > 0) return { x: r.left, y: r.top, width: r.width, height: r.height };
+                    }
+                    return null;
+                });
+            for (let i = 0; i < 50; i++) {
+                const r = await find();
+                if (r !== null) return r;
+                await page.waitForTimeout(100);
+            }
+            throw new Error('no run in the page');
+        };
+        /** Where the pointer is in the run, as fractions of the run's box. */
+        const held = async (at: { x: number; y: number }): Promise<{ fx: number; fy: number }> => {
+            const r = await runBox();
+            return { fx: (at.x - r.x) / r.width, fy: (at.y - r.y) / r.height };
+        };
+        const box = await runBox();
         const at = { x: box.x + box.width * 0.8, y: box.y + box.height / 2 };
         await page.mouse.move(iframe.x + at.x, iframe.y + at.y);
         const from = await scale();

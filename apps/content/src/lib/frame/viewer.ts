@@ -150,6 +150,11 @@ export class Viewer {
     #renderBy = Infinity;
     /** When the scale last changed (`performance.now()`). */
     #zoomedAt = -Infinity;
+    /** The point the last zoom held under `at`, as fractions of its page, and where the view was scrolled after it.
+     *  The next step of the same zoom (the same `at`, not scrolled since) holds that point again rather than read it
+     *  back from where the pages are: the browser scrolls by whole pixels, and read back each step, the point would
+     *  drift by up to half a pixel more with each. */
+    #held: { at: { x: number; y: number }; page: PageView; fx: number; fy: number; left: number; top: number } | null = null;
     #resize: ResizeObserver;
     #marks: readonly PreviewMark[] = [];
     /** Every painted box of a mark, with the mark's id, for telling the app which marks the pointer is over. */
@@ -613,7 +618,18 @@ export class Viewer {
         const before = this.#scale;
         // The page level with `at` (or the nearest), and where in it `at` is, as fractions of its size.
         let held: { page: PageView; fx: number; fy: number } | null = null;
-        if (at !== null) {
+        const last = this.#held;
+        if (
+            at !== null &&
+            last !== null &&
+            last.at.x === at.x &&
+            last.at.y === at.y &&
+            last.left === this.#scroller.scrollLeft &&
+            last.top === this.#scroller.scrollTop &&
+            this.#pages.includes(last.page)
+        )
+            held = last;
+        else if (at !== null) {
             let away = Infinity;
             for (const page of this.#pages) {
                 const r = page.el.getBoundingClientRect();
@@ -638,6 +654,7 @@ export class Viewer {
             if (held !== null && at !== null) {
                 const now = held.page.el.getBoundingClientRect();
                 this.#scroller.scrollBy({ left: now.left + held.fx * now.width - at.x, top: now.top + held.fy * now.height - at.y, behavior: 'instant' });
+                this.#held = { at, page: held.page, fx: held.fx, fy: held.fy, left: this.#scroller.scrollLeft, top: this.#scroller.scrollTop };
             } else if (anchor !== null) this.#scroller.scrollTop = anchor * this.#scroller.scrollHeight - this.#scroller.clientHeight / 2;
             this.#zoomedAt = performance.now();
             this.#events.scale(s);

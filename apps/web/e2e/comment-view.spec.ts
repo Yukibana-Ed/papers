@@ -72,8 +72,11 @@ test.describe('comment view', () => {
         const more = card.locator('.cm-node > .cm-foot > .cm-more').first();
         await expect(more).toHaveAttribute('aria-expanded', 'true');
         await expect(card.locator('.cm-kids').first()).toBeVisible();
-        // The arrow is at the card's left edge, under the avatar.
-        const arrow = await more.locator('.cm-chev').boundingBox();
+        // The arrow is at the card's left edge, under the avatar: measured once it has turned (its box is wider while
+        // it turns).
+        const chev = more.locator('.cm-chev');
+        await chev.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+        const arrow = await chev.boundingBox();
         const avatar = await card.locator('.cm-head').first().boundingBox();
         expect(arrow && avatar && Math.abs(arrow.x - avatar.x)).toBeLessThan(4);
         await more.click();
