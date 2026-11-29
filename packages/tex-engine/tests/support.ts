@@ -37,6 +37,11 @@ function luahbtexFile(): string | null {
         return null;
     }
 }
+/** The time, in milliseconds, a test of an engine that runs a document many times over (to pause at every chance, or to
+ *  go on from every snapshot) is given: a few seconds alone, it is slower on a CI runner that runs every package's tests
+ *  at once. */
+export const ENGINE_TIMEOUT = 60_000;
+
 const luahbtexAt = luahbtexFile();
 export const luahbtex: WebAssembly.Module | null = luahbtexAt === null ? null : new WebAssembly.Module(readFileSync(luahbtexAt));
 

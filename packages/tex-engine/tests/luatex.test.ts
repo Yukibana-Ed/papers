@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { furthest, Machine, Run, type JobSettings, type Project } from '../src/index.ts';
-import { edited, emptyTree, luahbtex, outputs, pdfPages, project, text } from './support.ts';
+import { edited, emptyTree, ENGINE_TIMEOUT, luahbtex, outputs, pdfPages, project, text } from './support.ts';
 
 /** LuaTeX's IniTeX on `main.tex` in `/project`, at a fixed time. */
 const job: JobSettings = {
@@ -51,7 +51,7 @@ const three = project({
     'two.tex': '\\pages{5}\n\\pages{2}\n',
 });
 
-describe.runIf(luahbtex !== null)('a run of LuaTeX', () => {
+describe.runIf(luahbtex !== null)('a run of LuaTeX', { timeout: ENGINE_TIMEOUT }, () => {
     it('makes a PDF with the pages shipped out', () => {
         const out = plain(three);
         expect(pdfPages(out.get('main.pdf'))).toBe(19);

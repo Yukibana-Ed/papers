@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { furthest, Latex, Machine, Run, Session, type JobSettings, type LatexResult, type Project } from '../src/index.ts';
-import { bibtex, edited, emptyTree, outputs, project, text, tree, xdvipdfmx, xetex } from './support.ts';
+import { bibtex, edited, emptyTree, ENGINE_TIMEOUT, outputs, project, text, tree, xdvipdfmx, xetex } from './support.ts';
 
 /** XeTeX's IniTeX on `main.tex` in `/project`, writing XDV, at a fixed time. */
 const job: JobSettings = {
@@ -62,7 +62,7 @@ const three = project({
     'two.tex': '\\pages{5}\n\\pages{2}\n',
 });
 
-describe.runIf(xetex !== null)('a run of XeTeX', () => {
+describe.runIf(xetex !== null)('a run of XeTeX', { timeout: ENGINE_TIMEOUT }, () => {
     it('makes an XDV file with the pages shipped out', () => {
         const out = plain(three);
         expect(out.get('main.xdv')?.length).toBeGreaterThan(0);
@@ -96,7 +96,7 @@ describe.runIf(xetex !== null)('a run of XeTeX', () => {
     });
 });
 
-describe.runIf(xetex !== null && xdvipdfmx !== null)('xdvipdfmx', () => {
+describe.runIf(xetex !== null && xdvipdfmx !== null)('xdvipdfmx', { timeout: ENGINE_TIMEOUT }, () => {
     it('makes a PDF of the XDV file', () => {
         expect(pages(pdfOf(plain(three).get('main.xdv')))).toBe(18);
     });
@@ -134,7 +134,7 @@ const DOCUMENT = String.raw`\openin4=main.aux \ifeof4 \def\before{0}\else \read4
 \end
 `;
 
-describe.runIf(xetex !== null && xdvipdfmx !== null)('a XeLaTeX document', () => {
+describe.runIf(xetex !== null && xdvipdfmx !== null)('a XeLaTeX document', { timeout: ENGINE_TIMEOUT }, () => {
     const format = (): Uint8Array => {
         const run = new Run({ machine: machine(), job, project: project({ 'main.tex': `${PREAMBLE}\\dump\n` }) });
         expect(run.go()).toBe('done');
