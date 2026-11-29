@@ -1,8 +1,8 @@
-# Builds one of the TeX engines the preview runs (packages/pdftex-wasm, packages/luatex-wasm) with the package's
-# build.sh: twice on fresh runners, and the two archives must be the same, byte for byte. With `release`, when started
-# by hand on main, the archive then becomes the asset of the release `<package>-<engine version>-yb.<build>`, which the
-# app depends on by URL and hash. A release is never replaced: a new build is a new `build` number in the package's
-# upstream.json.
+# Builds one of the TeX engines the preview runs (packages/pdftex-wasm, packages/luatex-wasm, packages/xetex-wasm) with
+# the package's build.sh: twice on fresh runners, and the two archives must be the same, byte for byte. With `release`,
+# when started by hand on main, the archive then becomes the asset of the release
+# `<package>-<engine version>-yb.<build>`, which the app depends on by URL and hash. A release is never replaced: a new
+# build is a new `build` number in the package's upstream.json.
 #
 # Called by the workflow of each engine. No secrets. Only the release job can write, and only releases.
 name: TeX engine

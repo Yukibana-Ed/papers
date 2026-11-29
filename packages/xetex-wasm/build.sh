@@ -198,4 +198,36 @@ link xetex "$L/xetexdir/xetex-xetexextra.o" "$L/synctexdir/xetex-synctex.o" "$L/
 X="$W/texk/dvipdfm-x"
 mapfile -t dpx < <(dpx_objects "$X")
 link xdvipdfmx "${dpx[@]/#/$X/}" "$O/drive.o" "$O/host.o" "$W/libs/libpaper/libpaper.a" "$W/libs/libpng/libpng.a" "$W/libs/zlib/libz.a" "$W/texk/kpathsea/.libs/libkpathsea.a"
-ls -l "$O"/*.wasm
+
+# The check: the host library's tests on what was built.
+XETEX_WASM="$O/xetex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
+
+# The package.
+stage="$work/package"
+rm -rf "$stage"
+mkdir -p "$stage/patches" "$stage/src/fontconfig/fontconfig"
+cp "$O/xetex.wasm" "$O/xdvipdfmx.wasm" "$stage/"
+cp "${patches[@]}" "$stage/patches/"
+cp "$here"/src/*.c "$here"/src/*.cpp "$shared/src/host.c" "$shared/src/inc.h" "$shared/src/dirty.mjs" "$stage/src/"
+cp "$here"/src/fontconfig/*.c "$stage/src/fontconfig/"
+cp "$here"/src/fontconfig/fontconfig/*.h "$stage/src/fontconfig/fontconfig/"
+cp "$D/removed.txt" "$stage/src/icu-data-removed.txt"
+cp "$here/MODIFICATIONS.md" "$stage/MODIFICATIONS.md"
+cp "$S/texk/web2c/xetexdir/COPYING" "$stage/LICENSE"
+cp "$S/texk/dvipdfm-x/COPYING" "$stage/LICENSE.xdvipdfmx"
+node -e '
+const fs = require("fs");
+const [to, version] = process.argv.slice(1);
+fs.writeFileSync(to, JSON.stringify({ name: "@yukibana/xetex-wasm", version, description: "XeTeX as a WebAssembly module whose run can pause and go on, and xdvipdfmx", license: "MIT AND GPL-2.0-or-later", repository: "https://github.com/Yukibana-Ed/papers", type: "module", exports: { "./xetex.wasm": "./xetex.wasm", "./xdvipdfmx.wasm": "./xdvipdfmx.wasm", "./package.json": "./package.json" }, files: ["xetex.wasm", "xdvipdfmx.wasm", "LICENSE", "LICENSE.xdvipdfmx", "MODIFICATIONS.md", "patches", "src"] }, null, 2) + "\n");
+' "$stage/package.json" "$version-yb.$build"
+
+# One archive, the same bytes from the same input: sorted, dated by the sources, owned by nobody.
+find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner --transform 's,^\./,package/,' -cf - -C "$stage" . | gzip -n -9 >"$out/$name.tgz"
+node -e '
+const fs = require("fs"), crypto = require("crypto"), path = require("path");
+const [here, stage, tgz, to] = process.argv.slice(1);
+const sha = f => crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
+fs.writeFileSync(to, JSON.stringify({ upstream: JSON.parse(fs.readFileSync(path.join(here, "upstream.json"), "utf8")), archive: { name: path.basename(tgz), sha256: sha(tgz) }, files: { "xetex.wasm": sha(path.join(stage, "xetex.wasm")), "xdvipdfmx.wasm": sha(path.join(stage, "xdvipdfmx.wasm")) } }, null, 2) + "\n");
+' "$here" "$stage" "$out/$name.tgz" "$out/BUILDINFO.json"
+cat "$out/BUILDINFO.json"
