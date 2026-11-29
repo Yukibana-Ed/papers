@@ -306,3 +306,7 @@ body {
         break-after: auto;
     }
 }
+/* The part of a page zoomed far in drawn at the screen's density, placed by the viewer in fractions of the page. */
+.pv-page > canvas.pv-detail {
+    inset: auto;
+}

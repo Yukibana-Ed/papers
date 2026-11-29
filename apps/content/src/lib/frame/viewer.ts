@@ -2,7 +2,7 @@ import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentLoadingTas
 // Vite's `?url` import: the worker's own URL, emitted as an asset. The import plugin cannot see Vite's default export.
 // oxlint-disable-next-line import/default
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import type { PreviewMark, PreviewPresence, SourceLines, SourcePoint, ViewportRect } from '@yukibana/papers-frame-protocol';
+import { MAX_SCALE, MIN_SCALE, type PreviewMark, type PreviewPresence, type SourceLines, type SourcePoint, type ViewportRect, type Zoom } from '@yukibana/papers-frame-protocol';
 import { charBoxes, pageGlyphs } from '#lib/glyphs.ts';
 import { extendByWord, wordBeside } from '#lib/word-motion.ts';
 import { docWords, preciseMap, refineWords, type DocWord, type PreciseMap } from '#lib/precise.ts';
@@ -31,15 +31,21 @@ GlobalWorkerOptions.workerSrc = workerUrl;
 
 /** Space left of and right of the pages, in CSS pixels, together: room for the locator bar and the presence dots. */
 const GUTTER = 76;
-/** Fitting never scales a page beyond this, so a wide pane does not blow a page up. */
-const MAX_FIT = 1.6;
-/** The zoom on top of fitting, at least and at most. */
-const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 4;
-/** A page's canvas has no more pixels than this: zoomed far in on a dense screen, it is drawn less densely. */
-const MAX_PIXELS = 24e6;
-/** One notch of a mouse's wheel, with Ctrl, zooms by this factor. */
+/** The space between pages, and above the first, in CSS pixels (as in the frame's styles). */
+const PAGE_GAP = 20;
+/** A canvas has no more pixels than this: zoomed far in on a dense screen, a page is drawn less densely, and the part
+ *  of it in view is drawn again at the screen's density over it. */
+const MAX_PIXELS = 16e6;
+/** One notch of a mouse's wheel, with Ctrl, zooms by this factor, gliding there in this many ms. */
 const NOTCH = 1.1;
+const GLIDE_MS = 110;
+/** While a zoom goes on, the pages in view are drawn again at least this often, in ms. */
+const ZOOM_REDRAW_MS = 200;
+
+/** `scale` within `MIN_SCALE` to `MAX_SCALE`. */
+function clampScale(scale: number): number {
+    return Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
+}
 /** The selection toolbar's size with its gap to the text, in CSS pixels: lying across (above or below the selection)
  *  and standing up (in the margin beside the page). */
 const TOOLBAR = { width: 100, height: 42, side: 36 };
@@ -56,9 +62,12 @@ export interface ToolbarAnchor {
 
 /** What the viewer tells the frame. */
 export interface ViewerEvents {
+    /** The pages are shown at `scale` now. */
     readonly scale: (scale: number) => void;
-    /** The person zoomed here, to `zoom` on top of fitting the width. */
+    /** The person zoomed here, to the scale `zoom`. */
     readonly zoomed: (zoom: number) => void;
+    /** Page `page` (from 1) fills most of the view now. */
+    readonly page: (page: number) => void;
     /** A click without a selection, at a source position; `word` is the word under the pointer. */
     readonly jump: (at: SourcePoint, word: string | null) => void;
     /** The selection changed. `anchor` is where its toolbar goes; null while the pointer is still dragging, and with
@@ -80,24 +89,34 @@ interface PageView {
     /** Size at scale 1, in PDF points (CSS pixels at 100%). */
     width: number;
     height: number;
-    /** The scale the canvas was last drawn at, or 0 when it shows an older build. */
+    /** The scale the canvas was last drawn at, or 0 when it shows an older build; the page it shows; and its pixels
+     *  per CSS pixel. */
     drawn: number;
+    drawnOf: PDFPageProxy | null;
+    density: number;
+    /** The page whose text the text layer holds. */
+    textOf: PDFPageProxy | null;
+    /** The part drawn at the screen's density over a canvas drawn less densely: the page and scale it was drawn at, and
+     *  its box in page points. */
+    detail: {
+        readonly canvas: HTMLCanvasElement;
+        readonly proxy: PDFPageProxy;
+        readonly scale: number;
+        readonly x: number;
+        readonly y: number;
+        readonly width: number;
+        readonly height: number;
+    } | null;
+    /** The drawing under way, and whether the page is to be drawn once more after it. */
     rendering: Promise<void> | null;
-}
-
-/** The file name a build is saved under when asked to save it as `name`: the last part of `name` without characters
- *  a file name cannot hold, ending in `.pdf`; `document.pdf` when nothing is left. */
-export function pdfName(name: string): string {
-    const kept = (name.split(/[\\/]/).pop() ?? '').replace(/[\p{Cc}<>:"|?*]/gu, '');
-    const last = kept.replace(/\.pdf$/i, '').replace(/^[.\s]+|[.\s]+$/g, '');
-    return `${last === '' ? 'document' : last}.pdf`;
+    again: boolean;
 }
 
 /** Draws a PDF's pages in a scroller, with PDF.js's text layer for selecting and copying, and the overlays that tie
  *  the pages to the source through SyncTeX: comment and selection highlights, the cursor's locator bar, a flash, and the
  *  others' presence dots.
  *
- *  Pages fit the scroller's width (minus a gutter, at most `MAX_FIT`), times the user's zoom. Only pages near the view
+ *  Pages fit the scroller's width (minus a gutter) or the whole of it, or have a scale of their own. Only pages near the view
  *  are drawn; the rest keep their size and draw when they scroll in. A new build replaces the canvases of visible pages
  *  in place once drawn, so the view neither flickers nor jumps. */
 export class Viewer {
@@ -119,8 +138,23 @@ export class Viewer {
     #sources: ReadonlyMap<string, string> = new Map();
     #format: 'latex' | 'typst' = 'latex';
     #pages: PageView[] = [];
-    #zoom = 1;
-    #fit = 1;
+    #zoom: Zoom = 'width';
+    /** The scale the pages are laid out at. */
+    #scale = 1;
+    /** A zoom gliding to `#zoom`'s scale: the scale it began at, and when. */
+    #glide: { from: number; start: number } | null = null;
+    /** The viewport point a zoom under way holds in place. */
+    #at: { x: number; y: number } | null = null;
+    /** The animation frame that lays the pages out for a zoom, or 0. */
+    #layoutFrame = 0;
+    /** The page to show whole once a zoom to fit the page has glided there, or 0. */
+    #snapTo = 0;
+    /** The page last said to fill most of the view, or 0. */
+    #current = 0;
+    /** When the pages near the view are to be drawn at the latest (see `#scheduleRender`). */
+    #renderBy = Infinity;
+    /** When the scale last changed (`performance.now()`). */
+    #zoomedAt = -Infinity;
     #resize: ResizeObserver;
     #marks: readonly PreviewMark[] = [];
     /** Every painted box of a mark, with the mark's id, for telling the app which marks the pointer is over. */
@@ -147,7 +181,14 @@ export class Viewer {
         scroller.append(this.#column);
         // Visibility by geometry on scroll, not an IntersectionObserver: an observer does not report while the frame's
         // page is hidden (a background tab), which left a new build undrawn until the next scroll.
-        scroller.addEventListener('scroll', () => this.#scheduleRender(40), { passive: true });
+        scroller.addEventListener(
+            'scroll',
+            () => {
+                this.#scheduleRender(40);
+                this.#trackPage();
+            },
+            { passive: true },
+        );
         this.#resize = new ResizeObserver(() => this.#relayout());
         this.#resize.observe(scroller);
         // Not passive: the browser would zoom the whole frame instead.
@@ -195,7 +236,7 @@ export class Viewer {
         if (this.#sync !== sync || this.#task !== task) return;
         this.#words = words;
         this.#wordsTask = task;
-        for (const p of this.#pages) if (p.drawn !== 0) this.#refine(p);
+        for (const p of this.#pages) if (p.textOf === p.proxy) this.#refine(p);
         this.#precise = this.#exact ?? preciseMap(sync, words, this.#sources, this.#format);
         // For browser tests: the sync to the word of the shown build is ready, and its pages in view are drawn (a
         // selection made before the new text layer swaps in would be lost with the old one).
@@ -246,8 +287,14 @@ export class Viewer {
         return this.#pages.length;
     }
 
+    /** The page that fills most of the view (from 1), or 0 when there are none. */
+    get currentPage(): number {
+        return this.#current;
+    }
+
+    /** The scale the pages are shown at: a PDF point is this many CSS pixels. */
     get scale(): number {
-        return this.#fit * this.#zoom;
+        return this.#scale;
     }
 
     /** Shows a new build. Precondition: `pdf` is a complete PDF, and `exact`, when given, is the sync to the word of
@@ -294,17 +341,9 @@ export class Viewer {
         void this.#renderVisible().then(() => old?.destroy());
     }
 
-    /** Saves the shown build's PDF, byte for byte, as a file: the browser's own download of `pdfName(name)`. Does
-     *  nothing when no build is shown. */
-    download(name: string): void {
-        if (this.#pdf === null) return;
-        const url = URL.createObjectURL(new Blob([this.#pdf], { type: 'application/pdf' }));
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = pdfName(name);
-        link.click();
-        // The download has the blob by now; the address is not needed again.
-        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    /** The shown build's PDF, byte for byte, or null when no build is shown. */
+    get pdf(): Uint8Array | null {
+        return this.#pdf;
     }
 
     /** Prints the shown build through the browser's print dialog: every page drawn afresh as an image at print
@@ -376,53 +415,106 @@ export class Viewer {
         const decor = document.createElement('div');
         decor.className = 'pv-decor';
         el.append(canvas, marks, sel, text, decor);
-        return { el, canvas, marks, sel, text, decor, proxy, width, height, drawn: 0, rendering: null };
+        return { el, canvas, marks, sel, text, decor, proxy, width, height, drawn: 0, drawnOf: null, density: 1, textOf: null, detail: null, rendering: null, again: false };
     }
 
-    /** The user's zoom on top of fitting the width, clamped to 0.5–4. */
-    setZoom(zoom: number): void {
-        const before = this.scale;
-        this.#zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
-        this.#relayout(before);
+    /** How large the pages are: a fit, or a scale of its own (see `Zoom`). A scale is kept within `MIN_SCALE` to
+     *  `MAX_SCALE`. The change glides there in a few frames, about the middle of the view; `page` then shows the page
+     *  that filled most of the view whole. */
+    setZoom(zoom: Zoom): void {
+        const r = this.#scroller.getBoundingClientRect();
+        this.#zoomTo(typeof zoom === 'number' ? clampScale(zoom) : zoom, { x: r.left + r.width / 2, y: r.top + r.height / 2 }, true);
+        if (zoom === 'page') this.#snapTo = this.#current;
     }
 
-    /** Zooms to `zoom` (clamped to 0.5–4) as the person's own doing: what is under the viewport point (`x`, `y`) stays
-     *  under it, as far as the pages can be scrolled, and the app is told the zoom. */
-    #zoomAt(zoom: number, x: number, y: number): void {
-        const before = this.scale;
-        const to = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+    /** Scrolls page `n` (from 1; past the last, the last) to the top of the view. */
+    goToPage(n: number): void {
+        const page = this.#pages[Math.min(Math.max(1, Math.round(n)), this.#pages.length) - 1];
+        if (page === undefined) return;
+        this.#scroller.scrollTo({ top: page.el.offsetTop - PAGE_GAP / 2, behavior: 'instant' });
+        this.#trackPage();
+    }
+
+    /** The scale `zoom` shows the pages at in the scroller as it is now: the first page's size decides a fit. */
+    #scaleFor(zoom: Zoom): number {
+        if (typeof zoom === 'number') return zoom;
+        const first = this.#pages[0];
+        if (first === undefined) return 1;
+        const width = Math.max(100, this.#scroller.clientWidth - GUTTER) / first.width;
+        if (zoom === 'width') return clampScale(width);
+        return clampScale(Math.min(width, Math.max(100, this.#scroller.clientHeight - PAGE_GAP * 2) / first.height));
+    }
+
+    /** Zooms to `zoom` about the viewport point `at`: what is under it stays under it, as far as the pages can be
+     *  scrolled. `glide`: in a few frames, from the scale shown now; else in the next frame. Changes of one frame are
+     *  laid out together. */
+    #zoomTo(zoom: Zoom, at: { x: number; y: number }, glide: boolean): void {
+        this.#zoom = zoom;
+        this.#at = at;
+        this.#snapTo = 0;
+        this.#glide = glide ? { from: this.#scale, start: performance.now() } : null;
+        if (this.#layoutFrame === 0) this.#layoutFrame = requestAnimationFrame(this.#onLayoutFrame);
+    }
+
+    /** Zooms to the scale `scale` (clamped) as the person's own doing, about the viewport point (`x`, `y`), and tells
+     *  the app the scale. */
+    #zoomAt(scale: number, x: number, y: number, glide = false): void {
+        const to = clampScale(scale);
         if (to === this.#zoom) return;
-        this.#zoom = to;
-        this.#relayout(before, { x, y });
+        this.#zoomTo(to, { x, y }, glide);
         this.#events.zoomed(to);
     }
 
-    /** Ctrl with the wheel zooms about the pointer: a pinch on a touchpad arrives so (in small steps, which zoom
-     *  smoothly), and a mouse's wheel in notches. Without Ctrl the wheel scrolls, both ways. */
+    /** The scale the pages are headed to: the zoom's. */
+    get #target(): number {
+        return this.#scaleFor(this.#zoom);
+    }
+
+    readonly #onLayoutFrame = (now: number): void => {
+        this.#layoutFrame = 0;
+        const target = this.#target;
+        let s = target;
+        if (this.#glide !== null) {
+            const t = Math.min(1, (now - this.#glide.start) / GLIDE_MS);
+            // Eased out, and evenly in ratio: each frame zooms by about the same factor, in or out.
+            s = this.#glide.from * (target / this.#glide.from) ** (1 - (1 - t) ** 3);
+            if (t < 1) this.#layoutFrame = requestAnimationFrame(this.#onLayoutFrame);
+            else this.#glide = null;
+        }
+        this.#relayout(this.#at, s);
+        if (this.#glide === null && this.#snapTo !== 0) {
+            const page = this.#pages[this.#snapTo - 1];
+            this.#snapTo = 0;
+            if (page !== undefined) this.#scroller.scrollTo({ top: page.el.offsetTop - (this.#scroller.clientHeight - page.el.offsetHeight) / 2, behavior: 'instant' });
+        }
+    };
+
+    /** Ctrl with the wheel zooms about the pointer: a pinch on a touchpad arrives so, in small steps, each its own
+     *  zoom; a mouse's wheel in notches, each gliding a tenth further. Without Ctrl the wheel scrolls, both ways. */
     #onWheel = (e: WheelEvent): void => {
         if (!e.ctrlKey) return;
         e.preventDefault();
         const pixels = e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : e.deltaY * 40;
         if (pixels === 0) return;
         const notch = Math.abs(pixels) >= 50;
-        this.#zoomAt(this.#zoom * (notch ? NOTCH ** -Math.sign(pixels) : Math.exp(-pixels / 100)), e.clientX, e.clientY);
+        this.#zoomAt(this.#target * (notch ? NOTCH ** -Math.sign(pixels) : Math.exp(-pixels / 100)), e.clientX, e.clientY, notch);
     };
 
-    /** The zoom a pinch began at (Safari, which tells of a pinch by events of its own, with the factor since its
+    /** The scale a pinch began at (Safari, which tells of a pinch by events of its own, with the factor since its
      *  start). */
     #pinchFrom = 1;
     #onGesture = (e: Event): void => {
         e.preventDefault();
-        if (e.type === 'gesturestart') this.#pinchFrom = this.#zoom;
+        if (e.type === 'gesturestart') this.#pinchFrom = this.#target;
         const factor: unknown = Reflect.get(e, 'scale');
         const x: unknown = Reflect.get(e, 'clientX');
         const y: unknown = Reflect.get(e, 'clientY');
         if (typeof factor === 'number' && factor > 0 && typeof x === 'number' && typeof y === 'number') this.#zoomAt(this.#pinchFrom * factor, x, y);
     };
 
-    /** Two fingers on a touch screen: the zoom they began at, how far apart they were then, and where their middle
+    /** Two fingers on a touch screen: the scale they began at, how far apart they were then, and where their middle
      *  was at the last move. */
-    #touch: { zoom: number; apart: number; x: number; y: number } | null = null;
+    #touch: { scale: number; apart: number; x: number; y: number } | null = null;
 
     /** Two fingers on a touch screen zoom by how far they move apart and pan by how far their middle moves, at once:
      *  what was between the fingers stays between them. One finger scrolls, as the browser does it. */
@@ -438,21 +530,20 @@ export class Viewer {
         const x = (a.clientX + b.clientX) / 2;
         const y = (a.clientY + b.clientY) / 2;
         if (e.type !== 'touchmove' || this.#touch === null) {
-            this.#touch = apart > 0 ? { zoom: this.#zoom, apart, x, y } : null;
+            this.#touch = apart > 0 ? { scale: this.#target, apart, x, y } : null;
             return;
         }
         if (e.cancelable) e.preventDefault();
         this.#scroller.scrollBy({ left: this.#touch.x - x, top: this.#touch.y - y, behavior: 'instant' });
         this.#touch.x = x;
         this.#touch.y = y;
-        this.#zoomAt((this.#touch.zoom * apart) / this.#touch.apart, x, y);
+        this.#zoomAt((this.#touch.scale * apart) / this.#touch.apart, x, y);
     };
 
-    /** Lays the pages out at the current scale; `before` is the scale they were laid out at. What is under the
-     *  viewport point `at` stays there across a change of scale; without `at`, what is in the middle of the view,
-     *  vertically. */
-    #relayout(before = this.scale, at: { x: number; y: number } | null = null): void {
-        const first = this.#pages[0];
+    /** Lays the pages out at `s` (by default the zoom's scale). What is under the viewport point `at` stays there
+     *  across a change of scale; without `at`, what is in the middle of the view, vertically. */
+    #relayout(at: { x: number; y: number } | null = null, s = this.#target): void {
+        const before = this.#scale;
         // The page level with `at` (or the nearest), and where in it `at` is, as fractions of its size.
         let held: { page: PageView; fx: number; fy: number } | null = null;
         if (at !== null) {
@@ -466,13 +557,10 @@ export class Viewer {
                 }
             }
         }
-        const avail = Math.max(100, this.#scroller.clientWidth - GUTTER);
-        const fit = first === undefined ? 1 : Math.min(MAX_FIT, avail / first.width);
         // The point in the middle of the view, as a fraction of the content, kept in the middle across the change.
         const scrollable = this.#scroller.scrollHeight > this.#scroller.clientHeight + 1;
         const anchor = scrollable ? (this.#scroller.scrollTop + this.#scroller.clientHeight / 2) / this.#scroller.scrollHeight : null;
-        this.#fit = fit;
-        const s = this.scale;
+        this.#scale = s;
         for (const p of this.#pages) {
             p.el.style.width = `${p.width * s}px`;
             p.el.style.height = `${p.height * s}px`;
@@ -484,71 +572,200 @@ export class Viewer {
                 const now = held.page.el.getBoundingClientRect();
                 this.#scroller.scrollBy({ left: now.left + held.fx * now.width - at.x, top: now.top + held.fy * now.height - at.y, behavior: 'instant' });
             } else if (anchor !== null) this.#scroller.scrollTop = anchor * this.#scroller.scrollHeight - this.#scroller.clientHeight / 2;
+            this.#zoomedAt = performance.now();
             this.#events.scale(s);
             this.#drawOverlays();
             // The text scales with the page at once, and what is selected in it stays selected (see `#render`): its
             // highlight is drawn again where the text is now.
             if (this.#hasSelection()) this.#redrawSelection();
-        }
-        this.#scheduleRender(120);
+            // While the zoom goes on, the pages in view are drawn again every so often, not only once it stops: a page
+            // stretched far beyond the scale it was drawn at looks blurred.
+            this.#scheduleRender(120, ZOOM_REDRAW_MS);
+        } else this.#scheduleRender(120);
+        this.#trackPage();
     }
 
-    #scheduleRender(delay: number): void {
+    /** Tells the app the page that fills most of the view, when that changed. */
+    #trackPage(): void {
+        const top = this.#scroller.scrollTop;
+        const bottom = top + this.#scroller.clientHeight;
+        let best = 0;
+        let most = 0;
+        for (const [i, p] of this.#pages.entries()) {
+            const shown = Math.min(bottom, p.el.offsetTop + p.el.offsetHeight) - Math.max(top, p.el.offsetTop);
+            if (shown > most) {
+                most = shown;
+                best = i + 1;
+            }
+            if (p.el.offsetTop > bottom) break;
+        }
+        if (best === 0 || best === this.#current) return;
+        this.#current = best;
+        this.#events.page(best);
+    }
+
+    /** Draws the pages near the view in `delay` ms, unless asked again meanwhile; asked again and again, at the latest
+     *  `most` ms after the first ask. */
+    #scheduleRender(delay: number, most = Infinity): void {
+        const now = performance.now();
+        this.#renderBy = Math.min(this.#renderBy, now + most);
         clearTimeout(this.#renderTimer);
-        this.#renderTimer = window.setTimeout(() => {
-            // Not under two fingers: a page drawn anew replaces the text they are on, and a touch whose target has
-            // left the page is no longer told of here. The pages are drawn when the fingers lift.
-            if (this.#touch !== null) this.#scheduleRender(delay);
-            else void this.#renderVisible();
-        }, delay);
+        this.#renderTimer = window.setTimeout(
+            () => {
+                this.#renderBy = Infinity;
+                void this.#renderVisible();
+            },
+            Math.max(0, Math.min(delay, this.#renderBy - now)),
+        );
     }
 
     async #renderVisible(): Promise<void> {
-        const s = this.scale;
-        // The pages within one view's height above or below the view.
-        const top = this.#scroller.scrollTop - this.#scroller.clientHeight;
-        const bottom = this.#scroller.scrollTop + this.#scroller.clientHeight * 2;
-        const todo = this.#pages.filter(p => p.drawn !== s && p.el.offsetTop < bottom && p.el.offsetTop + p.el.offsetHeight > top);
-        await Promise.all(todo.map(p => this.#render(p, s)));
+        const s = this.#scale;
+        // The pages within one view's height above or below the view; while zooming, only those in it.
+        const zooming = this.#layoutFrame !== 0 || this.#touch !== null || performance.now() - this.#zoomedAt < 100;
+        const reach = zooming ? 0 : this.#scroller.clientHeight;
+        const top = this.#scroller.scrollTop - reach;
+        const bottom = this.#scroller.scrollTop + this.#scroller.clientHeight + reach;
+        const todo = this.#pages.filter(
+            p => p.el.offsetTop < bottom && p.el.offsetTop + p.el.offsetHeight > top && (p.drawn !== s || p.textOf !== p.proxy || this.#detailWanted(p) !== null),
+        );
+        await Promise.all(todo.map(p => this.#render(p)));
     }
 
-    /** Draws `view` at `scale` into a fresh canvas and text layer, then swaps them in. */
-    #render(view: PageView, scale: number): Promise<void> {
-        const run = (async (): Promise<void> => {
-            await view.rendering?.catch(() => undefined);
-            if (view.drawn === scale) return;
-            const proxy = view.proxy;
-            const vp = proxy.getViewport({ scale });
-            const dpr = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_PIXELS / (vp.width * vp.height)));
-            const canvas = document.createElement('canvas');
-            canvas.width = Math.floor(vp.width * dpr);
-            canvas.height = Math.floor(vp.height * dpr);
-            await proxy.render({ canvas, viewport: vp, transform: dpr === 1 ? undefined : [dpr, 0, 0, dpr, 0, 0] }).promise;
-            const text = document.createElement('div');
+    /** Draws `view` at the scale shown when it gets to it. A page already being drawn is drawn once more after that,
+     *  however often it is asked meanwhile. Resolves once it is drawn. */
+    #render(view: PageView): Promise<void> {
+        view.again = true;
+        view.rendering ??= (async (): Promise<void> => {
+            while (view.again) {
+                view.again = false;
+                await this.#draw(view).catch(() => undefined);
+            }
+            view.rendering = null;
+        })();
+        return view.rendering;
+    }
+
+    /** Draws `view` at the scale shown: its canvas, when it shows another scale or build; its text layer, when it
+     *  holds another build's text (not under two fingers: a touch whose target leaves the page is no longer told of
+     *  here); then the detail over the part in view, when the canvas is drawn less densely than the screen's pixels.
+     *  The new canvas and text layer are swapped in together. */
+    async #draw(view: PageView): Promise<void> {
+        const proxy = view.proxy;
+        const s = this.#scale;
+        const vp = proxy.getViewport({ scale: s });
+        let canvas: HTMLCanvasElement | null = null;
+        let density = view.density;
+        if (view.drawn !== s || view.drawnOf !== proxy) {
+            density = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_PIXELS / (vp.width * vp.height)));
+            canvas = document.createElement('canvas');
+            canvas.width = Math.floor(vp.width * density);
+            canvas.height = Math.floor(vp.height * density);
+            await proxy.render({ canvas, viewport: vp, transform: density === 1 ? undefined : [density, 0, 0, density, 0, 0] }).promise;
+        }
+        let text: HTMLDivElement | null = null;
+        if (view.textOf !== proxy && this.#touch === null) {
+            text = document.createElement('div');
             text.className = 'textLayer';
             const layer = new TextLayer({ textContentSource: await proxy.getTextContent(), container: text, viewport: vp });
             await layer.render();
             // Each span knows its item (spans for empty items are not in the page, so the order alone does not say).
             layer.textDivs.forEach((d, i) => (d.dataset['run'] = String(i)));
-
             const end = document.createElement('div');
             end.className = 'endOfContent';
             text.append(end);
-            // A newer build may have replaced the page meanwhile; it draws itself.
-            if (view.proxy !== proxy) return;
-            view.canvas.replaceWith(canvas);
+        }
+        // A newer build may have replaced the page meanwhile; it draws itself.
+        if (view.proxy !== proxy) return;
+        if (canvas !== null) {
+            const old = view.canvas;
+            old.replaceWith(canvas);
+            // Its memory goes now, not when the collector gets to it.
+            old.width = 0;
             view.canvas = canvas;
+            view.drawn = s;
+            view.drawnOf = proxy;
+            view.density = density;
+            // A detail of another build, or over a canvas as dense as the screen, is not needed.
+            if (view.detail !== null && (view.detail.proxy !== proxy || density >= (window.devicePixelRatio || 1) * 0.99)) {
+                view.detail.canvas.remove();
+                view.detail.canvas.width = 0;
+                view.detail = null;
+            }
+        }
+        if (text !== null) {
             const selecting = view.text.classList.contains('selecting');
             const kept = this.#selectionIn(view.text);
             view.text.replaceWith(text);
             view.text = text;
             if (selecting) text.classList.add('selecting');
             if (kept !== null) this.#restoreSelection(kept, text);
-            view.drawn = scale;
+            view.textOf = proxy;
             this.#refine(view);
-        })();
-        view.rendering = run;
-        return run.catch(() => undefined);
+        }
+        if (s === this.#scale) await this.#drawDetail(view);
+    }
+
+    /** The part of `view` (CSS pixels from its top-left corner at the scale shown) that a detail should cover: what is
+     *  in view and a quarter of the view around it. Null when none is wanted: the page's canvas is as dense as the
+     *  screen, the page is out of view, or the detail drawn covers what is in view at this scale. */
+    #detailWanted(view: PageView): { x: number; y: number; width: number; height: number } | null {
+        const dpr = window.devicePixelRatio || 1;
+        if (view.drawn === 0 || view.density >= dpr * 0.99) return null;
+        const page = view.el.getBoundingClientRect();
+        const port = this.#scroller.getBoundingClientRect();
+        const s = this.#scale;
+        const d = view.detail;
+        const seen = {
+            left: Math.max(port.left, page.left),
+            top: Math.max(port.top, page.top),
+            right: Math.min(port.right, page.right),
+            bottom: Math.min(port.bottom, page.bottom),
+        };
+        if (seen.right <= seen.left || seen.bottom <= seen.top) return null;
+        if (
+            d !== null &&
+            d.proxy === view.proxy &&
+            d.scale === s &&
+            d.x * s <= seen.left - page.left + 1 &&
+            d.y * s <= seen.top - page.top + 1 &&
+            (d.x + d.width) * s >= seen.right - page.left - 1 &&
+            (d.y + d.height) * s >= seen.bottom - page.top - 1
+        )
+            return null;
+        const mx = port.width / 4;
+        const my = port.height / 4;
+        const x = Math.floor(Math.max(0, seen.left - mx - page.left));
+        const y = Math.floor(Math.max(0, seen.top - my - page.top));
+        return { x, y, width: Math.ceil(Math.min(page.width, seen.right + mx - page.left)) - x, height: Math.ceil(Math.min(page.height, seen.bottom + my - page.top)) - y };
+    }
+
+    /** Draws the part of `view` in view at the screen's density over its canvas, when its canvas is drawn less densely
+     *  (a page zoomed far in would need too many pixels whole). The detail is placed in fractions of the page, so it
+     *  stays in place while the page is zoomed further, until it is drawn again. */
+    async #drawDetail(view: PageView): Promise<void> {
+        const want = this.#detailWanted(view);
+        if (want === null) return;
+        const proxy = view.proxy;
+        const s = this.#scale;
+        const density = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_PIXELS / (want.width * want.height)));
+        const canvas = document.createElement('canvas');
+        canvas.className = 'pv-detail';
+        canvas.width = Math.floor(want.width * density);
+        canvas.height = Math.floor(want.height * density);
+        await proxy.render({ canvas, viewport: proxy.getViewport({ scale: s }), transform: [density, 0, 0, density, -want.x * density, -want.y * density] }).promise;
+        if (view.proxy !== proxy || view.drawnOf !== proxy) return;
+        const at = { proxy, scale: s, x: want.x / s, y: want.y / s, width: want.width / s, height: want.height / s };
+        canvas.style.left = `${(at.x / view.width) * 100}%`;
+        canvas.style.top = `${(at.y / view.height) * 100}%`;
+        canvas.style.width = `${(at.width / view.width) * 100}%`;
+        canvas.style.height = `${(at.height / view.height) * 100}%`;
+        if (view.detail === null) view.canvas.after(canvas);
+        else {
+            view.detail.canvas.replaceWith(canvas);
+            view.detail.canvas.width = 0;
+        }
+        view.detail = { ...at, canvas };
     }
 
     /** The selection, if it has an end in `layer`: each end as its text run and offset there when it is in `layer`

@@ -1,9 +1,10 @@
 <script lang="ts">
-    import type { FrameMessage, LanguageServer, PreviewMark, SelectionAction, SourceLines, SourcePoint, ViewportRect } from '@yukibana/papers-frame-protocol';
+    import type { FrameMessage, LanguageServer, PreviewMark, SelectionAction, SourceLines, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
     import type { Session } from '#lib/session.svelte.ts';
     import { onDestroy } from 'svelte';
     import { RunnerClient } from '#lib/runner/client.ts';
     import { FrameClient } from './frame-client.ts';
+    import { pdfName } from './pdf-name.ts';
     import { buildSettings } from './settings.svelte.ts';
 
     /** The preview: the content frame, fed with the session's files and told where the cursor is. Everything it
@@ -25,8 +26,10 @@
         onMarksHover: (ids: readonly string[], rect: ViewportRect | null, x: number) => void;
     } = $props();
 
+    /** The download the person asked for, until the frame hands the PDF over (or does not). */
+    let saving: { readonly name: string } | null = null;
     /** The zoom the frame last said the person set there, until the session's zoom is another. */
-    let zoomed: number | null = null;
+    let zoomed: Zoom | null = null;
     let frame = $state<HTMLIFrameElement | null>(null);
     let client: FrameClient | null = null;
     let sent: Record<string, string> = {};
@@ -90,9 +93,17 @@
             case 'scale':
                 session.scale = m.scale;
                 break;
+            case 'pdf':
+                // Only when the person has just asked for it, and under the name the app chose.
+                if (saving !== null && m.pdf !== null) save(m.pdf, saving.name);
+                saving = null;
+                break;
             case 'zoomed':
                 zoomed = m.zoom;
                 session.zoomTo(m.zoom);
+                break;
+            case 'page':
+                session.page = m.page;
                 break;
             case 'key':
                 onKey(m);
@@ -217,6 +228,11 @@
         runner = null;
     });
 
+    /** Scrolls the preview to the top of page `page` (from 1; past the last, the last). */
+    export function goToPage(page: number): void {
+        client?.send({ type: 'page', page });
+    }
+
     /** Connects to `papers serve` with a paired token; the builder menu calls it. */
     export function connectComputer(token: string): void {
         runner?.close();
@@ -268,10 +284,28 @@
         client?.send({ type: 'print' });
     }
 
-    /** Saves the shown build's PDF as a file named after `name` (the frame downloads it: the PDF never reaches the
-     *  app). Nothing happens when no build is shown. */
+    /** Saves the shown build's PDF as a file named after `name` (`pdfName`). The frame hands the PDF over and the app
+     *  saves it, unopened: a download started inside a cross-origin frame does not work in every browser. Nothing
+     *  happens when no build is shown, or when the frame does not answer within five seconds. */
     export function download(name: string): void {
-        client?.send({ type: 'download', name });
+        const asked = { name: pdfName(name) };
+        saving = asked;
+        client?.send({ type: 'pdf?' });
+        setTimeout(() => {
+            if (saving === asked) saving = null;
+        }, 5000);
+    }
+
+    /** Saves `pdf` as the file `name` through the browser's own download. Its type says only "a file", so that no
+     *  browser shows it at this origin. */
+    function save(pdf: Uint8Array, name: string): void {
+        const url = URL.createObjectURL(new Blob([new Uint8Array(pdf)], { type: 'application/octet-stream' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = name;
+        link.click();
+        // The download has the blob by now; the address is not needed again.
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
     }
 
     export function retry(): void {
@@ -343,7 +377,7 @@
     title="Preview"
     src="{contentOrigin}/frame"
     allow="cross-origin-isolated; clipboard-write"
-    sandbox="allow-scripts allow-same-origin allow-downloads allow-modals"
+    sandbox="allow-scripts allow-same-origin allow-modals"
     referrerpolicy="no-referrer"
     data-pane="preview"
 ></iframe>
