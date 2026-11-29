@@ -24,7 +24,7 @@ interface CharAt {
     readonly y: number;
 }
 import { lineBeside, lineOf, mergeLineRects, nearestBox, type Rect } from '#lib/rects.ts';
-import { linkAt, openable, type PageLink } from '#lib/links.ts';
+import { joinLines, linkAt, openable, type PageLink } from '#lib/links.ts';
 import { LinkPreviews } from './link-preview.ts';
 import type { PageText, SourceMap } from '#lib/sourcemap.ts';
 import type { PageBox } from '@yukibana/papers-tex';
@@ -170,7 +170,7 @@ export class Viewer {
     #hovered = '';
     readonly #previews: LinkPreviews;
     /** The link under the pointer, with its page, and the box drawn over it. */
-    #overLink: { link: PageLink; page: number; el: HTMLDivElement } | null = null;
+    #overLink: { link: PageLink; page: number; els: HTMLDivElement[] } | null = null;
     /** Where the view was before each link followed (scroll offsets), for going back. */
     #back: { top: number; left: number }[] = [];
     #mirror: SourceLines | null = null;
@@ -915,9 +915,25 @@ export class Viewer {
             const url = 'url' in a && typeof a.url === 'string' ? a.url : null;
             const dest = 'dest' in a && (typeof a.dest === 'string' || Array.isArray(a.dest)) ? (a.dest as string | unknown[]) : null;
             if (url === null && dest === null) continue;
-            links.push({ box: { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) }, url, dest });
+            const whole = { x: Math.min(x1, x2), y: Math.min(y1, y2), width: Math.abs(x2 - x1), height: Math.abs(y2 - y1) };
+            // A link over several lines may be one annotation with a box (quadrilateral) per line.
+            const parts: Rect[] = [];
+            const q: unknown = 'quadPoints' in a ? a.quadPoints : null;
+            const quads: number[] = Array.isArray(q) ? q.map(Number) : q instanceof Float32Array || q instanceof Float64Array ? Array.from(q) : [];
+            for (let i = 0; i + 8 <= quads.length && quads.length > 8; i += 8) {
+                const xs: number[] = [];
+                const ys: number[] = [];
+                for (let k = 0; k < 8; k += 2) {
+                    const [px, py]: number[] = vp.convertToViewportPoint(quads[i + k] ?? 0, quads[i + k + 1] ?? 0);
+                    xs.push(px ?? 0);
+                    ys.push(py ?? 0);
+                }
+                parts.push({ x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys) });
+            }
+            if (parts.length === 0) parts.push(whole);
+            links.push({ box: parts[0] ?? whole, parts, url, dest });
         }
-        view.links = links;
+        view.links = joinLines(links);
         // For browser tests: how many links the page has.
         view.el.dataset['links'] = String(links.length);
     }
@@ -942,17 +958,22 @@ export class Viewer {
         if (at === null) return this.#offLink();
         if (this.#overLink?.link !== at.link) {
             this.#offLink();
-            const el = box(at.link.box, this.scale, 'pv-link-hover', 1);
-            at.view.decor.append(el);
-            this.#overLink = { link: at.link, page: at.page, el };
+            // Every line of the link, not only the one under the pointer.
+            const els = at.link.parts.map(p => box(p, this.scale, 'pv-link-hover', 1));
+            at.view.decor.append(...els);
+            this.#overLink = { link: at.link, page: at.page, els };
             this.#scroller.classList.add('pv-on-link');
         }
-        this.#previews.enter(at.link, at.page, this.#overLink.el.getBoundingClientRect(), e.clientX);
+        // The card goes by the line under the pointer.
+        const under =
+            this.#overLink.els.map(el => el.getBoundingClientRect()).find(r => e.clientY >= r.top - 1 && e.clientY <= r.bottom + 1) ??
+            this.#overLink.els[0]?.getBoundingClientRect();
+        if (under !== undefined) this.#previews.enter(at.link, at.page, under, e.clientX);
     }
 
     #offLink(): void {
         if (this.#overLink === null) return;
-        this.#overLink.el.remove();
+        for (const el of this.#overLink.els) el.remove();
         this.#overLink = null;
         this.#scroller.classList.remove('pv-on-link');
         this.#previews.leave();

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+    type PageLink,
+    joinLines,
     bibtexEntry,
     captionOf,
     floatLabel,
@@ -43,11 +45,22 @@ describe('links', () => {
     });
 
     it('takes the smallest link under a point', () => {
-        const big = { box: { x: 0, y: 0, width: 100, height: 20 }, url: null, dest: 'a' };
-        const small = { box: { x: 10, y: 5, width: 10, height: 10 }, url: null, dest: 'b' };
+        const link = (box: { x: number; y: number; width: number; height: number }, dest: string): PageLink => ({ box, parts: [box], url: null, dest });
+        const big = link({ x: 0, y: 0, width: 100, height: 20 }, 'a');
+        const small = link({ x: 10, y: 5, width: 10, height: 10 }, 'b');
         expect(linkAt([big, small], 12, 8)).toBe(small);
         expect(linkAt([big, small], 50, 8)).toBe(big);
         expect(linkAt([big, small], 50, 30)).toBeNull();
+    });
+
+    it('takes a link broken across lines as one', () => {
+        const link = (x: number, y: number, dest: string): PageLink => ({ box: { x, y, width: 40, height: 10 }, parts: [{ x, y, width: 40, height: 10 }], url: null, dest });
+        // "the data we" at the end of a line, "used" at the start of the next; another link further on that line.
+        const joined = joinLines([link(300, 100, 'sec.data'), link(70, 112, 'sec.data'), link(200, 112, 'fig.1'), link(70, 200, 'fig.1')]);
+        expect(joined.map(l => l.parts.length)).toEqual([2, 1, 1]);
+        expect(linkAt(joined, 80, 115)?.box.x).toBe(300);
+        // The same place twice on one line stays two links.
+        expect(joinLines([link(70, 100, 'a'), link(200, 100, 'a')])).toHaveLength(2);
     });
 
     it('reads explicit destinations', () => {

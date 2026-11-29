@@ -6,7 +6,10 @@ import type { Rect } from '#lib/rects.ts';
 
 /** A link of a page: its box in PDF points from the page's top-left, and where it goes. */
 export interface PageLink {
+    /** Its first box: where its text starts. */
     readonly box: Rect;
+    /** All its boxes, one per line for a link whose text breaks across lines; `box` is the first. */
+    readonly parts: readonly Rect[];
     /** A web address (http, https or mailto), or null for a link inside the document. */
     readonly url: string | null;
     /** The destination inside the document: a name, or an explicit destination array; null with `url`. */
@@ -57,12 +60,37 @@ export function openable(url: string): boolean {
  *  overlap; null when none. */
 export function linkAt(links: readonly PageLink[], x: number, y: number): PageLink | null {
     let best: PageLink | null = null;
-    for (const l of links) {
-        const b = l.box;
-        if (x < b.x || x > b.x + b.width || y < b.y || y > b.y + b.height) continue;
-        if (best === null || b.width * b.height < best.box.width * best.box.height) best = l;
-    }
+    let area = Infinity;
+    for (const l of links)
+        for (const b of l.parts) {
+            if (x < b.x || x > b.x + b.width || y < b.y || y > b.y + b.height) continue;
+            if (b.width * b.height < area) {
+                best = l;
+                area = b.width * b.height;
+            }
+        }
     return best;
+}
+
+/** `links` (in the page's order) with each link whose text breaks across lines as one: a link joins the one before
+ *  it when both go to the same place and it starts on the next line, within two lines of it. */
+export function joinLines(links: readonly PageLink[]): PageLink[] {
+    const out: PageLink[] = [];
+    const same = (a: PageLink, b: PageLink): boolean => a.url === b.url && JSON.stringify(a.dest) === JSON.stringify(b.dest);
+    for (const l of links) {
+        const prev = out.at(-1);
+        const last = prev?.parts.at(-1);
+        const first = l.parts[0];
+        if (prev !== undefined && last !== undefined && first !== undefined && same(prev, l)) {
+            const below = first.y >= last.y + last.height / 2 && first.y <= last.y + last.height * 2.5;
+            if (below) {
+                out[out.length - 1] = { ...prev, parts: [...prev.parts, ...l.parts] };
+                continue;
+            }
+        }
+        out.push(l);
+    }
+    return out;
 }
 
 /** Where an explicit destination (`[page, {name}, ...args]` as PDF.js gives it) points on its page, as PDF

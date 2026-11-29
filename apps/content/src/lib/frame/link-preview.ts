@@ -151,7 +151,7 @@ export class LinkPreviews {
         }
         const entry = key === null ? null : findEntry(this.#host.sources(), key);
         if (entry !== null) kind = 'citation';
-        const text = this.#host.linkText(n, link.box).trim();
+        const text = link.parts.map(part => this.#host.linkText(n, part).trim()).join(' ');
         if (kind === 'other') {
             if (/^(?:Figure|Fig\.|Table|Tab\.|Listing|Algorithm|Abbildung|Tabelle|Figura|Tableau)\b/i.test(text)) kind = 'figure';
             else if (/^(?:Section|Sect?\.|Chapter|Appendix|Part|§|Abschnitt|Kapitel)/i.test(text)) kind = 'section';
