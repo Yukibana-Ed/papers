@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test';
+import EDITOR from '@yukibana/design/editor.json' with { type: 'json' };
 import { openDemo } from './helpers.ts';
 
-/** The editor's right-click menu is an opaque box in the editor's own surface colour, in both themes: the text
- *  under it never shows through. */
+/** The editor's right-click menu is an opaque box in the widgets' colour, the page's surface (as in Light's editor), in
+ *  both themes: the text under it never shows through. */
 for (const scheme of ['light', 'dark'] as const) {
     test(`the editor's menu covers what is under it in the ${scheme} theme`, async ({ page }) => {
         await page.emulateMedia({ colorScheme: scheme });
@@ -20,11 +21,10 @@ for (const scheme of ['light', 'dark'] as const) {
                 return 'none';
             };
             const item = document.querySelector('.monaco-menu-container .action-item');
-            const editor = document.querySelector('.monaco-editor .monaco-editor-background');
-            return { menu: painted(item), editor: editor === null ? '' : getComputedStyle(editor).backgroundColor };
+            return painted(item);
         });
-        expect(colours.menu).toBe(colours.editor);
-        expect(colours.menu).toMatch(/^rgb\(/);
+        const [r, g, b] = [1, 3, 5].map(i => parseInt(EDITOR[scheme].widget.background.slice(i, i + 2), 16));
+        expect(colours).toBe(`rgb(${r}, ${g}, ${b})`);
         await page.keyboard.press('Escape');
         await expect(menu).toHaveCount(0);
     });
