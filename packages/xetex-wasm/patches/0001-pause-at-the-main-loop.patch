@@ -1,0 +1,43 @@
+--- a/texk/web2c/xetexdir/xetex.defines
++++ b/texk/web2c/xetexdir/xetex.defines
+@@ -184,3 +184,8 @@
+ @define procedure getfilesize();
+ @define procedure getfiledump();
+ @define procedure getmd5sum();
++
++{ functions from inc.c }
++@define function incresumed;
++@define procedure inctick;
++@define procedure incpage();
+--- a/texk/web2c/xetexdir/xetex.h
++++ b/texk/web2c/xetexdir/xetex.h
+@@ -129,3 +129,5 @@
+ #ifndef M_PI
+ #define M_PI 3.14159265358979323846
+ #endif
++
++#include <xetexdir/inc.h>
+--- a/texk/web2c/xetexdir/xetex.web
++++ b/texk/web2c/xetexdir/xetex.web
+@@ -15257,7 +15257,7 @@
+ cur_v:=height(p)+v_offset; { does this need changing for upwards mode ???? }
+ temp_ptr:=p;
+ if type(p)=vlist_node then vlist_out@+else hlist_out;
+-dvi_out(eop); incr(total_pages); cur_s:=-1;
++dvi_out(eop); incr(total_pages); inc_page(total_pages); cur_s:=-1;
+ if not no_pdf_output then fflush(dvi_file);
+ done:
+ 
+@@ -24237,8 +24237,10 @@
+   collect_native,collected,
+   append_normal_space,exit;
+ var@!t:integer; {general-purpose temporary variable}
+-begin if every_job<>null then begin_token_list(every_job,every_job_text);
+-big_switch: get_x_token;@/
++begin if inc_resumed then goto big_switch; {a paused run goes on}
++if every_job<>null then begin_token_list(every_job,every_job_text);
++big_switch: inc_tick; {the host may pause the run here: nothing of it is on the stack}
++get_x_token;@/
+ reswitch: @<Give diagnostic information, if requested@>;
+ case abs(mode)+cur_cmd of
+ hmode+letter,hmode+other_char,hmode+char_given: goto main_loop;
