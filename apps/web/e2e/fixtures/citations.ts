@@ -1,0 +1,46 @@
+/** A paper in three files whose text the source does not spell everywhere: author-year citations (whose names and
+ *  years also occur as words of the text), a reference, macros that print a number and a word, a ligature, an accent,
+ *  and an abstract that uses many of the introduction's words. */
+export const CITATIONS = {
+    'main.tex': [
+        '\\documentclass{article}',
+        '\\usepackage[authoryear,round]{natbib}',
+        '\\newcommand{\\StudyTechniques}{19}',
+        '\\newcommand{\\StudyClients}{eight}',
+        '\\begin{document}',
+        '\\input{abstract}',
+        '\\input{intro}',
+        '\\bibliographystyle{plainnat}',
+        '\\bibliography{refs}',
+        '\\end{document}',
+    ].join('\n'),
+    'abstract.tex': [
+        '\\begin{abstract}',
+        'Mail filters classify the text they deem visible in an HTML email, but what a',
+        'reader sees depends on the mail client and its settings. A sender can exploit',
+        'any difference in two directions: hide from the reader text that the filter',
+        'deems visible, or show the reader text that the filter deems hidden. We test',
+        '\\StudyTechniques{} such techniques against five extractors of visible',
+        'text in \\StudyClients{} client setups, labelling every result by hand.',
+        '\\end{abstract}',
+    ].join('\n'),
+    'intro.tex': [
+        '\\section{Introduction}',
+        'A filter reads the source. The classifier can then judge text that the reader',
+        'does not see, or lack text that the reader does see.',
+        '',
+        'A sender has a use for such a difference in each of the two roles that text has',
+        'in unwanted mail. \\emph{Salt} is benign text added to change what a classifier',
+        'or a similarity hash computes for a message: adding benign words against',
+        'statistical filters was described in 2005 as the good-word attack',
+        '\\citep{lowd2005}, and salt hidden from the reader is reported in phishing mail',
+        'collected in 2024 \\citep{mirzaei2025,dalmiere2025}. Section~\\ref{sec:intro} names',
+        'the office of each filter, and Erd\\H{o}s would find it efficient.',
+        '\\label{sec:intro}',
+    ].join('\n'),
+    'refs.bib': [
+        '@inproceedings{lowd2005, author = {Daniel Lowd and Christopher Meek}, title = {Good Word Attacks on Statistical Spam Filters}, booktitle = {CEAS}, year = {2005}}',
+        '@article{mirzaei2025, author = {Mirzaei, Ali}, title = {Salt in Phishing}, journal = {Computers and Security}, year = {2025}}',
+        '@article{dalmiere2025, author = {Dalmiere, Bea and Others, Carl}, title = {Hidden Salt}, journal = {Computers and Security}, year = {2025}}',
+    ].join('\n'),
+};

@@ -12,6 +12,10 @@ export interface SourceToken {
     readonly start: number;
     readonly end: number;
     readonly exact: boolean;
+    /** Whether nothing between the token before and this one can show words of its own (a citation, a reference, a
+     *  macro, an environment's heading can): then the document shows the two words next to each other. False for the
+     *  first token. */
+    readonly joined: boolean;
 }
 
 /** A word as both sides compare it: letters and digits only, lower case, accents' combining marks removed, and
@@ -73,6 +77,85 @@ const HIDDEN_ARGS: ReadonlyMap<string, number> = new Map([
     ['geometry', 1],
 ]);
 
+/** Commands that show no words of their own: their arguments, if shown, are the source's own tokens. */
+const SILENT = new Set([
+    'label',
+    'emph',
+    'textbf',
+    'textit',
+    'texttt',
+    'textsc',
+    'textsf',
+    'textrm',
+    'textup',
+    'textmd',
+    'textnormal',
+    'textsl',
+    'underline',
+    'mbox',
+    'hbox',
+    'noindent',
+    'indent',
+    'par',
+    'newline',
+    'linebreak',
+    'pagebreak',
+    'newpage',
+    'clearpage',
+    'hspace',
+    'vspace',
+    'quad',
+    'qquad',
+    'enspace',
+    'thinspace',
+    'smallskip',
+    'medskip',
+    'bigskip',
+    'centering',
+    'raggedright',
+    'raggedleft',
+    'tiny',
+    'scriptsize',
+    'footnotesize',
+    'small',
+    'normalsize',
+    'large',
+    'Large',
+    'LARGE',
+    'huge',
+    'Huge',
+    'bfseries',
+    'mdseries',
+    'itshape',
+    'slshape',
+    'upshape',
+    'scshape',
+    'ttfamily',
+    'sffamily',
+    'rmfamily',
+    'normalfont',
+    'em',
+    'href',
+    'url',
+    'color',
+    'textcolor',
+    'xspace',
+    'ignorespaces',
+    'relax',
+    'protect',
+    'nobreak',
+    'allowbreak',
+    'hfill',
+    'vfill',
+    'nocite',
+    'index',
+    'setlength',
+    'addtolength',
+    'phantom',
+    'hphantom',
+    'vphantom',
+]);
+
 /** Accent macros: `\'e`, `\"{o}`, `\H{o}`… The letter they take continues the word around them. */
 const ACCENTS = new Set(["'", '`', '^', '"', '~', '=', '.', 'H', 'c', 'k', 'u', 'v', 'r', 'd', 'b', 't']);
 
@@ -84,13 +167,18 @@ const ACCENTS = new Set(["'", '`', '^', '"', '~', '=', '.', 'H', 'c', 'k', 'u', 
 export function latexTokens(source: string): SourceToken[] {
     const out: SourceToken[] = [];
     const lines = source.split('\n');
+    // Whether nothing since the last token can show words: carried over lines.
+    let quiet = false;
     lines.forEach((text, li) => {
         const line = li + 1;
         let i = 0;
-        let word: { start: number; key: string; exact: boolean } | null = null;
+        let word: { start: number; key: string; exact: boolean; joined: boolean } | null = null;
         let lastEnd = 0;
         const close = (): void => {
-            if (word !== null && word.key !== '') out.push({ key: keyOf(word.key), line, start: word.start, end: lastEnd, exact: word.exact });
+            if (word !== null && word.key !== '') {
+                out.push({ key: keyOf(word.key), line, start: word.start, end: lastEnd, exact: word.exact, joined: word.joined });
+                quiet = true;
+            }
             word = null;
         };
         /** Skips `[…]` and `{…}` groups (balanced) from `j`, up to `count` brace groups. Returns the index after them. */
@@ -136,7 +224,7 @@ export function latexTokens(source: string): SourceToken[] {
                     if (braced) j++;
                     const letter = text[j];
                     if (isWordChar(letter) && letter !== undefined) {
-                        word ??= { start: i, key: '', exact: false };
+                        word ??= { start: i, key: '', exact: false, joined: quiet };
                         word.key += letter;
                         word.exact = false;
                         j++;
@@ -151,6 +239,7 @@ export function latexTokens(source: string): SourceToken[] {
                     let j = i + 1;
                     while (isLetter(text[j])) j++;
                     const name = text.slice(i + 1, j);
+                    if (!SILENT.has(name)) quiet = false;
                     const hidden = HIDDEN_ARGS.get(name);
                     i = hidden === undefined ? j : skipArgs(j, hidden);
                     continue;
@@ -172,7 +261,7 @@ export function latexTokens(source: string): SourceToken[] {
                 continue;
             }
             if (isWordChar(c) && c !== undefined) {
-                word ??= { start: i, key: '', exact: true };
+                word ??= { start: i, key: '', exact: true, joined: quiet };
                 word.key += c;
                 lastEnd = i + 1;
                 i++;
@@ -194,6 +283,7 @@ const TYPST_KEYWORDS = /^(?:let|set|show|import|include|if|else|for|in|while|ret
 export function typstTokens(source: string): SourceToken[] {
     const out: SourceToken[] = [];
     const lines = source.split('\n');
+    let quiet = false;
     // Content-block depth carried across lines: a `[` opened in code may close lines later.
     lines.forEach((text, li) => {
         const line = li + 1;
@@ -274,28 +364,39 @@ export function typstTokens(source: string): SourceToken[] {
             }
             i++;
         }
-        let word: { start: number; key: string } | null = null;
+        let word: { start: number; key: string; joined: boolean } | null = null;
         for (let k = 0; k <= text.length; k++) {
             const ch = text[k];
             if (k < text.length && keep[k] && isWordChar(ch) && ch !== undefined) {
-                word ??= { start: k, key: '' };
+                word ??= { start: k, key: '', joined: quiet };
                 word.key += ch;
-            } else if (word !== null) {
-                out.push({ key: keyOf(word.key), line, start: word.start, end: k, exact: true });
-                word = null;
+            } else {
+                if (word !== null) {
+                    out.push({ key: keyOf(word.key), line, start: word.start, end: k, exact: true, joined: word.joined });
+                    quiet = true;
+                    word = null;
+                }
+                // Code, a reference or a label between two words may show words of its own.
+                if (k < text.length && !keep[k] && !/\s/.test(ch ?? '')) quiet = false;
             }
         }
     });
     return out;
 }
 
-/** Pairs of indices (source token, document word) where the two sequences agree: a longest common subsequence of
- *  their keys, keeping only pairs a neighbour confirms (the token before or after is paired with the word just before
+/** Pairs of indices (source token, document word) where the two sequences agree: the pairs every longest common
+ *  subsequence of their keys has, keeping only those a neighbour confirms (the token before or after is paired with the word just before
  *  or after) or whose key appears once on each side, or once on each side between the nearest such pairs around it. Promises: both indices strictly increase along the result. */
-export function align(source: readonly { key: string }[], doc: readonly { key: string }[]): [number, number][] {
+export function align(source: readonly { key: string; joined?: boolean }[], doc: readonly { key: string }[]): [number, number][] {
+    return alignment(source, doc).pairs;
+}
+
+/** `align`'s pairs, with how many keys the two sequences have in common in order (the length of their longest common
+ *  subsequence): how much of one text the other is. */
+export function alignment(source: readonly { key: string; joined?: boolean }[], doc: readonly { key: string }[]): { pairs: [number, number][]; common: number } {
     const n = source.length;
     const m = doc.length;
-    if (n === 0 || m === 0) return [];
+    if (n === 0 || m === 0) return { pairs: [], common: 0 };
     // LCS table, row-major, (n + 1) × (m + 1).
     const w = m + 1;
     const t = new Uint16Array((n + 1) * w);
@@ -305,17 +406,77 @@ export function align(source: readonly { key: string }[], doc: readonly { key: s
             t[here] = source[i]?.key === doc[j]?.key ? (t[here + w + 1] ?? 0) + 1 : Math.max(t[here + w] ?? 0, t[here + 1] ?? 0);
         }
     }
-    const pairs: [number, number][] = [];
+    // The common subsequence with every pair as early as it can be, and the one with every pair as late as it can be
+    // (from the prefix table): a pair in both is in every longest common subsequence. One that is in only one could as
+    // well be another word of the same key (a macro's output beside the same word in the source), and is left out.
+    const early: [number, number][] = [];
     let i = 0;
     let j = 0;
     while (i < n && j < m) {
         if (source[i]?.key === doc[j]?.key && t[i * w + j] === (t[(i + 1) * w + j + 1] ?? 0) + 1) {
-            pairs.push([i, j]);
+            early.push([i, j]);
             i++;
             j++;
         } else if ((t[(i + 1) * w + j] ?? 0) >= (t[i * w + j + 1] ?? 0)) i++;
         else j++;
     }
+    const p = new Uint16Array((n + 1) * w);
+    for (let a = 1; a <= n; a++) {
+        for (let b = 1; b <= m; b++) {
+            const here = a * w + b;
+            p[here] = source[a - 1]?.key === doc[b - 1]?.key ? (p[here - w - 1] ?? 0) + 1 : Math.max(p[here - w] ?? 0, p[here - 1] ?? 0);
+        }
+    }
+    const latePairs: [number, number][] = [];
+    i = n;
+    j = m;
+    while (i > 0 && j > 0) {
+        if (source[i - 1]?.key === doc[j - 1]?.key && p[i * w + j] === (p[(i - 1) * w + j - 1] ?? 0) + 1) {
+            latePairs.push([i - 1, j - 1]);
+            i--;
+            j--;
+        } else if ((p[(i - 1) * w + j] ?? 0) >= (p[i * w + j - 1] ?? 0)) i--;
+        else j--;
+    }
+    const late = new Set(latePairs.map(([a, b]) => `${a},${b}`));
+    const both = new Set(early.filter(([a, b]) => late.has(`${a},${b}`)).map(([a, b]) => `${a},${b}`));
+    // Of the pairs only one of them has, a pair stands where it continues a run of pairs both have (the word before or
+    // after it is paired with the word just before or after), and the other way of pairing that token does not.
+    const lateOnly = latePairs.filter(([a, b]) => !both.has(`${a},${b}`));
+    const continues = ([a, b]: readonly [number, number]): boolean =>
+        (joins(source, a) && both.has(`${a - 1},${b - 1}`)) || (joins(source, a + 1) && both.has(`${a + 1},${b + 1}`));
+    const either = [...early.filter(([a, b]) => !both.has(`${a},${b}`)), ...lateOnly].filter(continues);
+    const chosen = either.filter(([a, b]) => either.filter(([c, d]) => c === a || d === b).length === 1);
+    const pairs = [...early.filter(([a, b]) => both.has(`${a},${b}`)), ...chosen].toSorted((x, y) => x[0] - y[0]);
+    // A pair chosen so must keep the order of the others.
+    for (let k = 1; k < pairs.length; k++) {
+        if ((pairs[k]?.[1] ?? 0) <= (pairs[k - 1]?.[1] ?? 0))
+            return alignmentResult(
+                source,
+                doc,
+                early.filter(([a, b]) => both.has(`${a},${b}`)),
+                t[0] ?? 0,
+            );
+    }
+    return alignmentResult(source, doc, pairs, t[0] ?? 0);
+}
+
+/** Whether token `a` of `source` follows the one before it with nothing between that shows words (`SourceToken.joined`;
+ *  true where not known): then the document shows the two next to each other too. */
+function joins(source: readonly { joined?: boolean }[], a: number): boolean {
+    return source[a]?.joined !== false;
+}
+
+/** `pairs` (increasing on both sides) kept where a neighbour confirms them or their key is unique around them, with
+ *  `common`. */
+function alignmentResult(
+    source: readonly { key: string; joined?: boolean }[],
+    doc: readonly { key: string }[],
+    pairs: [number, number][],
+    common: number,
+): { pairs: [number, number][]; common: number } {
+    const n = source.length;
+    const m = doc.length;
     const count = (list: readonly { key: string }[], key: string, from = 0, to = list.length): number => {
         let c = 0;
         for (let k = from; k < to; k++) if (list[k]?.key === key) c++;
@@ -324,13 +485,15 @@ export function align(source: readonly { key: string }[], doc: readonly { key: s
     const sure = pairs.map(([a, b], k) => {
         const prev = pairs[k - 1];
         const next = pairs[k + 1];
-        const confirmed = (prev !== undefined && prev[0] === a - 1 && prev[1] === b - 1) || (next !== undefined && next[0] === a + 1 && next[1] === b + 1);
+        const confirmed =
+            (prev !== undefined && prev[0] === a - 1 && prev[1] === b - 1 && joins(source, a)) ||
+            (next !== undefined && next[0] === a + 1 && next[1] === b + 1 && joins(source, a + 1));
         if (confirmed) return true;
         const key = source[a]?.key ?? '';
         return count(source, key) === 1 && count(doc, key) === 1;
     });
     // Between two pairs that are sure, a key that either side has once there can only be that pair.
-    return pairs.filter(([a], k) => {
+    const kept = pairs.filter(([a], k) => {
         if (sure[k]) return true;
         const before = pairs[sure.lastIndexOf(true, k)];
         const afterAt = sure.indexOf(true, k);
@@ -342,4 +505,5 @@ export function align(source: readonly { key: string }[], doc: readonly { key: s
             count(doc, key, before === undefined ? 0 : before[1] + 1, after === undefined ? m : after[1]) === 1
         );
     });
+    return { pairs: kept, common };
 }
