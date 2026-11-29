@@ -198,8 +198,8 @@ catalogs:
       specifier: 8.18.2
       version: 8.18.2
     '@yukibana/design':
-      specifier: github:Yukibana-Ed/Yukibana#9b9ee2c14a4a4d6a51b48d65bfdd6008bccdc757&path:packages/design
-      version: https://codeload.github.com/Yukibana-Ed/Yukibana/tar.gz/9b9ee2c14a4a4d6a51b48d65bfdd6008bccdc757#path:packages/design
+      specifier: github:Yukibana-Ed/Yukibana#7fcfbdb0268f8750e731c513d508b76e5e8dde2f&path:packages/design
+      version: https://codeload.github.com/Yukibana-Ed/Yukibana/tar.gz/7fcfbdb0268f8750e731c513d508b76e5e8dde2f#path:packages/design
     '@yukibana/luatex-wasm':
       specifier: https://github.com/Yukibana-Ed/papers/releases/download/luatex-wasm-1.24.0-yb.1/luatex-wasm-1.24.0-yb.1.tgz
       version: https://github.com/Yukibana-Ed/papers/releases/download/luatex-wasm-1.24.0-yb.1/luatex-wasm-1.24.0-yb.1.tgz
@@ -401,7 +401,7 @@ importers:
         version: 24.19.2
       '@yukibana/design':
         specifier: 'catalog:'
-        version: https://codeload.github.com/Yukibana-Ed/Yukibana/tar.gz/9b9ee2c14a4a4d6a51b48d65bfdd6008bccdc757#path:packages/design
+        version: https://codeload.github.com/Yukibana-Ed/Yukibana/tar.gz/7fcfbdb0268f8750e731c513d508b76e5e8dde2f#path:packages/design
       '@yukibana/luatex-wasm':
         specifier: 'catalog:'
         version: https://github.com/Yukibana-Ed/papers/releases/download/luatex-wasm-1.24.0-yb.1/luatex-wasm-1.24.0-yb.1.tgz
@@ -553,7 +553,7 @@ importers:
         version: 24.19.2
       '@yukibana/design':
         specifier: 'catalog:'
-        version: https://codeload.github.com/Yukibana-Ed/Yukibana/tar.gz/9b9ee2c14a4a4d6a51b48d65bfdd6008bccdc757#path:packages/design
+        version: https://codeload.github.com/Yukibana-Ed/Yukibana/tar.gz/7fcfbdb0268f8750e731c513d508b76e5e8dde2f#path:packages/design
       happy-dom:
         specifier: 'catalog:'
         version: 21.0.4
@@ -1982,8 +1982,8 @@ packages:
   '@vitest/spy@5.0.5':
     resolution: {integrity: sha512-lwJRExuH417257Q5wv9QYugN9IMJkoxcrKrYxGPQkBzl7wlNpTUxD/5yNX4ESKVUIShKPgkGchYPFMWOOk0wzw==}
 
-  '@yukibana/design@https://codeload.github.com/Yukibana-Ed/Yukibana/tar.gz/9b9ee2c14a4a4d6a51b48d65bfdd6008bccdc757#path:packages/design':
-    resolution: {gitHosted: true, integrity: sha512-5eegQl9ahDoGPMpX+l3PlSqvRLb61DH3JT3WgSAPicmMipgbEuIWgMxBQp1NUMIWFMllzQRV3SrAPrQJkVhhKg==, path: packages/design, tarball: https://codeload.github.com/Yukibana-Ed/Yukibana/tar.gz/9b9ee2c14a4a4d6a51b48d65bfdd6008bccdc757}
+  '@yukibana/design@https://codeload.github.com/Yukibana-Ed/Yukibana/tar.gz/7fcfbdb0268f8750e731c513d508b76e5e8dde2f#path:packages/design':
+    resolution: {gitHosted: true, integrity: sha512-Q69/ZaIe1pXG1l1U26MXsTAyc5tCtzDoQlsTX9Ck+rK4W0/bzLNF4n+11GgLZj7qTXQBKqSl/WojLiZ/gOjnIg==, path: packages/design, tarball: https://codeload.github.com/Yukibana-Ed/Yukibana/tar.gz/7fcfbdb0268f8750e731c513d508b76e5e8dde2f}
     version: 0.0.0-dev
 
   '@yukibana/luatex-wasm@https://github.com/Yukibana-Ed/papers/releases/download/luatex-wasm-1.24.0-yb.1/luatex-wasm-1.24.0-yb.1.tgz':
@@ -3995,7 +3995,7 @@ snapshots:
 
   '@vitest/spy@5.0.5': {}
 
-  '@yukibana/design@https://codeload.github.com/Yukibana-Ed/Yukibana/tar.gz/9b9ee2c14a4a4d6a51b48d65bfdd6008bccdc757#path:packages/design': {}
+  '@yukibana/design@https://codeload.github.com/Yukibana-Ed/Yukibana/tar.gz/7fcfbdb0268f8750e731c513d508b76e5e8dde2f#path:packages/design': {}
 
   '@yukibana/luatex-wasm@https://github.com/Yukibana-Ed/papers/releases/download/luatex-wasm-1.24.0-yb.1/luatex-wasm-1.24.0-yb.1.tgz': {}
 
