@@ -166,5 +166,16 @@ export function spansMap(spans: GlyphSpans, sources: ReadonlyMap<string, string>
             return best === null ? null : hit(best);
         },
         charToSource: () => null,
+        selection(first, last) {
+            // Every glyph knows its source: the ends are the glyphs under the first and the last character.
+            const a = this.pointToSource(first.page, first.x, first.y);
+            const b = this.pointToSource(last.page, last.x, last.y);
+            if (a === null || b === null || a.file !== b.file || a.line > b.line || (a.line === b.line && a.column > b.column)) return null;
+            return {
+                file: a.file,
+                start: { line: a.line, column: a.exact ? a.column : a.start },
+                end: { line: b.line, column: b.exact ? b.column + 1 : b.start + b.length },
+            };
+        },
     };
 }

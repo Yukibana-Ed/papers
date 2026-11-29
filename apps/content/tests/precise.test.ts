@@ -24,6 +24,27 @@ describe('docWords', () => {
     });
 });
 
+describe('docWords with an accent of its own', () => {
+    // LaTeX's default fonts have no "ő": the accent is a glyph drawn over the "o", in a run that ends with it, and the
+    // word goes on in the next run, which starts back under the accent.
+    const runs: PageText[] = [
+        { page: 1, run: 0, str: 'and Erd˝', x: 0, y: 20, width: 8, height: 10 },
+        { page: 1, run: 1, str: 'os would', x: 7.2, y: 20, width: 8, height: 10 },
+    ];
+
+    it('is one word, from its first run to the next', () => {
+        const erdos = docWords(runs).find(w => w.key === 'erdos');
+        expect(erdos?.parts).toHaveLength(2);
+        expect(erdos?.at).toEqual({ page: 1, run: 0, offset: 4 });
+        expect(erdos?.last).toEqual({ page: 1, run: 1, offset: 1 });
+    });
+
+    it('is not joined to a run that starts after a space, or on another line', () => {
+        expect(docWords([runs[0] ?? TEXTS[0]!, { ...runs[1]!, x: 12 }]).map(w => w.key)).toContain('erd');
+        expect(docWords([runs[0] ?? TEXTS[0]!, { ...runs[1]!, y: 34 }]).map(w => w.key)).toContain('erd');
+    });
+});
+
 describe('preciseMap', () => {
     it('places a source column on its character in the document', () => {
         // "quick" starts at column 4 of line 2, and at x = 4 in the document; its "i" is two characters on.
