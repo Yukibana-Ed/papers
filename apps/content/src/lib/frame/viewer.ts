@@ -419,11 +419,14 @@ export class Viewer {
     }
 
     /** How large the pages are: a fit, or a scale of its own (see `Zoom`). A scale is kept within `MIN_SCALE` to
-     *  `MAX_SCALE`. The change glides there in a few frames, about the middle of the view; `page` then shows the page
+     *  `MAX_SCALE`. About the middle of the view; a change of more than a few percent glides there in a few frames,
+     *  a small one (a step of 1%, which comes in a stream) is laid out in the next frame. `page` then shows the page
      *  that filled most of the view whole. */
     setZoom(zoom: Zoom): void {
         const r = this.#scroller.getBoundingClientRect();
-        this.#zoomTo(typeof zoom === 'number' ? clampScale(zoom) : zoom, { x: r.left + r.width / 2, y: r.top + r.height / 2 }, true);
+        const to = typeof zoom === 'number' ? clampScale(zoom) : zoom;
+        const ratio = this.#scaleFor(to) / this.#scale;
+        this.#zoomTo(to, { x: r.left + r.width / 2, y: r.top + r.height / 2 }, ratio > 1.04 || ratio < 1 / 1.04);
         if (zoom === 'page') this.#snapTo = this.#current;
     }
 
@@ -475,7 +478,9 @@ export class Viewer {
         const target = this.#target;
         let s = target;
         if (this.#glide !== null) {
-            const t = Math.min(1, (now - this.#glide.start) / GLIDE_MS);
+            // The frame's time can be a little before the glide began (asked for after the frame started): not past
+            // its start backwards, which would zoom the other way first.
+            const t = Math.min(1, Math.max(0, (now - this.#glide.start) / GLIDE_MS));
             // Eased out, and evenly in ratio: each frame zooms by about the same factor, in or out.
             s = this.#glide.from * (target / this.#glide.from) ** (1 - (1 - t) ** 3);
             if (t < 1) this.#layoutFrame = requestAnimationFrame(this.#onLayoutFrame);
