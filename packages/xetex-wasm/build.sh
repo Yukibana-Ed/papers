@@ -86,7 +86,11 @@ fi
 source "$emsdk/emsdk_env.sh" >/dev/null 2>&1
 export PATH="$tools:$PATH"
 
-flags="-O2 -w -sSUPPORT_LONGJMP=wasm -DINC_HOST -ffile-prefix-map=$work=."
+# Older years' configure scripts test for functions by calling them undeclared, and their C has implicit ints and
+# conversions that today's Clang makes errors of: these stay warnings (which -w silences), as for the compilers of
+# their time. Warnings do not change the code.
+legacy="-Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-function-pointer-types"
+flags="-O2 -w $legacy -sSUPPORT_LONGJMP=wasm -DINC_HOST -ffile-prefix-map=$work=."
 
 # Fontconfig as XeTeX sees it: src/fontconfig, as a library where TeX Live's configure looks for one.
 F="$work/fontconfig-$year"

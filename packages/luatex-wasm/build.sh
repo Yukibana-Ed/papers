@@ -82,7 +82,27 @@ export PATH="$tools:$PATH"
 # TeX Live's build for WebAssembly, as far as the libraries LuaHBTeX is linked from. Paths of this machine are kept
 # out of the objects. The programs of the build itself (kpsewhich, luahbtex with Emscripten's JavaScript) are not made.
 W="$work/wasm-$year"
-flags="-O2 -w -sSUPPORT_LONGJMP=wasm -DINC_HOST -ffile-prefix-map=$work=."
+# What LuaHBTeX is linked from, in the order of the link, of every year: a year's luahbtex is linked from the ones its
+# Makefile names (luahbtex_LDADD). web2c's pplib library is there until 2020, HarfBuzz's subset library from 2026.
+web2c_libs=(libluahbtexspecific.a libluatex.a libff.a libluamisc.a libluasocket.a libluaffi.a libluapplib.a libluaharfbuzz.a libluaharfbuzzsubset.a libmplibcore.a
+    lib/lib.a libmputil.a libunilib.a libmd5.a)
+# linked <paths...>: those of the paths whose file name luahbtex_LDADD of the configured web2c names (a libtool library
+# by the name of its archive).
+linked() {
+    local named p
+    named=" $(make -s --no-print-directory -C "$W/texk/web2c" -f Makefile -f <(printf 'named:\n\t@echo $(luahbtex_LDADD)\n') named | tr ' ' '\n' | sed 's,.*/,,; s,\.la$,.a,' | tr '\n' ' ') "
+    for p in "$@"; do
+        case "$named" in *" $(basename "$p") "*) echo "$p" ;; esac
+    done
+}
+# Older years' configure scripts test for functions by calling them undeclared, and their C has implicit ints and
+# conversions that today's Clang makes errors of: these stay warnings (which -w silences), as for the compilers of
+# their time. Warnings do not change the code.
+legacy="-Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-function-pointer-types"
+flags="-O2 -w $legacy -sSUPPORT_LONGJMP=wasm -DINC_HOST -ffile-prefix-map=$work=."
+# configure's scripts run with bash: zziplib of TeX Live 2020 to 2023 writes the sed script of its prefixed config
+# header with echo, and the backslashes of "\\1" are octal escapes to dash's.
+export CONFIG_SHELL=/bin/bash
 if [ ! -f "$W/texk/web2c/libluatex.a" ]; then
     mkdir -p "$W"
     # shellcheck disable=SC2086
@@ -95,7 +115,9 @@ if [ ! -f "$W/texk/web2c/libluatex.a" ]; then
             # build (LuaJIT's configure fails here). So only the ones LuaHBTeX is made of are configured, with the
             # command TeX Live's make would use, and built: each library after the ones it looks for. Of kpathsea only
             # the library is made (its programs do not link without the host), of web2c what is linked below.
+            # libs/pplib is there from TeX Live 2021: before, pplib was a library of web2c.
             for d in libs/zlib libs/libpng libs/zziplib libs/pplib libs/graphite2 libs/harfbuzz libs/lua53 texk/kpathsea texk/web2c; do
+                [ -d "$S/$d" ] || continue
                 mkdir -p "$d" && (cd "$d" && eval "emmake $SHELL $(sed "s,auxdir/auxsub,$d,g" "$W/subsubdir-conf.cmd") --silent") >>configure.log 2>&1 || exit 1
                 case "$d" in
                 libs/*) emmake make -j"$jobs" -C "$d" >>make.log 2>&1 || exit 1 ;;
@@ -105,8 +127,8 @@ if [ ! -f "$W/texk/web2c/libluatex.a" ]; then
             # web2c's rules name the build's own tangle, ctangle and tie for the target as prerequisites though the
             # native ones run ("We depend on ctangleboot, even though we might not use it"): they are not made (-o),
             # since a program for the target does not link without the host.
-            emmake make -j"$jobs" -o ctangleboot -o ctangle -o tangleboot -o tangle -o tie -C texk/web2c luatexdir/luahbtex-luatex.o mplibdir/luahbtex-lmplib.o libluahbtexspecific.a libluatex.a libff.a libluamisc.a libluasocket.a \
-                libluaffi.a libluaharfbuzz.a libluaharfbuzzsubset.a libmplibcore.a lib/lib.a libmputil.a libunilib.a libmd5.a >>make.log 2>&1
+            emmake make -j"$jobs" -o ctangleboot -o ctangle -o tangleboot -o tangle -o tie -C texk/web2c luatexdir/luahbtex-luatex.o mplibdir/luahbtex-lmplib.o \
+                $(linked "${web2c_libs[@]}") >>make.log 2>&1
     ) || {
         tail -n 20 "$W/configure.log" >&2
         [ ! -f "$W/make.log" ] || tail -n 60 "$W/make.log" >&2
@@ -123,11 +145,11 @@ opt="-O2 -w -sSUPPORT_LONGJMP=wasm -ffile-prefix-map=$work=."
 emcc $opt -I"$S/texk/web2c" -c -o "$O/inc.o" "$here/src/inc.c"
 emcc $opt -c -o "$O/host.o" "$shared/src/host.c"
 L="$W/texk/web2c"
-em++ -O2 -o "$O/luahbtex.untracked.wasm" "$L/luatexdir/luahbtex-luatex.o" "$L/mplibdir/luahbtex-lmplib.o" "$O/inc.o" "$O/host.o" \
-    "$L/libluahbtexspecific.a" "$L/libluatex.a" "$L/libff.a" "$L/libluamisc.a" "$L/libluasocket.a" "$L/libluaffi.a" "$L/libluaharfbuzz.a" "$L/libluaharfbuzzsubset.a" \
-    "$W/libs/lua53/.libs/libtexlua53.a" "$L/libmplibcore.a" "$W/libs/zziplib/libzzip.a" "$W/libs/libpng/libpng.a" "$W/libs/harfbuzz/libharfbuzz.a" \
-    "$W/libs/graphite2/libgraphite2.a" "$W/libs/pplib/libpplib.a" "$W/libs/zlib/libz.a" "$L/lib/lib.a" "$W/texk/kpathsea/.libs/libkpathsea.a" \
-    "$L/libmputil.a" "$L/libunilib.a" "$L/libmd5.a" \
+mapfile -t libs < <(linked "$L/libluahbtexspecific.a" "$L/libluatex.a" "$L/libff.a" "$L/libluamisc.a" "$L/libluasocket.a" "$L/libluaffi.a" "$L/libluapplib.a" \
+    "$L/libluaharfbuzz.a" "$L/libluaharfbuzzsubset.a" "$W/libs/lua53/.libs/libtexlua53.a" "$L/libmplibcore.a" "$W/libs/zziplib/libzzip.a" "$W/libs/libpng/libpng.a" \
+    "$W/libs/harfbuzz/libharfbuzz.a" "$W/libs/graphite2/libgraphite2.a" "$W/libs/pplib/libpplib.a" "$W/libs/zlib/libz.a" "$L/lib/lib.a" \
+    "$W/texk/kpathsea/.libs/libkpathsea.a" "$L/libmputil.a" "$L/libunilib.a" "$L/libmd5.a")
+em++ -O2 -o "$O/luahbtex.untracked.wasm" "$L/luatexdir/luahbtex-luatex.o" "$L/mplibdir/luahbtex-lmplib.o" "$O/inc.o" "$O/host.o" "${libs[@]}" \
     -sSTANDALONE_WASM --no-entry -sSUPPORT_LONGJMP=wasm -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=64MB -sMAXIMUM_MEMORY=1GB -sSTACK_SIZE=8MB \
     -sEXPORTED_FUNCTIONS=_emscripten_stack_get_current,__emscripten_stack_restore -Wl,--export=inc_dirty
 node "$shared/src/dirty.mjs" "$O/luahbtex.untracked.wasm" "$O/luahbtex.wasm"
