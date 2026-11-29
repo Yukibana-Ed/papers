@@ -26,6 +26,7 @@ import 'monaco-editor/editor/standalone/browser/referenceSearch/standaloneRefere
 // Vite builds `?worker` imports into a worker constructor; the import plugin cannot see that default export.
 // oxlint-disable-next-line import/default
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
+import EDITOR from '@yukibana/design/editor.json';
 import { bibLanguage, latexLanguage, typstLanguage } from './languages.ts';
 
 globalThis.MonacoEnvironment = { getWorker: () => new EditorWorker() };
@@ -83,24 +84,6 @@ export function languageOf(path: string): string {
     return 'plaintext';
 }
 
-/** A colour token of the design system as `#rrggbb`. Monaco takes hex only, and the tokens are oklch inside
- *  light-dark(): the browser resolves the token against the current theme, a canvas turns it into bytes. */
-function tokenHex(name: string): string {
-    const probe = document.createElement('span');
-    probe.style.color = `var(${name})`;
-    document.body.append(probe);
-    const resolved = getComputedStyle(probe).color;
-    probe.remove();
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 1;
-    const g = canvas.getContext('2d');
-    if (!g) return '#000000';
-    g.fillStyle = resolved;
-    g.fillRect(0, 0, 1, 1);
-    const [r = 0, gr = 0, b = 0] = g.getImageData(0, 0, 1, 1).data;
-    return `#${[r, gr, b].map(x => x.toString(16).padStart(2, '0')).join('')}`;
-}
-
 /** Whether the page shows its dark scheme now: the single source of truth is the page itself, `data-theme` on `<html>`
  *  (set by the design package's theme boot script and by `chooseTheme`), or, when it is absent ("system"), the
  *  system's preference. */
@@ -130,60 +113,72 @@ export function followPageTheme(): () => void {
     };
 }
 
-/** Defines and applies the `yk` theme from the design tokens as they resolve now. Call after the page's theme
- *  (`data-theme` on `<html>`) changes. */
+/** Defines and applies the `yk` theme, `dark` or light, in the design system's editor colours
+ *  (`@yukibana/design/editor.json`), the ones Light's editor shows: the code background and current line, the faint info
+ *  selection, line numbers and syntax raised to 7:1, widgets on the surface. A type takes the function blue as in
+ *  Light; a heading command is that blue in bold, and brackets are comment grey, which LaTeX has and Light does not.
+ *  Call after the page's theme (`data-theme` on `<html>`) changes. */
 export function applyTheme(dark: boolean): void {
-    const t = (n: string): string => tokenHex(n).slice(1);
+    const c = dark ? EDITOR.dark : EDITOR.light;
+    const t = (hex: string): string => hex.slice(1);
     monaco.editor.defineTheme('yk', {
         base: dark ? 'vs-dark' : 'vs',
         inherit: true,
         rules: [
-            { token: '', foreground: t('--yk-code-ink') },
-            { token: 'comment', foreground: t('--yk-code-comment'), fontStyle: 'italic' },
-            { token: 'keyword', foreground: t('--yk-code-keyword') },
-            { token: 'keyword.heading', foreground: t('--yk-code-function'), fontStyle: 'bold' },
-            { token: 'type', foreground: t('--yk-code-number') },
-            { token: 'string', foreground: t('--yk-code-string') },
-            { token: 'delimiter', foreground: t('--yk-code-comment') },
+            { token: '', foreground: t(c.text.plain) },
+            { token: 'comment', foreground: t(c.text.comment), fontStyle: 'italic' },
+            { token: 'keyword', foreground: t(c.text.keyword) },
+            { token: 'keyword.heading', foreground: t(c.text.function), fontStyle: 'bold' },
+            { token: 'type', foreground: t(c.text.function) },
+            { token: 'string', foreground: t(c.text.string) },
+            { token: 'number', foreground: t(c.text.number) },
+            { token: 'delimiter', foreground: t(c.text.comment) },
         ],
         colors: {
-            'editor.background': tokenHex('--yk-surface'),
-            'editor.foreground': tokenHex('--yk-code-ink'),
-            'editorLineNumber.foreground': tokenHex('--yk-line-strong'),
-            'editorLineNumber.activeForeground': tokenHex('--yk-soft'),
-            'editor.lineHighlightBackground': tokenHex('--yk-bg'),
-            'editor.lineHighlightBorder': tokenHex('--yk-bg'),
-            'editorCursor.foreground': tokenHex('--yk-ink'),
-            'editor.selectionBackground': tokenHex('--yk-chip-blue-bg'),
-            'editor.inactiveSelectionBackground': tokenHex('--yk-chip-blue-bg') + 'aa',
-            'editorIndentGuide.background1': tokenHex('--yk-line'),
-            'editorWidget.background': tokenHex('--yk-surface'),
-            'editorWidget.border': tokenHex('--yk-line'),
-            'editorHoverWidget.background': tokenHex('--yk-surface'),
-            'editorHoverWidget.border': tokenHex('--yk-line'),
-            'scrollbarSlider.background': `${tokenHex('--yk-line')}99`,
-            'scrollbarSlider.hoverBackground': `${tokenHex('--yk-line-strong')}99`,
-            'editorGutter.background': tokenHex('--yk-surface'),
-            'menu.background': tokenHex('--yk-surface'),
-            'menu.foreground': tokenHex('--yk-ink'),
-            'menu.selectionBackground': tokenHex('--yk-bg'),
-            'menu.selectionForeground': tokenHex('--yk-ink'),
-            'menu.separatorBackground': tokenHex('--yk-line'),
-            'menu.border': tokenHex('--yk-line'),
+            'editor.background': c.background,
+            'editor.foreground': c.text.plain,
+            'editorGutter.background': c.background,
+            'editorLineNumber.foreground': c.lineNumber,
+            'editorLineNumber.activeForeground': c.activeLineNumber,
+            'editor.lineHighlightBackground': c.currentLine,
+            'editor.lineHighlightBorder': c.currentLine,
+            'editorCursor.foreground': c.cursor,
+            'editor.selectionBackground': c.selection,
+            'editorIndentGuide.background1': c.widget.border,
+            'editorWidget.background': c.widget.background,
+            'editorWidget.border': c.widget.border,
+            'editorHoverWidget.background': c.widget.background,
+            'editorHoverWidget.border': c.widget.border,
+            'editorSuggestWidget.background': c.widget.background,
+            'editorSuggestWidget.border': c.widget.border,
+            'editorSuggestWidget.selectedBackground': c.widget.chosen,
+            'editorSuggestWidget.selectedForeground': c.widget.ink,
+            'editorSuggestWidget.selectedIconForeground': c.widget.ink,
+            'editorSuggestWidget.focusHighlightForeground': c.widget.match,
+            'list.hoverBackground': c.widget.hover,
+            focusBorder: c.widget.ink,
+            'scrollbarSlider.background': `${c.widget.border}99`,
+            'scrollbarSlider.hoverBackground': `${c.lineNumber}66`,
+            'menu.background': c.widget.background,
+            'menu.foreground': c.widget.ink,
+            'menu.selectionBackground': c.widget.hover,
+            'menu.selectionForeground': c.widget.ink,
+            'menu.separatorBackground': c.widget.border,
+            'menu.border': c.widget.border,
             // The references view (Shift+F12).
-            'peekView.border': tokenHex('--yk-line'),
-            'peekViewTitle.background': tokenHex('--yk-bg'),
-            'peekViewTitleLabel.foreground': tokenHex('--yk-ink'),
-            'peekViewTitleDescription.foreground': tokenHex('--yk-soft'),
-            'peekViewEditor.background': tokenHex('--yk-surface'),
-            'peekViewEditorGutter.background': tokenHex('--yk-surface'),
-            'peekViewEditor.matchHighlightBackground': tokenHex('--yk-chip-blue-bg'),
-            'peekViewResult.background': tokenHex('--yk-bg'),
-            'peekViewResult.fileForeground': tokenHex('--yk-ink'),
-            'peekViewResult.lineForeground': tokenHex('--yk-soft'),
-            'peekViewResult.matchHighlightBackground': tokenHex('--yk-chip-blue-bg'),
-            'peekViewResult.selectionBackground': tokenHex('--yk-surface'),
-            'peekViewResult.selectionForeground': tokenHex('--yk-ink'),
+            'peekView.border': c.widget.border,
+            'peekViewTitle.background': c.widget.hover,
+            'peekViewTitleLabel.foreground': c.widget.ink,
+            'peekViewTitleDescription.foreground': c.widget.soft,
+            'peekViewEditor.background': c.background,
+            'peekViewEditorGutter.background': c.background,
+            'peekViewEditor.matchHighlightBackground': c.selection,
+            'peekViewResult.background': c.widget.background,
+            'peekViewResult.fileForeground': c.widget.ink,
+            'peekViewResult.lineForeground': c.widget.soft,
+            'peekViewResult.matchHighlightBackground': c.selection,
+            'peekViewResult.selectionBackground': c.widget.chosen,
+            'peekViewResult.selectionForeground': c.widget.ink,
         },
     });
     monaco.editor.setTheme('yk');
