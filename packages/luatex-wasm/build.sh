@@ -116,9 +116,11 @@ if [ ! -f "$W/texk/web2c/libluatex.a" ]; then
             # command TeX Live's make would use, and built: each library after the ones it looks for. Of kpathsea only
             # the library is made (its programs do not link without the host), of web2c what is linked below.
             # libs/pplib is there from TeX Live 2021: before, pplib was a library of web2c.
+            # Until TeX Live 2024, web2c's configure looks for harfbuzz only for LuaTeX (luatex, or the luatex53 of
+            # earlier years), not LuaHBTeX: its variable says so (later years do not read it).
             for d in libs/zlib libs/libpng libs/zziplib libs/pplib libs/graphite2 libs/harfbuzz libs/lua53 texk/kpathsea texk/web2c; do
                 [ -d "$S/$d" ] || continue
-                mkdir -p "$d" && (cd "$d" && eval "emmake $SHELL $(sed "s,auxdir/auxsub,$d,g" "$W/subsubdir-conf.cmd") --silent") >>configure.log 2>&1 || exit 1
+                mkdir -p "$d" && (cd "$d" && enable_luatex53=yes && export enable_luatex53 && eval "emmake $SHELL $(sed "s,auxdir/auxsub,$d,g" "$W/subsubdir-conf.cmd") --silent") >>configure.log 2>&1 || exit 1
                 case "$d" in
                 libs/*) emmake make -j"$jobs" -C "$d" >>make.log 2>&1 || exit 1 ;;
                 texk/kpathsea) emmake make -j"$jobs" -C "$d" libkpathsea.la >>make.log 2>&1 || exit 1 ;;
