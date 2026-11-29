@@ -479,6 +479,19 @@ button {
 .panel-head .muted {
     margin-left: auto;
 }
+/* The sources' zip while it is made: files packed of all, and the button working, in its own colour. */
+.zip-count {
+    font-weight: var(--yk-font-weight-regular);
+    font-variant-numeric: tabular-nums;
+}
+.zip-spin {
+    width: 12px;
+    height: 12px;
+    border-width: 2px;
+    color: inherit;
+    border-color: color-mix(in oklch, currentColor 30%, transparent);
+    border-top-color: currentColor;
+}
 .panel ul {
     list-style: none;
     margin: 0;

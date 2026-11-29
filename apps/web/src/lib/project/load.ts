@@ -17,6 +17,8 @@ export interface LoadedProject {
     readonly assets: ReadonlyMap<string, Uint8Array>;
     /** Every file of the tree, for the file list. */
     readonly order: readonly string[];
+    /** Every file of the tree: path → blob SHA. */
+    readonly blobs: ReadonlyMap<string, string>;
     /** The text files and build inputs of the tree that were not read, each with why, as a clause to show. */
     readonly unread: ReadonlyMap<string, string>;
 }
@@ -54,7 +56,7 @@ async function pool<T, R>(items: readonly T[], n: number, f: (t: T) => Promise<R
 }
 
 /** A GitHub call with the page's token, its failures as `LoadError`s. */
-async function gh<T>(f: (token: string) => Promise<T>): Promise<T> {
+export async function gh<T>(f: (token: string) => Promise<T>): Promise<T> {
     try {
         return await f(await githubToken());
     } catch (e) {
@@ -127,7 +129,8 @@ export async function loadProject(owner: string, repo: string, branch: string | 
         } else assets.set(f.path, bytes);
     }
     const order = t.files.map(f => f.path).toSorted(sortPaths);
-    return { owner, repo, branch: b, defaultBranch: info.defaultBranch, access: info.access, commit: t.commit, texts, assets, order, unread };
+    const blobs = new Map(t.files.map(f => [f.path, f.sha]));
+    return { owner, repo, branch: b, defaultBranch: info.defaultBranch, access: info.access, commit: t.commit, texts, assets, order, blobs, unread };
 }
 
 /** Folders before files at each level, each by name: the order of the file list. */

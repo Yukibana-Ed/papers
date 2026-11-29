@@ -44,6 +44,9 @@ export interface SessionBackend {
     /** Commits `files` as the user with `message` and returns the new commit's SHA; throws with a message to show
      *  when GitHub refuses. `coAuthors` (logins, never the user) get a `Co-authored-by` trailer each. */
     commit(message: string, files: readonly CommittedFile[], coAuthors: readonly string[]): Promise<string>;
+    /** The bytes of `path`, a file of the repository the session does not hold (`otherFiles`, `unread`), as the branch
+     *  had it when the session started; throws when GitHub does not give it. */
+    read(path: string): Promise<Uint8Array>;
 }
 
 export interface FileChange {

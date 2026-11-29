@@ -3,7 +3,7 @@
     import { onDestroy, onMount } from 'svelte';
     import * as Y from 'yjs';
     import type { Authors, BaseFile } from '@yukibana/papers-room-protocol';
-    import { GitHubError, coAuthorTrailer, commit, compare, wipBackup } from '#lib/github/api.ts';
+    import { GitHubError, blob, coAuthorTrailer, commit, compare, wipBackup } from '#lib/github/api.ts';
     import { ReviewSource } from '#lib/review/source.svelte.ts';
     import { mergePush, type Theirs } from './pull.ts';
     import { githubToken, session as githubSession, type Viewer } from '#lib/github/token.ts';
@@ -14,7 +14,7 @@
     import { syncReview } from '#lib/room/sync.svelte.ts';
     import { Session } from '#lib/session.svelte.ts';
     import Workbench from '#lib/shell/Workbench.svelte';
-    import { LoadError, loadProject, resolveRef, type LoadedProject } from './load.ts';
+    import { LoadError, gh, loadProject, resolveRef, type LoadedProject } from './load.ts';
 
     /** A repository's branch in the editor: read it from GitHub, join its room, then show the workbench.
      *
@@ -141,6 +141,12 @@
                 mine.add(oid);
                 r.committed(oid, commitFiles.map((f) => ({ path: f.path, blob: '', text: f.text, items: f.items })));
                 return oid;
+            },
+            async read(path) {
+                const sha = p.blobs.get(path);
+                if (sha === undefined) throw new Error(`${path} is not in ${p.branch}`);
+                const res = await gh((token) => blob(token, p.owner, p.repo, sha));
+                return new Uint8Array(await res.arrayBuffer());
             },
         };
         stopSync = syncReview(s, r);

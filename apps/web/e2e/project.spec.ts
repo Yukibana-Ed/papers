@@ -1,4 +1,8 @@
 import { expect, test, type Browser, type Page } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { makeRepo, pushTo, repoState, signedInToFake } from './signed-in.ts';
 
 /** A repository opened from GitHub (a stand-in: e2e/fake-github.ts), with the real room beside the app: its files
@@ -388,4 +392,31 @@ test("a commit GitHub refuses says why, in GitHub's words, and the edits stay", 
     await expect(page.getByText('GitHub refused the commit: Repository rule violations found')).toBeVisible();
     await expect(page.locator('.pending')).toBeVisible();
     expect((await repoState(repo)).commits).toHaveLength(1);
+});
+
+test('the files panel downloads every file of the branch as a zip, with the edits not yet committed', async ({ page }, info) => {
+    const repo = await repoFor(info.title);
+    // A file the editor does not load: it is read from GitHub for the zip.
+    await pushTo(repo, { 'notes/README.rst': 'Notes.\n' });
+    await open(page, 'ada', repo);
+    await typeAfter(page, 'Hello from the repository.', ' Unsaved.');
+    await page.keyboard.press('Control+Shift+E');
+    const downloading = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download sources' }).click();
+    const download = await downloading;
+    const name = repo.split('/')[1] ?? '';
+    expect(download.suggestedFilename()).toBe(`${name}-main.zip`);
+    const dir = mkdtempSync(join(tmpdir(), 'sources-'));
+    try {
+        const archive = join(dir, 'a.zip');
+        await download.saveAs(archive);
+        execFileSync('unzip', ['-q', archive, '-d', dir]);
+        const read = (p: string): string => readFileSync(join(dir, `${name}-main`, p), 'utf8');
+        expect(read('main.tex')).toBe(MAIN.replace('repository.', 'repository. Unsaved.'));
+        expect(read('refs.bib')).toContain('knuth');
+        expect(read('notes/README.rst')).toBe('Notes.\n');
+    } finally {
+        rmSync(dir, { recursive: true, force: true });
+    }
+    await expect(page.getByRole('button', { name: 'Download sources' })).toBeEnabled();
 });
