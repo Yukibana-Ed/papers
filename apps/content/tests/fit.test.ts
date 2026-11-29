@@ -22,7 +22,7 @@ const runs = integer({ min: 1, max: 80 }).chain(length =>
     ).map(([raw, left, width]) => {
         const words: Stretch[] = [];
         let at = 0;
-        for (const r of [...raw].sort((p, q) => Math.min(p.a, p.b) - Math.min(q.a, q.b))) {
+        for (const r of raw.toSorted((p, q) => Math.min(p.a, p.b) - Math.min(q.a, q.b))) {
             const from = Math.max(Math.min(r.a, r.b), at);
             const to = Math.max(r.a, r.b) + 1;
             if (from >= to || to > length) continue;
