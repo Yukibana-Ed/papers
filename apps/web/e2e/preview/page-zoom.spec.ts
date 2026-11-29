@@ -13,7 +13,7 @@ async function preview(page: Page): Promise<FrameLocator> {
     await openTypstPaper(page, { 'main.typ': PAGES });
     const frame = page.frameLocator('iframe.pv-frame');
     await expect(frame.locator('.pv-page')).toHaveCount(4, { timeout: 150_000 });
-    await expect(frame.locator('.textLayer span', { hasText: 'Part 1' }).first()).toBeAttached({ timeout: 60_000 });
+    await expect(frame.locator('.textLayer span[data-run]', { hasText: 'Part 1' }).first()).toBeAttached({ timeout: 60_000 });
     return frame;
 }
 
@@ -149,25 +149,32 @@ test('zoomed far in, the part of the page in view is drawn at the screen density
     await expect(detail).toBeAttached({ timeout: 20_000 });
     // As many canvas pixels as screen pixels across once the zoom has stopped (while it went on, the detail was drawn a
     // little denser), while the page's own canvas has fewer.
-    const density = (): Promise<{ detail: number; base: number; dpr: number }> =>
+    // Null while the detail canvas is between two drawings: the one found has just been taken off the page.
+    const density = (): Promise<{ detail: number; base: number; dpr: number } | null> =>
         frame
             .locator('.pv-page canvas.pv-detail')
             .first()
             .evaluate(el => {
                 const c = el as HTMLCanvasElement;
-                const base = c.parentElement?.querySelector('canvas:not(.pv-detail)') as HTMLCanvasElement | null;
-                return { detail: c.width / c.getBoundingClientRect().width, base: base === null ? 0 : base.width / base.getBoundingClientRect().width, dpr: devicePixelRatio };
+                const base = c.parentElement?.querySelector<HTMLCanvasElement>('canvas:not(.pv-detail)') ?? null;
+                if (base === null) return null;
+                return { detail: c.width / c.getBoundingClientRect().width, base: base.width / base.getBoundingClientRect().width, dpr: devicePixelRatio };
             });
     await expect
         .poll(
             async () => {
                 const d = await density();
-                return d.detail / d.dpr;
+                return d === null ? Number.NaN : d.detail / d.dpr;
             },
             { timeout: 20_000 },
         )
         .toBeCloseTo(1, 1);
-    expect((await density()).base).toBeLessThan((await density()).dpr * 0.99);
+    await expect
+        .poll(async () => {
+            const d = await density();
+            return d === null ? Number.NaN : d.base / d.dpr;
+        })
+        .toBeLessThan(0.99);
 });
 
 test('a steady stream of steps over the zoom readout only ever zooms one way', async ({ page }) => {

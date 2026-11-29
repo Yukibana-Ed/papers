@@ -95,8 +95,8 @@ test.describe('preview', () => {
     test('selecting text in the preview shows a comment box under it, which typing goes into', async ({ page }) => {
         await openDemo(page);
         const frame = page.frameLocator('iframe.pv-frame');
-        await expect(frame.locator('.textLayer span').first()).toBeVisible({ timeout: 170_000 });
-        const span = frame.locator('.textLayer span').nth(20);
+        await expect(frame.locator('.textLayer span[data-run]').first()).toBeVisible({ timeout: 170_000 });
+        const span = frame.locator('.textLayer span[data-run]').nth(20);
         const box = await rect(span);
         await page.mouse.move(box.x + 2, box.y + box.height / 2);
         await page.mouse.down();

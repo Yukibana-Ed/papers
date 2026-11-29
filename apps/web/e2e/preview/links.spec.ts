@@ -41,7 +41,7 @@ const SHOTS = process.env['LINK_SHOTS'];
 
 async function ready(page: Page): Promise<FrameLocator> {
     const frame = page.frameLocator('iframe.pv-frame');
-    await expect(frame.locator('.pv-page .textLayer span').first()).toBeVisible({ timeout: 170_000 });
+    await expect(frame.locator('.pv-page .textLayer span[data-run]').first()).toBeVisible({ timeout: 170_000 });
     await expect(frame.locator('.pv-pages[data-sync]')).toBeAttached({ timeout: 120_000 });
     return frame;
 }
@@ -51,15 +51,25 @@ async function at(page: Page, frame: FrameLocator, text: string): Promise<{ x: n
     const iframe = await page.locator('iframe.pv-frame').boundingBox();
     if (iframe === null) throw new Error('no frame');
     const r = await frame
-        .locator('.textLayer span', { hasText: text })
+        .locator('.textLayer span[data-run]', { hasText: text })
         .first()
         .evaluate((span, t) => {
-            const node = span.firstChild;
-            const i = (node?.textContent ?? '').indexOf(t);
-            if (node === null || i < 0) throw new Error('text not in run');
+            const i = (span.textContent ?? '').indexOf(t);
+            if (i < 0) throw new Error('text not in run');
+            // A run's text may be in blocks of its own, laid out on its glyphs: the node and offset of a place in it.
+            const placeAt = (k: number, end: boolean): [Node, number] => {
+                const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+                let seen = 0;
+                for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
+                    const length = n.textContent?.length ?? 0;
+                    if (k < seen + length || (end && k === seen + length)) return [n, k - seen];
+                    seen += length;
+                }
+                throw new Error('past the run');
+            };
             const range = document.createRange();
-            range.setStart(node, i);
-            range.setEnd(node, i + t.length);
+            range.setStart(...placeAt(i, false));
+            range.setEnd(...placeAt(i + t.length, true));
             const b = range.getBoundingClientRect();
             return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
         }, text);
@@ -143,7 +153,7 @@ test.describe('links in the preview', () => {
         await openPaper(page, LATEX, { format: 'latex', engine: 'pdflatex', root: 'main.tex' });
         const frame = await ready(page);
         // BibTeX and the passes after it have run once the citation reads [1].
-        await expect(frame.locator('.textLayer span', { hasText: '[1]' }).first()).toBeVisible({ timeout: 120_000 });
+        await expect(frame.locator('.textLayer span[data-run]', { hasText: '[1]' }).first()).toBeVisible({ timeout: 120_000 });
         await check(page, frame, 'latex', { section: 'method section', figure: 'Figure 1', citation: '[1]', equation: '(1)' });
     });
 

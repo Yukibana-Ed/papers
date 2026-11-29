@@ -23,7 +23,7 @@ test('glyph boxes lie on the ink', async ({ page }) => {
     test.setTimeout(240_000);
     await openDemo(page);
     const frame = page.frameLocator('iframe.pv-frame');
-    await expect(frame.locator('.pv-page .textLayer span').first()).toBeVisible({ timeout: 170_000 });
+    await expect(frame.locator('.pv-page .textLayer span[data-run]').first()).toBeVisible({ timeout: 170_000 });
     const handle = await frame.locator('.pv-pages').elementHandle();
     // The word map, and the test's way to it, are made once the pages' text has been read.
     await expect.poll(async () => handle?.evaluate(() => Reflect.has(window, 'papersSync')), { timeout: 30_000 }).toBe(true);

@@ -4,8 +4,9 @@ import { CITATIONS } from '../fixtures/citations.ts';
 import { openPaper } from '../typst-paper.ts';
 
 /** Text selected in the preview selects its source in the editor, with the real TeX engine: across a citation, inside
- *  one, from one into a reference, and over words the source spells otherwise; and over the whole paper, a selection's
- *  source never holds a word outside the selection. */
+ *  one, from one into a reference, and over words the source spells otherwise; dragged over the glyphs, from and to
+ *  the middle of a word; and over the whole paper, a selection's source never holds a word outside the selection, and
+ *  the text a selection holds is the text it is drawn over. */
 
 async function preview(page: Page): Promise<FrameLocator> {
     await openPaper(page, CITATIONS, { format: 'latex', engine: 'pdflatex', root: 'main.tex' });
@@ -22,9 +23,10 @@ async function selectInPreview(frame: FrameLocator, from: string, to: string): P
     await frame.locator('body').evaluate(
         (_body, [a, b]) => {
             const chars: { node: Text; offset: number }[] = [];
-            for (const span of document.querySelectorAll('.textLayer span[data-run]')) {
-                const node = span.firstChild;
-                if (node instanceof Text) for (let i = 0; i < node.length; i++) chars.push({ node, offset: i });
+            // A run's text may be in blocks of its own, laid out on its glyphs.
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                if (node instanceof Text && node.parentElement?.closest('.textLayer span[data-run]') != null) for (let i = 0; i < node.length; i++) chars.push({ node, offset: i });
             }
             const text = chars.map(c => c.node.data[c.offset] ?? '').join('');
             const pattern = (s: string): RegExp =>
@@ -47,6 +49,43 @@ async function selectInPreview(frame: FrameLocator, from: string, to: string): P
         },
         [from, to],
     );
+}
+
+interface Glyph {
+    page: number;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+}
+
+/** The viewport point a quarter of the width in from the `side` edge of the glyph of character `k` of the first word
+ *  `text` of the page, scrolled into view. */
+async function glyphPoint(page: Page, frame: FrameLocator, text: string, k: number, side: 'left' | 'right'): Promise<{ x: number; y: number }> {
+    const iframe = await page.locator('iframe.pv-frame').boundingBox();
+    if (iframe === null) throw new Error('no frame');
+    const at = await frame.locator('body').evaluate(
+        (_body, [t, i, edge]) => {
+            const sync = Reflect.get(window, 'papersSync') as { words: { text: string; chars?: Glyph[] }[]; pages: { getViewport(o: { scale: number }): { width: number } }[] };
+            const g = sync.words.find(w => w.text === t && w.chars !== undefined)?.chars?.[i];
+            const pageEl = g === undefined ? null : document.querySelector(`.pv-page[data-page="${g.page}"]`);
+            if (g === undefined || pageEl === null) throw new Error(`no glyph ${i} of "${t}"`);
+            // The glyph itself in the middle of the view: a page may be taller than the view.
+            const scroller = pageEl.closest('.pv-scroll');
+            const placed = (): { r: DOMRect; scale: number } => {
+                const r = pageEl.getBoundingClientRect();
+                return { r, scale: r.width / (sync.pages[g.page - 1]?.getViewport({ scale: 1 }).width ?? r.width) };
+            };
+            const before = placed();
+            const view = scroller?.getBoundingClientRect();
+            if (scroller !== null && view !== undefined)
+                scroller.scrollBy({ top: before.r.top + (g.y + g.height / 2) * before.scale - (view.top + view.height / 2), behavior: 'instant' });
+            const { r, scale } = placed();
+            return { x: r.left + (g.x + g.width * (edge === 'left' ? 0.25 : 0.75)) * scale, y: r.top + (g.y + g.height / 2) * scale };
+        },
+        [text, k, side] as const,
+    );
+    return { x: at.x + iframe.x, y: at.y + iframe.y };
 }
 
 test.describe('selecting in the preview selects the source', () => {
@@ -72,6 +111,75 @@ test.describe('selecting in the preview selects the source', () => {
             await expect.poll(async () => (await state(page)).selection, { message: `${from} … ${to}` }).toBe(source);
             await frame.locator('body').evaluate(() => window.getSelection()?.removeAllRanges());
         }
+    });
+
+    test('dragged over the glyphs, from and to the middle of a word', async ({ page }) => {
+        const frame = await preview(page);
+        const cases: [string, number, string, number, string][] = [
+            // The report: "xel rat" selected "el rati", the text the page drew there being a character on.
+            ['similarity', 2, 'computes', 3, 'milarity hash comp'],
+            ['computes', 2, 'message', 4, 'mputes for a messa'],
+            ['visible', 1, 'email', 2, 'isible in an HTML ema'],
+            ['against', 2, 'against', 5, 'ains'],
+        ];
+        for (const [from, i, to, j, source] of cases) {
+            const a = await glyphPoint(page, frame, from, i, 'left');
+            const b = await glyphPoint(page, frame, to, j, 'right');
+            await page.mouse.move(a.x, a.y);
+            await page.mouse.down();
+            await page.mouse.move((a.x + b.x) / 2, (a.y + b.y) / 2, { steps: 4 });
+            await page.mouse.move(b.x, b.y, { steps: 4 });
+            await page.mouse.up();
+            await expect.poll(async () => (await state(page)).selection, { message: `${from}[${i}] … ${to}[${j}]` }).toBe(source);
+            await frame.locator('body').evaluate(() => window.getSelection()?.removeAllRanges());
+        }
+    });
+
+    test("every character of the text layer is drawn over its word's glyph", async ({ page }) => {
+        const frame = await preview(page);
+        const report = await frame.locator('body').evaluate(() => {
+            interface Place {
+                page: number;
+                run: number;
+                offset: number;
+            }
+            const sync = Reflect.get(window, 'papersSync') as {
+                words: { text: string; parts: unknown[]; chars?: Glyph[]; at?: Place; last?: Place }[];
+                pages: { getViewport(o: { scale: number }): { width: number } }[];
+            };
+            const off: string[] = [];
+            let checked = 0;
+            let worst = 0;
+            for (const w of sync.words) {
+                if (w.chars === undefined || w.at === undefined || w.last?.run !== w.at.run || w.parts.length !== 1) continue;
+                const pageEl = document.querySelector(`.pv-page[data-page="${w.at.page}"]`);
+                const span = pageEl?.querySelector(`.textLayer span[data-run="${w.at.run}"]`);
+                if (pageEl === null || pageEl === undefined || span === null || span === undefined) continue;
+                const r = pageEl.getBoundingClientRect();
+                const scale = r.width / (sync.pages[w.at.page - 1]?.getViewport({ scale: 1 }).width ?? r.width);
+                // The run's text, character by character, across the blocks it may be laid out in.
+                const chars: { node: Text; offset: number }[] = [];
+                const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+                for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) if (n instanceof Text) for (let i = 0; i < n.length; i++) chars.push({ node: n, offset: i });
+                w.chars.forEach((g, i) => {
+                    const c = chars[(w.at?.offset ?? 0) + i];
+                    if (c === undefined) return;
+                    const range = document.createRange();
+                    range.setStart(c.node, c.offset);
+                    range.setEnd(c.node, c.offset + 1);
+                    const b = range.getBoundingClientRect();
+                    const x = (b.left + b.width / 2 - r.left) / scale;
+                    checked++;
+                    worst = Math.max(worst, Math.abs(x - (g.x + g.width / 2)));
+                    if (x < g.x || x > g.x + g.width) off.push(`${w.text}[${i}] at ${x.toFixed(2)}, its glyph ${g.x.toFixed(2)}–${(g.x + g.width).toFixed(2)}`);
+                });
+            }
+            return { checked, off, worst };
+        });
+        expect(report.checked).toBeGreaterThan(400);
+        // Before the runs were laid out on their glyphs, a tenth of the characters were outside them and some 6 pt off.
+        expect(report.off.length, report.off.join('\n')).toBeLessThan(report.checked * 0.01);
+        expect(report.worst).toBeLessThan(4);
     });
 
     test('over the whole paper, a selection holds the source of no word outside it', async ({ page }) => {

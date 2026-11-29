@@ -10,7 +10,7 @@ export default async function warmEngine(config: FullConfig): Promise<void> {
     try {
         const page = await browser.newPage();
         await page.goto(`${base}/demo`);
-        await page.frameLocator('iframe.pv-frame').locator('.textLayer span').first().waitFor({ timeout: 300_000 });
+        await page.frameLocator('iframe.pv-frame').locator('.textLayer span[data-run]').first().waitFor({ timeout: 300_000 });
     } finally {
         await browser.close();
     }

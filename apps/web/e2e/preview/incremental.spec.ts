@@ -18,7 +18,7 @@ function requests(page: Page): string[] {
 async function preview(page: Page): Promise<FrameLocator> {
     await openDemo(page);
     const frame = page.frameLocator('iframe.pv-frame');
-    await expect(frame.locator('.pv-page .textLayer span').first()).toBeVisible({ timeout: 170_000 });
+    await expect(frame.locator('.pv-page .textLayer span[data-run]').first()).toBeVisible({ timeout: 170_000 });
     await expect(frame.locator('.pv-pages[data-sync]')).toBeAttached({ timeout: 170_000 });
     return frame;
 }
@@ -38,7 +38,7 @@ test.describe('incremental builds', () => {
         await page.keyboard.press('ArrowUp');
         await page.keyboard.press('Home');
         await page.keyboard.type('Quokkas agree. ');
-        await expect(frame.locator('.pv-page .textLayer span', { hasText: 'Quokkas' }).first()).toBeAttached({ timeout: 120_000 });
+        await expect(frame.locator('.pv-page .textLayer span[data-run]', { hasText: 'Quokkas' }).first()).toBeAttached({ timeout: 120_000 });
         expect(urls.some(u => BUSYTEX.test(u))).toBe(false);
     });
 

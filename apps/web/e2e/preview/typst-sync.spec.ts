@@ -13,7 +13,7 @@ const FILES = {
 async function preview(page: Page): Promise<FrameLocator> {
     await openTypstPaper(page, FILES);
     const frame = page.frameLocator('iframe.pv-frame');
-    await expect(frame.locator('.textLayer span', { hasText: 'included' }).first()).toBeAttached({ timeout: 150_000 });
+    await expect(frame.locator('.textLayer span[data-run]', { hasText: 'included' }).first()).toBeAttached({ timeout: 150_000 });
     await expect(frame.locator('.pv-pages[data-sync]')).toBeAttached({ timeout: 60_000 });
     return frame;
 }
@@ -27,15 +27,25 @@ async function wordChar(page: Page, frame: FrameLocator, nth: number, index: num
         .first()
         .evaluate(
             (layer, [n, i]) => {
-                const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
                 let seen = 0;
-                for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-                    const data = node.textContent ?? '';
+                for (const span of layer.querySelectorAll('span[data-run]')) {
+                    const data = span.textContent;
+                    // A run's text may be in pieces of its own, laid out on its glyphs: the node and offset of a place in it.
+                    const placeAt = (k: number, end: boolean): [Node, number] => {
+                        const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+                        let before = 0;
+                        for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                            const length = node.textContent?.length ?? 0;
+                            if (k < before + length || (end && k === before + length)) return [node, k - before];
+                            before += length;
+                        }
+                        throw new Error('past the run');
+                    };
                     for (let at = data.indexOf('word'); at >= 0; at = data.indexOf('word', at + 1)) {
                         if (seen++ !== n) continue;
                         const range = document.createRange();
-                        range.setStart(node, at + i);
-                        range.setEnd(node, at + i + 1);
+                        range.setStart(...placeAt(at + i, false));
+                        range.setEnd(...placeAt(at + i + 1, true));
                         const b = range.getBoundingClientRect();
                         return { x: b.left, y: b.top, width: b.width, height: b.height };
                     }
