@@ -190,7 +190,7 @@ test.describe('words picked in the preview', () => {
             words = again;
             if (same) break;
         }
-        // "most of" from the preview: a drag over the two words, then Comment on the toolbar.
+        // "most of" from the preview: a drag over the two words, then a comment typed into the box under them.
         const line = await frame
             .locator('.textLayer span', { hasText: 'where most of them' })
             .first()
@@ -200,9 +200,9 @@ test.describe('words picked in the preview', () => {
         // To the middle of the space after "of": a selection's blank ends are left out of the comment's anchor.
         await page.mouse.move(words.x + words.width + 2, words.y + words.height / 2, { steps: 8 });
         await page.mouse.up();
-        await frame.getByRole('button', { name: 'Comment' }).click();
-        await page.locator('.composer .cm-rich').click();
-        await page.keyboard.type('Which ones?');
+        // Typing goes into the comment box under the selection.
+        await expect(page.locator('.pv-comment')).toBeVisible();
+        await page.keyboard.type('Which ones?', { delay: 60 });
         await page.keyboard.press('Control+Enter');
         await expect(page.locator('.cm-card', { hasText: 'Which ones?' })).toBeVisible();
         // The new mark: the one over these words, where they are now (opening the thread scrolls the preview to it). It

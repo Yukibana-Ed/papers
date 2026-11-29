@@ -112,7 +112,6 @@ test.describe('preview', () => {
         await expect(commentBox.locator('.cm-rich')).toHaveText('Cite this');
         await page.keyboard.press('Control+Enter');
         await expect(commentBox).toBeHidden();
-        await openComments(page);
         await expect(page.locator('.cm-card .cm-body', { hasText: 'Cite this' })).toBeVisible();
     });
 });

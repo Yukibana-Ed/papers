@@ -418,13 +418,15 @@
         if (rect !== null && s.mirror !== null) selectionLines = s.mirror;
     }
 
-    /** Posts a team thread with `body` on the text last selected in the preview, at its source. */
+    /** Posts a team thread with `body` on the text last selected in the preview, at its source, and shows it in the
+     *  Comments panel. */
     function postFromPreview(body: string): void {
         const lines = selectionLines;
         const text = lines && Object.hasOwn(s.files, lines.file) ? s.files[lines.file] : undefined;
         const at = lines && text !== undefined ? anchorOf(text, lines) : null;
         if (!lines || !at) return s.flash('Select text first');
         s.comment(lines.file, at.quote, at.range, body);
+        s.panel = 'comments';
     }
 
     // --- commands and shortcuts --------------------------------------------------------------------------------------
