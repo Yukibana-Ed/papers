@@ -1,21 +1,25 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { sourceFiles, sourcesName } from '#lib/project/sources.ts';
 import { crc32, zip } from '#lib/project/zip.ts';
 
-/** Unpacks `archive` with the system's unzip and returns path → bytes. */
-function unzip(archive: Blob, bytes: Uint8Array, paths: readonly string[]): Record<string, Buffer> {
+/** Reads `bytes` back with Python's zipfile (independent of the system's unzip and its locale), checking every
+ *  entry's CRC: path → contents. */
+function unzip(bytes: Uint8Array): Record<string, Buffer> {
     const dir = mkdtempSync(join(tmpdir(), 'zip-test-'));
     try {
         writeFileSync(join(dir, 'a.zip'), bytes);
-        execFileSync('unzip', ['-q', join(dir, 'a.zip'), '-d', join(dir, 'out')]);
-        // `unzip -t` checks every entry's CRC.
-        execFileSync('unzip', ['-tq', join(dir, 'a.zip')]);
-        expect(archive.type).toBe('application/zip');
-        return Object.fromEntries(paths.map(p => [p, readFileSync(join(dir, 'out', p))]));
+        const script = [
+            'import base64, json, sys, zipfile',
+            'z = zipfile.ZipFile(sys.argv[1])',
+            'assert z.testzip() is None',
+            'print(json.dumps({i.filename: base64.b64encode(z.read(i)).decode() for i in z.infolist()}))',
+        ].join('\n');
+        const out = JSON.parse(execFileSync('python3', ['-I', '-c', script, join(dir, 'a.zip')], { encoding: 'utf8' })) as Record<string, string>;
+        return Object.fromEntries(Object.entries(out).map(([p, b]) => [p, Buffer.from(b, 'base64')]));
     } finally {
         rmSync(dir, { recursive: true, force: true });
     }
@@ -43,7 +47,9 @@ describe('zip', () => {
         const bytes = new Uint8Array(await archive.arrayBuffer());
         // Text deflates to far less than it is.
         expect(bytes.length).toBeLessThan(text.length / 4 + image.length + 400);
-        const out = unzip(archive, bytes, ['p/main.tex', 'p/figs/plot.png', 'p/empty.txt', 'p/résumé.tex']);
+        expect(archive.type).toBe('application/zip');
+        const out = unzip(bytes);
+        expect(Object.keys(out)).toEqual(['p/main.tex', 'p/figs/plot.png', 'p/empty.txt', 'p/résumé.tex']);
         expect(out['p/main.tex']?.toString()).toBe(text);
         expect(new Uint8Array(out['p/figs/plot.png'] ?? [])).toEqual(image);
         expect(out['p/empty.txt']?.length).toBe(0);
