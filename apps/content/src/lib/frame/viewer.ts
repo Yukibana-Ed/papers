@@ -1215,7 +1215,8 @@ export class Viewer {
         if (view === undefined) return '';
         const r = view.el.getBoundingClientRect();
         const s = this.scale;
-        const out: string[] = [];
+        // The text of each run inside, its pieces (fit.ts) joined as one.
+        const out: { run: HTMLElement; text: string }[] = [];
         const x0 = r.left + b.x * s - 2;
         const x1 = r.left + (b.x + b.width) * s + 2;
         const y0 = r.top + b.y * s - 2;
@@ -1230,7 +1231,7 @@ export class Viewer {
             const t = run.box;
             if (t.right < x0 || t.left > x1 || t.bottom < y0 || t.top > y1) continue;
             if (inside(t)) {
-                out.push(run.text.data);
+                out.push({ run: run.run, text: run.text.data });
                 continue;
             }
             // A run longer than the link (a line of Typst's text): its characters inside the link.
@@ -1240,9 +1241,9 @@ export class Viewer {
                 range.setEnd(run.text, i + 1);
                 if (inside(range.getBoundingClientRect())) part += run.text.data[i] ?? '';
             }
-            if (part !== '') out.push(part);
+            if (part !== '') out.push({ run: run.run, text: part });
         }
-        return out.join(' ');
+        return out.map((o, i) => (i > 0 && out[i - 1]?.run !== o.run ? ' ' : '') + o.text).join('');
     }
 
     /** Follows `link` of page `n`: a web address opens in a new tab; a place in the document is scrolled to, a third
@@ -1891,18 +1892,18 @@ export class Viewer {
     }
 
     /** Lays out the runs of `view`'s text layer (its runs by number in `spans`; the page's box in the viewport `page`,
-     *  `perPoint` CSS pixels to a PDF point) on the glyphs of the shown build's words, so that a selection holds the
+     *  `perPoint` CSS pixels to a PDF point) on the glyphs of the shown build's words' characters, so that a selection holds the
      *  characters it is drawn over (`fitRuns`). A run already laid out, a turned one and one without such a word stay
      *  as they are; so does the selection. */
     #fit(view: PageView, spans: ReadonlyMap<number, HTMLElement>, page: DOMRect, perPoint: number): void {
         const n = this.#pages.indexOf(view) + 1;
         const words = new Map<number, Stretch[]>();
         for (const w of this.#words) {
-            const first = w.chars?.[0];
-            const last = w.chars?.at(-1);
-            if (w.at?.page !== n || w.last?.run !== w.at.run || w.parts.length !== 1 || first === undefined || last === undefined) continue;
+            if (w.at?.page !== n || w.last?.run !== w.at.run || w.parts.length !== 1 || w.chars === undefined) continue;
+            const at = w.at.offset;
+            // Each character on its own glyph: the font the text layer draws in has letters of other widths.
             const list = words.get(w.at.run) ?? [];
-            list.push({ from: w.at.offset, to: w.last.offset + 1, left: first.x, right: last.x + last.width });
+            list.push(...w.chars.map((c, i) => ({ from: at + i, to: at + i + 1, left: c.x, right: c.x + c.width })));
             words.set(w.at.run, list);
         }
         const runs: { span: HTMLElement; stretches: Stretch[] }[] = [];
@@ -1988,6 +1989,8 @@ function box(r: Rect, scale: number, cls: string, pad: number): HTMLDivElement {
 
 /** A text run of a page's text layer that shows some text, with its box in the viewport. */
 interface TextRun {
+    /** The text run's span (`span[data-run]`), and the element of this part of its text. */
+    readonly run: HTMLElement;
     readonly el: HTMLElement;
     readonly text: Text;
     readonly box: DOMRect;
@@ -2003,7 +2006,7 @@ function textRuns(pageEl: Element): TextRun[] {
             const el = text.parentElement;
             if (!(text instanceof Text) || text.length === 0 || el === null) continue;
             const rect = el.getBoundingClientRect();
-            if (rect.width > 0 && rect.height > 0) runs.push({ el, text, box: rect });
+            if (rect.width > 0 && rect.height > 0) runs.push({ run: span, el, text, box: rect });
         }
     }
     return runs;
@@ -2045,8 +2048,10 @@ function wordAt(x: number, y: number): string | null {
     const caret = document.caretPositionFromPoint?.(x, y);
     const node = caret?.offsetNode;
     if (node === undefined || node === null || node.nodeType !== Node.TEXT_NODE) return null;
-    const text = node.textContent ?? '';
-    let a = caret?.offset ?? 0;
+    // The run's text, whose characters may be pieces of their own (fit.ts).
+    const span = node.parentElement?.closest('.textLayer span[data-run]') ?? null;
+    const text = span === null ? (node.textContent ?? '') : span.textContent;
+    let a = span === null ? (caret?.offset ?? 0) : offsetInRun(span, node, caret?.offset ?? 0);
     let b = a;
     while (a > 0 && /[\p{L}\p{N}]/u.test(text[a - 1] ?? '')) a--;
     while (b < text.length && /[\p{L}\p{N}]/u.test(text[b] ?? '')) b++;
