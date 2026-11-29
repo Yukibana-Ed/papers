@@ -1,8 +1,9 @@
-# Builds one of the TeX engines the preview runs (packages/pdftex-wasm, packages/luatex-wasm, packages/xetex-wasm) with
-# the package's build.sh: twice on fresh runners, and the two archives must be the same, byte for byte. With `release`,
-# when started by hand on main, the archive then becomes the asset of the release
-# `<package>-<engine version>-yb.<build>`, which the app depends on by URL and hash. A release is never replaced: a new
-# build is a new `build` number in the package's upstream.json.
+# Builds one of the TeX engines the preview runs (packages/pdftex-wasm, packages/luatex-wasm, packages/xetex-wasm) for
+# every TeX Live year its upstream.json pins, with the package's build.sh: each year twice on fresh runners, and the
+# two archives must be the same, byte for byte. With `release`, when started by hand on main, each year's archive then
+# becomes the asset of the release `<package>-<engine version>-yb.<build>`, which the app depends on by URL and hash. A
+# release is never replaced: one that exists already is downloaded and must be the same archive as the one just built
+# (a new build is a new `build` number in the package's upstream.json).
 #
 # Called by the workflow of each engine. No secrets. Only the release job can write, and only releases.
 name: TeX engine
@@ -18,8 +19,12 @@ on:
         description: What the archive holds, as the release says it
         type: string
         required: true
+      years:
+        description: The TeX Live years to build, separated by spaces; all of upstream.json's when empty
+        type: string
+        default: ''
       release:
-        description: Publish the archive as a release (a run started by hand on main only)
+        description: Publish the archives as releases (a run started by hand on main only)
         type: boolean
         default: false
 
@@ -27,13 +32,45 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build (${{ matrix.copy }})
+  years:
+    name: Years
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 5
+    outputs:
+      years: ${{ steps.years.outputs.years }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packages/${{ inputs.package }}/upstream.json
+          sparse-checkout-cone-mode: false
+
+      # The years of upstream.json, newest first, or the ones asked for, each of which upstream.json must have.
+      - name: Years
+        id: years
+        env:
+          PACKAGE: ${{ inputs.package }}
+          YEARS: ${{ inputs.years }}
+        run: |
+          node -e '
+          const fs = require("fs");
+          const [file, asked] = process.argv.slice(1);
+          const pinned = Object.keys(JSON.parse(fs.readFileSync(file, "utf8")).years).sort().reverse();
+          const years = asked.trim() === "" ? pinned : asked.trim().split(/\s+/);
+          for (const y of years) if (!pinned.includes(y)) { console.error(`upstream.json has no year ${y}`); process.exit(1); }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `years=${JSON.stringify(years)}\n`);
+          ' "packages/$PACKAGE/upstream.json" "$YEARS"
+
+  build:
+    name: Build ${{ matrix.year }} (${{ matrix.copy }})
+    needs: years
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
+        year: ${{ fromJSON(needs.years.outputs.years) }}
         copy: [first, second]
     steps:
       - name: Checkout
@@ -55,62 +92,99 @@ jobs:
       - name: Build
         env:
           PACKAGE: ${{ inputs.package }}
-        run: pnpm --filter "@yukibana/papers-${PACKAGE}" exec ./build.sh "$RUNNER_TEMP/$PACKAGE" "$RUNNER_TEMP/$PACKAGE-out"
+          YEAR: ${{ matrix.year }}
+        run: pnpm --filter "@yukibana/papers-${PACKAGE}" exec ./build.sh "$YEAR" "$RUNNER_TEMP/$PACKAGE" "$RUNNER_TEMP/$PACKAGE-out"
 
       - name: Keep the archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.package }}-${{ matrix.copy }}
+          name: ${{ inputs.package }}-${{ matrix.year }}-${{ matrix.copy }}
           path: ${{ runner.temp }}/${{ inputs.package }}-out
           if-no-files-found: error
           retention-days: 7
 
   same:
-    name: Both builds are the same
-    needs: build
+    name: Both builds of ${{ matrix.year }} are the same
+    needs: [years, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        year: ${{ fromJSON(needs.years.outputs.years) }}
     steps:
       - name: Fetch both archives
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: ${{ inputs.package }}-*
+          pattern: ${{ inputs.package }}-${{ matrix.year }}-*
           path: builds
 
       - name: Compare
         env:
-          PACKAGE: ${{ inputs.package }}
+          BUILD: ${{ inputs.package }}-${{ matrix.year }}
         run: |
-          sha256sum "builds/$PACKAGE-first"/*.tgz "builds/$PACKAGE-second"/*.tgz
-          diff "builds/$PACKAGE-first/BUILDINFO.json" "builds/$PACKAGE-second/BUILDINFO.json"
-          cmp "builds/$PACKAGE-first"/*.tgz "builds/$PACKAGE-second"/*.tgz
+          sha256sum "builds/$BUILD-first"/*.tgz "builds/$BUILD-second"/*.tgz
+          diff "builds/$BUILD-first/BUILDINFO.json" "builds/$BUILD-second/BUILDINFO.json"
+          cmp "builds/$BUILD-first"/*.tgz "builds/$BUILD-second"/*.tgz
+
+      # A build released already must be made again byte for byte: a change to the recipe that changes it needs a new
+      # `build` in upstream.json.
+      - name: Compare with the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD: ${{ inputs.package }}-${{ matrix.year }}
+        run: |
+          archive="$(basename "builds/$BUILD-first"/*.tgz)"
+          tag="${archive%.tgz}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release download "$tag" --pattern BUILDINFO.json --dir released
+            # What was built, not how BUILDINFO.json names the sources (its form may change).
+            made() { jq -S '{ archive, files }' "$1"; }
+            diff <(made released/BUILDINFO.json) <(made "builds/$BUILD-first/BUILDINFO.json") || { echo "$tag is released with other files: raise build in upstream.json" >&2; exit 1; }
+            echo "$tag is released, with the same files"
+          else
+            echo "$tag is not released yet"
+          fi
 
   release:
-    name: Release
-    needs: same
+    name: Release ${{ matrix.year }}
+    needs: [years, same]
     if: inputs.release && github.event_name == 'workflow_dispatch' && github.repository == 'Yukibana-Ed/papers' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        year: ${{ fromJSON(needs.years.outputs.years) }}
     steps:
       - name: Fetch the archive
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ${{ inputs.package }}-first
+          name: ${{ inputs.package }}-${{ matrix.year }}-first
           path: build
 
-      # Fails if the release exists: a published build is not replaced.
+      # A release that exists is not replaced: its archive must be the one just built.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PACKAGE: ${{ inputs.package }}
           PROGRAMS: ${{ inputs.programs }}
+          YEAR: ${{ matrix.year }}
         run: |
           archive="$(basename build/*.tgz)"
           tag="${archive%.tgz}"
-          gh release create "$tag" build/*.tgz build/BUILDINFO.json \
-            --target "$GITHUB_SHA" --latest=false \
-            --title "$PROGRAMS engine ${tag#"$PACKAGE"-}" \
-            --notes "$PROGRAMS built from TeX Live's sources with the patches of packages/$PACKAGE at this commit. BUILDINFO.json names the source archive, the tools and each file's SHA-256."
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release download "$tag" --pattern "$archive" --dir published
+            sha256sum build/*.tgz "published/$archive"
+            cmp build/*.tgz "published/$archive" || { echo "the release $tag exists with another archive: raise build in upstream.json" >&2; exit 1; }
+            echo "$tag is released already, with the same archive"
+          else
+            gh release create "$tag" build/*.tgz build/BUILDINFO.json \
+              --target "$GITHUB_SHA" --latest=false \
+              --title "$PROGRAMS engine ${tag#"$PACKAGE"-} (TeX Live $YEAR)" \
+              --notes "$PROGRAMS of TeX Live $YEAR, built from TeX Live's sources with the patches of packages/$PACKAGE at this commit. BUILDINFO.json names the sources, the tools and each file's SHA-256."
+          fi
