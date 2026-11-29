@@ -9,7 +9,7 @@ test('Ctrl+P prints the PDF from the preview, from the editor and from the previ
     test.setTimeout(240_000);
     await openTypstPaper(page, { 'main.typ': '= One\n\nFirst page.\n#pagebreak()\n= Two\n\nSecond page.\n' });
     const inFrame = page.frameLocator('iframe.pv-frame');
-    await expect(inFrame.locator('.textLayer span', { hasText: 'First' }).first()).toBeAttached({ timeout: 150_000 });
+    await expect(inFrame.locator('.textLayer span[data-run]', { hasText: 'First' }).first()).toBeAttached({ timeout: 150_000 });
     const frame = page.frames().find(f => f.url().endsWith('/frame'));
     if (frame === undefined) throw new Error('no preview frame');
     interface Printed {
@@ -63,7 +63,7 @@ test('Download saves the built PDF under the document’s name, and Print stays 
     test.setTimeout(240_000);
     await openTypstPaper(page, { 'main.typ': '= One\n\nFirst page.\n' });
     const inFrame = page.frameLocator('iframe.pv-frame');
-    await expect(inFrame.locator('.textLayer span', { hasText: 'First' }).first()).toBeAttached({ timeout: 150_000 });
+    await expect(inFrame.locator('.textLayer span[data-run]', { hasText: 'First' }).first()).toBeAttached({ timeout: 150_000 });
     await expect(page.getByRole('button', { name: 'Print' })).toHaveCount(0);
     const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Download' }).click()]);
     expect(download.suggestedFilename()).toBe('main.pdf');

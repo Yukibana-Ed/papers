@@ -8,7 +8,7 @@ import { openDemo } from '../support.ts';
 async function preview(page: Page): Promise<FrameLocator> {
     await openDemo(page);
     const frame = page.frameLocator('iframe.pv-frame');
-    await expect(frame.locator('.pv-page .textLayer span').first()).toBeVisible({ timeout: 170_000 });
+    await expect(frame.locator('.pv-page .textLayer span[data-run]').first()).toBeVisible({ timeout: 170_000 });
     return frame;
 }
 
@@ -17,16 +17,26 @@ async function charBox(page: Page, frame: FrameLocator, word: string, from: numb
     const iframe = await page.locator('iframe.pv-frame').boundingBox();
     if (iframe === null) throw new Error('no frame');
     const r = await frame
-        .locator('.textLayer span', { hasText: word })
+        .locator('.textLayer span[data-run]', { hasText: word })
         .first()
         .evaluate(
             (span, [w, a, b]) => {
-                const text = span.firstChild;
-                const i = (text?.textContent ?? '').indexOf(w);
-                if (text === null || i < 0) throw new Error('word not in run');
+                const i = (span.textContent ?? '').indexOf(w);
+                if (i < 0) throw new Error('word not in run');
+                // A run's text may be in blocks of its own, laid out on its glyphs: the node and offset of a place in it.
+                const placeAt = (k: number, end: boolean): [Node, number] => {
+                    const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+                    let seen = 0;
+                    for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
+                        const length = n.textContent?.length ?? 0;
+                        if (k < seen + length || (end && k === seen + length)) return [n, k - seen];
+                        seen += length;
+                    }
+                    throw new Error('past the run');
+                };
                 const range = document.createRange();
-                range.setStart(text, i + a);
-                range.setEnd(text, i + b);
+                range.setStart(...placeAt(i + a, false));
+                range.setEnd(...placeAt(i + b, true));
                 const box = range.getBoundingClientRect();
                 return { x: box.left, y: box.top, width: box.width, height: box.height };
             },
@@ -91,7 +101,7 @@ test.describe('sync to the word', () => {
         await expect(mirror).toBeAttached();
         // Mirrored to the word, the highlight ends where the source line does, short of the typeset line's end.
         const line = await frame
-            .locator('.textLayer span', { hasText: 'struggle' })
+            .locator('.textLayer span[data-run]', { hasText: 'struggle' })
             .first()
             .evaluate(el => el.getBoundingClientRect().width);
         // The mirror is redrawn as the selection settles: wait for the narrow one.
@@ -170,7 +180,7 @@ test.describe('a click in the preview', () => {
         for (const edge of ['top', 'bottom'] as const) {
             // The word's line against the edge of the view, half cut off by it.
             await frame
-                .locator('.textLayer span', { hasText: 'struggle' })
+                .locator('.textLayer span[data-run]', { hasText: 'struggle' })
                 .first()
                 .evaluate((span, at) => {
                     const view = span.closest('.pv-pages')?.parentElement;

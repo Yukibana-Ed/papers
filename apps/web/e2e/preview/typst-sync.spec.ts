@@ -13,7 +13,7 @@ const FILES = {
 async function preview(page: Page): Promise<FrameLocator> {
     await openTypstPaper(page, FILES);
     const frame = page.frameLocator('iframe.pv-frame');
-    await expect(frame.locator('.textLayer span', { hasText: 'included' }).first()).toBeAttached({ timeout: 150_000 });
+    await expect(frame.locator('.textLayer span[data-run]', { hasText: 'included' }).first()).toBeAttached({ timeout: 150_000 });
     await expect(frame.locator('.pv-pages[data-sync]')).toBeAttached({ timeout: 60_000 });
     return frame;
 }

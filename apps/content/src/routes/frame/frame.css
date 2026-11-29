@@ -173,6 +173,12 @@ body {
     --rotate: 0deg;
     transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
 }
+/* A stretch of a run laid out on its glyphs (fit.ts): in the run's line, scaled and placed there. */
+.textLayer span.pv-piece {
+    position: static;
+    display: inline-block;
+    transform-origin: 0 0;
+}
 .textLayer .markedContent {
     display: contents;
 }

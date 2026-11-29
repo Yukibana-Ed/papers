@@ -27,6 +27,7 @@ interface CharAt {
 }
 import { lineBeside, lineOf, mergeLineRects, nearestBox, type Rect } from '#lib/rects.ts';
 import { joinLines, linkAt, openable, type PageLink } from '#lib/links.ts';
+import { fitRuns, offsetInRun, PIECE, placeInRun, runStretches, type Stretch } from './fit.ts';
 import { LinkPreviews } from './link-preview.ts';
 import type { PageText, SourceMap } from '#lib/sourcemap.ts';
 import type { PageBox } from '@yukibana/papers-tex';
@@ -975,7 +976,7 @@ export class Viewer {
         const end = (node: Node, offset: number): KeptEnd => {
             if (!layer.contains(node)) return { node, offset };
             const span = (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>('span[data-run]') ?? null;
-            if (span !== null) return { run: Number(span.dataset['run']), offset: node instanceof Text ? offset : offset === 0 ? 0 : (span.textContent ?? '').length };
+            if (span !== null) return { run: Number(span.dataset['run']), offset: offsetInRun(span, node, offset) };
             return { run: -1, offset: node === layer && offset === 0 ? 0 : 1 };
         };
         return { anchor: end(selection.anchorNode, selection.anchorOffset), focus: end(selection.focusNode, selection.focusOffset) };
@@ -986,8 +987,9 @@ export class Viewer {
     #restoreSelection(kept: KeptSelection, layer: HTMLElement): void {
         const at = (e: KeptEnd): [Node, number] => {
             if ('node' in e) return [e.node, e.offset];
-            const text = e.run < 0 ? null : (layer.querySelector(`span[data-run="${e.run}"]`)?.firstChild ?? null);
-            if (text instanceof Text) return [text, Math.min(e.offset, text.length)];
+            const span = e.run < 0 ? null : layer.querySelector(`span[data-run="${e.run}"]`);
+            const place = span === null ? null : placeInRun(span, Math.min(e.offset, span.textContent.length));
+            if (place !== null) return [place.node, place.offset];
             return [layer, e.offset === 0 ? 0 : layer.childNodes.length];
         };
         const [an, ao] = at(kept.anchor);
@@ -1444,7 +1446,8 @@ export class Viewer {
             } while (n !== null && n.childNodes.length === 0);
             anchor = n;
         }
-        const span = anchor instanceof Element ? anchor : null;
+        // A stretch of a run laid out on its glyphs is in the run: the run is what the end of the content goes beside.
+        const span = anchor instanceof Element ? (anchor.closest('.textLayer span[data-run]') ?? anchor) : null;
         const layer = span?.parentElement?.closest('.textLayer') ?? null;
         const end = layer?.querySelector<HTMLElement>(':scope .endOfContent') ?? null;
         if (span !== null && end !== null && span.parentElement !== null && span !== end) {
@@ -1778,18 +1781,50 @@ export class Viewer {
         const s = this.scale;
         const spans = new Map<number, HTMLElement>();
         for (const el of view.text.querySelectorAll<HTMLElement>('span[data-run]')) spans.set(Number(el.dataset['run']), el);
+        this.#fit(view, spans, page, s);
         refineWords(this.#words, n, (run, from, to) => {
-            const node = spans.get(run)?.firstChild;
-            if (!(node instanceof Text) || to > node.length) return null;
+            const span = spans.get(run);
+            if (span === undefined || to > span.textContent.length) return null;
+            const start = placeInRun(span, from);
+            const end = placeInRun(span, to, true);
+            if (start === null || end === null) return null;
             const r = document.createRange();
-            r.setStart(node, from);
-            r.setEnd(node, to);
+            r.setStart(start.node, start.offset);
+            r.setEnd(end.node, end.offset);
             const b = r.getBoundingClientRect();
             if (b.width === 0) return null;
             return { page: n, x: (b.left - page.left) / s, y: (b.top - page.top) / s, width: b.width / s, height: b.height / s };
         });
         // Marks drawn from the shares before are redrawn on the glyphs.
         if (this.#precise !== null) this.#drawOverlays();
+    }
+
+    /** Lays out the runs of `view`'s text layer (its runs by number in `spans`; the page's box in the viewport `page`,
+     *  `perPoint` CSS pixels to a PDF point) on the glyphs of the shown build's words, so that a selection holds the
+     *  characters it is drawn over (`fitRuns`). A run already laid out, a turned one and one without such a word stay
+     *  as they are; so does the selection. */
+    #fit(view: PageView, spans: ReadonlyMap<number, HTMLElement>, page: DOMRect, perPoint: number): void {
+        const n = this.#pages.indexOf(view) + 1;
+        const words = new Map<number, Stretch[]>();
+        for (const w of this.#words) {
+            const first = w.chars?.[0];
+            const last = w.chars?.at(-1);
+            if (w.at?.page !== n || w.last?.run !== w.at.run || w.parts.length !== 1 || first === undefined || last === undefined) continue;
+            const list = words.get(w.at.run) ?? [];
+            list.push({ from: w.at.offset, to: w.last.offset + 1, left: first.x, right: last.x + last.width });
+            words.set(w.at.run, list);
+        }
+        const runs: { span: HTMLElement; stretches: Stretch[] }[] = [];
+        for (const [run, span] of spans) {
+            const own = words.get(run);
+            if (own === undefined || span.querySelector(`.${PIECE}`) !== null || span.style.getPropertyValue('--rotate') !== '') continue;
+            const r = span.getBoundingClientRect();
+            runs.push({ span, stretches: runStretches(span.textContent.length, own, (r.left - page.left) / perPoint, (r.right - page.left) / perPoint) });
+        }
+        if (runs.length === 0) return;
+        const kept = this.#selectionIn(view.text);
+        fitRuns(runs, page.left, perPoint);
+        if (kept !== null) this.#restoreSelection(kept, view.text);
     }
 
     /** The first and the last character of `range` that are of `kind` (a pattern for one character): each with its page number, its text run (the
@@ -1803,14 +1838,16 @@ export class Viewer {
         const at = (c: { node: Text; offset: number }): CharAt | null => {
             const pageEl = c.node.parentElement?.closest('.pv-page');
             if (!(pageEl instanceof HTMLElement)) return null;
-            const run = Number(c.node.parentElement?.dataset['run'] ?? -1);
+            const span = c.node.parentElement?.closest<HTMLElement>('span[data-run]') ?? null;
+            const run = span === null ? -1 : Number(span.dataset['run']);
+            const offset = span === null ? c.offset : offsetInRun(span, c.node, c.offset);
             const r = document.createRange();
             r.setStart(c.node, c.offset);
             r.setEnd(c.node, c.offset + 1);
             const b = r.getBoundingClientRect();
             const p = pageEl.getBoundingClientRect();
             const s = this.scale;
-            return { page: Number(pageEl.dataset['page']), run, offset: c.offset, x: (b.left + b.width / 2 - p.left) / s, y: (b.top + b.height / 2 - p.top) / s };
+            return { page: Number(pageEl.dataset['page']), run, offset, x: (b.left + b.width / 2 - p.left) / s, y: (b.top + b.height / 2 - p.top) / s };
         };
         const a = at(first);
         const b = at(last);
@@ -1868,11 +1905,15 @@ interface TextRun {
 /** The text runs of the page `pageEl` that show some text, in the text's order. */
 function textRuns(pageEl: Element): TextRun[] {
     const runs: TextRun[] = [];
-    for (const el of pageEl.querySelectorAll<HTMLElement>('.textLayer span[data-run]')) {
-        const text = el.firstChild;
-        if (!(text instanceof Text) || text.length === 0) continue;
-        const rect = el.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) runs.push({ el, text, box: rect });
+    for (const span of pageEl.querySelectorAll<HTMLElement>('.textLayer span[data-run]')) {
+        // A run laid out on its glyphs is a run of its stretches here, each its own text and box.
+        const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+        for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+            const el = text.parentElement;
+            if (!(text instanceof Text) || text.length === 0 || el === null) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) runs.push({ el, text, box: rect });
+        }
     }
     return runs;
 }

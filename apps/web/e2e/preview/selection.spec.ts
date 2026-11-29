@@ -11,7 +11,7 @@ type Box = { x: number; y: number; width: number; height: number };
 async function preview(page: Page): Promise<FrameLocator> {
     await openDemo(page);
     const frame = page.frameLocator('iframe.pv-frame');
-    await expect(frame.locator('.pv-page .textLayer span').first()).toBeVisible({ timeout: 170_000 });
+    await expect(frame.locator('.pv-page .textLayer span[data-run]').first()).toBeVisible({ timeout: 170_000 });
     await expect(frame.locator('.pv-pages[data-sync]')).toBeAttached({ timeout: 170_000 });
     return frame;
 }
@@ -52,7 +52,7 @@ async function runsAndInk(frame: FrameLocator): Promise<{ text: string; fontHeig
                 }
                 return right < 0 ? null : { x: left / k, y: top / k, width: (right - left) / k, height: (bottom - top) / k };
             };
-            return [...pageEl.querySelectorAll<HTMLElement>('.textLayer span')]
+            return [...pageEl.querySelectorAll<HTMLElement>('.textLayer span[data-run]')]
                 .filter(s => (s.textContent ?? '').trim().length > 3)
                 .map(s => {
                     const r = s.getBoundingClientRect();
@@ -90,7 +90,7 @@ for (const deviceScaleFactor of [1, 2]) {
 
         test('a drag across lines is highlighted at full line height, and its comment box covers none of it', async ({ page }) => {
             const frame = await preview(page);
-            const runs = frame.locator('.pv-page').first().locator('.textLayer span');
+            const runs = frame.locator('.pv-page').first().locator('.textLayer span[data-run]');
             const iframe = await page.locator('iframe.pv-frame').boundingBox();
             if (iframe === null) throw new Error('no frame');
             // From the start of the abstract's first long run to the middle of the fourth after it.
@@ -157,7 +157,7 @@ for (const deviceScaleFactor of [1, 2]) {
             const run = frame
                 .locator('.pv-page')
                 .first()
-                .locator('.textLayer span')
+                .locator('.textLayer span[data-run]')
                 .filter({ hasText: /\w{4,}/ })
                 .nth(8);
             await run.click({ clickCount: 3, position: { x: 4, y: 4 } });
@@ -178,7 +178,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         const runs = frame
             .locator('.pv-page')
             .first()
-            .locator('.textLayer span')
+            .locator('.textLayer span[data-run]')
             .filter({ hasText: /.{40,}/ });
         const first = await runs.nth(1).boundingBox();
         const last = await runs.nth(4).boundingBox();
@@ -243,7 +243,7 @@ for (const deviceScaleFactor of [1, 2]) {
             const run = frame
                 .locator('.pv-page')
                 .first()
-                .locator('.textLayer span')
+                .locator('.textLayer span[data-run]')
                 .filter({ hasText: /.{40,}/ })
                 .nth(3);
             const box = await run.boundingBox();

@@ -156,15 +156,25 @@ test.describe('matching source and preview', () => {
         const iframe = await page.locator('iframe.pv-frame').boundingBox();
         if (iframe === null) throw new Error('no frame');
         const box = async (text: string, edge: 'start' | 'end'): Promise<{ x: number; y: number }> => {
-            const span = frame.locator('.textLayer span', { hasText: text }).first();
+            const span = frame.locator('.textLayer span[data-run]', { hasText: text }).first();
             const r = await span.evaluate(
                 (el, [t, e]) => {
-                    const node = el.firstChild;
-                    const i = (node?.textContent ?? '').indexOf(t);
-                    if (node === null || i < 0) throw new Error('text not in run');
+                    const i = (el.textContent ?? '').indexOf(t);
+                    if (i < 0) throw new Error('text not in run');
+                    // A run's text may be in blocks of its own, laid out on its glyphs: the node and offset of a place in it.
+                    const placeAt = (k: number, end: boolean): [Node, number] => {
+                        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+                        let seen = 0;
+                        for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
+                            const length = n.textContent?.length ?? 0;
+                            if (k < seen + length || (end && k === seen + length)) return [n, k - seen];
+                            seen += length;
+                        }
+                        throw new Error('past the run');
+                    };
                     const range = document.createRange();
-                    range.setStart(node, i);
-                    range.setEnd(node, i + t.length);
+                    range.setStart(...placeAt(i, false));
+                    range.setEnd(...placeAt(i + t.length, true));
                     const b = range.getBoundingClientRect();
                     return { x: e === 'start' ? b.left + 0.5 : b.right - 0.5, y: b.top + b.height / 2 };
                 },
@@ -175,7 +185,7 @@ test.describe('matching source and preview', () => {
         // A page's text is laid out when the page comes into view.
         await frame.locator('.pv-page[data-page="4"]').evaluate(el => el.scrollIntoView({ block: 'start', behavior: 'instant' }));
         await frame
-            .locator('.textLayer span', { hasText: 'email of T12' })
+            .locator('.textLayer span[data-run]', { hasText: 'email of T12' })
             .first()
             .evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
         const from = await box('email of T12', 'start');
@@ -196,15 +206,25 @@ test.describe('a beamer frame, which SyncTeX knows only by its end', () => {
     async function boxOf(page: Page, frame: FrameLocator, text: string): Promise<{ x: number; y: number; width: number; height: number }> {
         const iframe = await page.locator('iframe.pv-frame').boundingBox();
         if (iframe === null) throw new Error('no frame');
-        const span = frame.locator('.textLayer span', { hasText: text }).first();
+        const span = frame.locator('.textLayer span[data-run]', { hasText: text }).first();
         await span.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
         const r = await span.evaluate((el, t) => {
-            const node = el.firstChild;
-            const i = (node?.textContent ?? '').indexOf(t);
-            if (node === null || i < 0) throw new Error('text not in run');
+            const i = (el.textContent ?? '').indexOf(t);
+            if (i < 0) throw new Error('text not in run');
+            // A run's text may be in blocks of its own, laid out on its glyphs: the node and offset of a place in it.
+            const placeAt = (k: number, end: boolean): [Node, number] => {
+                const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+                let seen = 0;
+                for (let n = walker.nextNode(); n !== null; n = walker.nextNode()) {
+                    const length = n.textContent?.length ?? 0;
+                    if (k < seen + length || (end && k === seen + length)) return [n, k - seen];
+                    seen += length;
+                }
+                throw new Error('past the run');
+            };
             const range = document.createRange();
-            range.setStart(node, i);
-            range.setEnd(node, i + t.length);
+            range.setStart(...placeAt(i, false));
+            range.setEnd(...placeAt(i + t.length, true));
             const b = range.getBoundingClientRect();
             return { x: b.left, y: b.top, width: b.width, height: b.height };
         }, text);

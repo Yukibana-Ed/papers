@@ -30,7 +30,7 @@ test('a Typst paper reads its bibliography, data, image and included file: it bu
     await openTypstPaper(page, FILES);
     // It builds: a page with the cited text.
     const frame = page.frameLocator('iframe.pv-frame');
-    await expect(frame.locator('.textLayer span', { hasText: 'rows' }).first()).toBeAttached({ timeout: 150_000 });
+    await expect(frame.locator('.textLayer span[data-run]', { hasText: 'rows' }).first()).toBeAttached({ timeout: 150_000 });
     const session = async (): Promise<{ status: string; problems: string[]; build: string[] }> =>
         page.evaluate(() => {
             const s = (

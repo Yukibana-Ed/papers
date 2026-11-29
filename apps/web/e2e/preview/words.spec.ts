@@ -8,7 +8,7 @@ import { openComments, openDemo } from '../support.ts';
 async function preview(page: Page): Promise<FrameLocator> {
     await openDemo(page);
     const frame = page.frameLocator('iframe.pv-frame');
-    await expect(frame.locator('.pv-page .textLayer span').first()).toBeVisible({ timeout: 170_000 });
+    await expect(frame.locator('.pv-page .textLayer span[data-run]').first()).toBeVisible({ timeout: 170_000 });
     // The sync to the word reads the document's text once the pages are laid out.
     await expect(page.locator('.pv-spin')).toHaveCount(0, { timeout: 120_000 });
     await expect(frame.locator('.pv-pages[data-sync]')).toBeAttached({ timeout: 60_000 });
@@ -22,18 +22,28 @@ async function textBox(page: Page, frame: FrameLocator, inRun: string, text: str
     const iframe = await page.locator('iframe.pv-frame').boundingBox();
     if (iframe === null) throw new Error('no frame');
     const r = await frame
-        .locator('.textLayer span', { hasText: inRun })
+        .locator('.textLayer span[data-run]', { hasText: inRun })
         .first()
         .evaluate(
             (span, [t, n]) => {
-                const node = span.firstChild;
-                const data = node?.textContent ?? '';
+                const data = span.textContent ?? '';
                 let i = -1;
                 for (let k = 0; k <= n; k++) i = data.indexOf(t, i + 1);
-                if (node === null || i < 0) throw new Error(`"${t}" not in the run`);
+                if (i < 0) throw new Error(`"${t}" not in the run`);
+                // A run's text may be in blocks of its own, laid out on its glyphs: the node and offset of a place in it.
+                const placeAt = (k: number, end: boolean): [Node, number] => {
+                    const walker = document.createTreeWalker(span, NodeFilter.SHOW_TEXT);
+                    let seen = 0;
+                    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+                        const length = node.textContent?.length ?? 0;
+                        if (k < seen + length || (end && k === seen + length)) return [node, k - seen];
+                        seen += length;
+                    }
+                    throw new Error('past the run');
+                };
                 const range = document.createRange();
-                range.setStart(node, i);
-                range.setEnd(node, i + t.length);
+                range.setStart(...placeAt(i, false));
+                range.setEnd(...placeAt(i + t.length, true));
                 const b = range.getBoundingClientRect();
                 return { x: b.left, y: b.top, width: b.width, height: b.height };
             },
@@ -163,7 +173,7 @@ test.describe('words picked in the preview', () => {
         await page.keyboard.press('End');
         await page.keyboard.type(` ${long} ${long}.`);
         const broken = frame
-            .locator('.textLayer span')
+            .locator('.textLayer span[data-run]')
             .filter({ hasText: /[a-z]-$/ })
             .filter({ hasNotText: 'reflection' })
             .first();
@@ -192,7 +202,7 @@ test.describe('words picked in the preview', () => {
         }
         // "most of" from the preview: a drag over the two words, then a comment typed into the box under them.
         const line = await frame
-            .locator('.textLayer span', { hasText: 'where most of them' })
+            .locator('.textLayer span[data-run]', { hasText: 'where most of them' })
             .first()
             .evaluate(el => el.getBoundingClientRect().width);
         await page.mouse.move(words.x + 1, words.y + words.height / 2);

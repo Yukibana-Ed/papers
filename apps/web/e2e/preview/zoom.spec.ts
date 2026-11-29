@@ -8,7 +8,7 @@ import { openDemo } from '../support.ts';
 async function preview(page: Page): Promise<FrameLocator> {
     await openDemo(page);
     const frame = page.frameLocator('iframe.pv-frame');
-    await expect(frame.locator('.pv-page .textLayer span').first()).toBeVisible({ timeout: 170_000 });
+    await expect(frame.locator('.pv-page .textLayer span[data-run]').first()).toBeVisible({ timeout: 170_000 });
     await expect(page.locator('.pv-spin')).toHaveCount(0, { timeout: 120_000 });
     return frame;
 }
