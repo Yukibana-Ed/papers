@@ -5,6 +5,7 @@
     import { RunnerClient } from '#lib/runner/client.ts';
     import { FrameClient } from './frame-client.ts';
     import { pdfName } from './pdf-name.ts';
+    import { engineOf } from './engine.ts';
     import { buildSettings } from './settings.svelte.ts';
 
     /** The preview: the content frame, fed with the session's files and told where the cursor is. Everything it
@@ -35,15 +36,9 @@
     let sent: Record<string, string> = {};
     let centreWaiter: ((at: SourcePoint | null) => void) | null = null;
 
-    function engineOf(root: string): 'pdflatex' | 'xelatex' | 'lualatex' | 'typst' {
-        if (root.endsWith('.typ')) return 'typst';
-        // fontspec and friends need a Unicode engine; everything else builds fastest with pdfTeX.
-        return /\\usepackage(\[[^\]]*\])?\{(fontspec|unicode-math|polyglossia)\}/.test(session.files[root] ?? '') ? 'xelatex' : 'pdflatex';
-    }
-
     // The engine reads the root file, so it is recomputed on every edit of it, but it changes (and with it the effect
     // that sends `root`) only when the root file's packages do.
-    const engine = $derived(engineOf(session.root));
+    const engine = $derived(engineOf(session.root, session.files[session.root] ?? ''));
 
     function handle(m: FrameMessage): void {
         switch (m.type) {
