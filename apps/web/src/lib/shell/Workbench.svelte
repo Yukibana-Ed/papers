@@ -8,6 +8,8 @@
     import { SvelteSet } from 'svelte/reactivity';
     import { allFolders, foldersOf, treeRows } from '#lib/model/filetree.ts';
     import { sortPaths } from '#lib/project/load.ts';
+    import { sourceFiles, sourcesName } from '#lib/project/sources.ts';
+    import { saveFile } from '#lib/ui/save.ts';
     import type { CommentOps } from '#lib/comments/ops.ts';
     import type { SourceEditor } from '#lib/editor/source-editor.ts';
     import BuilderMenu from '#lib/preview/BuilderMenu.svelte';
@@ -270,6 +272,28 @@
         preview?.download(s.root.replace(/\.[^./]*$/, ''));
     }
 
+    /** How far the sources' zip is, while it is being made: files packed of all. */
+    let zipping = $state<{ done: number; total: number } | null>(null);
+
+    /** Saves every file of the project, as it is now, as `<repository>-<branch>.zip`: the files not loaded are read
+     *  from GitHub first. One at a time: asked again while one is being made, nothing more happens. */
+    async function downloadSources(): Promise<void> {
+        if (zipping !== null) return;
+        zipping = { done: 0, total: 0 };
+        const name = sourcesName(s);
+        const backend = s.backend;
+        try {
+            const { zip } = await import('#lib/project/zip.ts');
+            const files = sourceFiles(s, name, backend === null ? null : (path) => backend.read(path));
+            const archive = await zip(files, (done, total) => (zipping = { done, total }));
+            saveFile(archive, `${name}.zip`);
+        } catch (e) {
+            s.flash(e instanceof Error ? `Download failed: ${e.message}` : 'Download failed');
+        } finally {
+            zipping = null;
+        }
+    }
+
     function setTheme(t: 'light' | 'dark' | 'system'): void {
         chooseTheme(t);
         s.theme = t;
@@ -444,6 +468,7 @@
         ...s.order.map((f) => ({ id: `f-${f}`, name: f, kind: 'file' as const, run: () => openFile(f) })),
         { id: 'print', name: 'Print', kbd: 'Ctrl+P', run: () => preview?.print() },
         { id: 'download', name: 'Download PDF', run: downloadPdf },
+        { id: 'download-sources', name: 'Download sources', run: () => void downloadSources() },
         { id: 'zoomin', name: 'Zoom in', kbd: 'Ctrl+=', run: () => s.zoomStep(1, 0.1) },
         { id: 'zoomout', name: 'Zoom out', kbd: 'Ctrl+-', run: () => s.zoomStep(-1, 0.1) },
         { id: 'fitpage', name: 'Fit page', run: () => s.zoomTo('page') },
@@ -818,7 +843,14 @@
                     {/each}
                 </ul>
             {:else if s.panel === 'files'}
-                <div class="panel-head"><span>Files</span></div>
+                <div class="panel-head">
+                    <span>Files</span>
+                    <span class="grow"></span>
+                    {#if zipping}<span class="muted zip-count" role="status">{zipping.done} / {zipping.total}</span>{/if}
+                    <button type="button" class="yk-icon-btn icon-xs" disabled={zipping !== null} onclick={() => void downloadSources()} {...tip('Download sources', null, 'as zip')}>
+                        {#if zipping}<span class="yk-spinner zip-spin" aria-label="Preparing zip"></span>{:else}<Icon name="download" size={14} />{/if}
+                    </button>
+                </div>
                 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
                 <ul class="filelist" onkeydown={onFilesKey}>
                     {#each fileRows as row (`${row.kind}:${row.path}`)}
