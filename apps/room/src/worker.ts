@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { RoomCore, type Peer } from './core.ts';
-import { IDENTITY_HEADER, type Identity } from '@yukibana/papers-room-protocol';
-import { connectionExpired } from './limits.ts';
+import { IDENTITY_HEADER, PING, PONG, type Identity } from '@yukibana/papers-room-protocol';
+import { connectionExpired, nextAlarm, silent } from './limits.ts';
 import { RoomStore } from './store.ts';
 
 /** How long after the last change the room compacts its logs and asks for a WIP backup. */
@@ -62,10 +62,59 @@ function parseIdentity(raw: string | null): Identity | null {
 /** The room of one branch of one repository: named `<owner>/<repo>#<branch>` by the app's Worker. Hibernating
  *  WebSockets: a room nobody is talking to is put to sleep with its connections open and costs nothing; it wakes for
  *  the next message with its documents from SQLite and its connections from their attachments. Nothing here or in
- *  the core may leave a timer pending: that would keep the room awake, which is what the platform bills. */
+ *  the core may leave a timer pending: that would keep the room awake, which is what the platform bills.
+ *
+ *  Presence is the connections': a connection's presence goes when it closes, or when it goes silent (`silent`),
+ *  which the alarm looks for every SWEEP_MS while two or more connections are open, and every message does too. */
 export class Room extends DurableObject<Env> {
     private core: RoomCore | null = null;
     private readonly peers = new Map<WebSocket, Peer>();
+    /** When each connection last sent a message (epoch ms), since the room last woke. */
+    private readonly said = new Map<WebSocket, number>();
+
+    constructor(ctx: DurableObjectState, env: Env) {
+        super(ctx, env);
+        // The heartbeat is answered by the platform: it neither wakes the room nor keeps it awake.
+        ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
+    }
+
+    /** When the next tick is due (epoch ms), or null when none is. A room from before this was kept has one due. */
+    private get tickAt(): number | null {
+        const at = this.ctx.storage.kv.get<number | null>('tickAt');
+        return at === undefined ? Date.now() : at;
+    }
+
+    private set tickAt(at: number | null) {
+        this.ctx.storage.kv.put('tickAt', at);
+    }
+
+    /** The connections still open: a closed one can be listed until the platform lets go of it. */
+    private open(): WebSocket[] {
+        return this.ctx.getWebSockets().filter(ws => ws.readyState === WebSocket.OPEN);
+    }
+
+    /** Sets the alarm for the next tick or sweep, or clears it when neither is due. */
+    private async schedule(): Promise<void> {
+        const at = nextAlarm(this.tickAt, this.open().length, Date.now());
+        if (at === null) await this.ctx.storage.deleteAlarm();
+        else await this.ctx.storage.setAlarm(at);
+    }
+
+    /** Closes every connection that has gone silent (`silent`), and with it its presence: a laptop that slept or lost
+     *  its network says nothing as it goes. */
+    private sweep(): void {
+        const now = Date.now();
+        for (const ws of this.open()) {
+            const pinged = this.ctx.getWebSocketAutoResponseTimestamp(ws)?.getTime() ?? null;
+            if (!silent(pinged, this.said.get(ws) ?? 0, now)) continue;
+            try {
+                ws.close(4001, 'Silent');
+            } catch {
+                // Closed already.
+            }
+            this.webSocketClose(ws);
+        }
+    }
 
     private room(): RoomCore {
         if (this.core) return this.core;
@@ -119,7 +168,8 @@ export class Room extends DurableObject<Env> {
         if (probe) {
             try {
                 this.room();
-                await this.ctx.storage.setAlarm(Date.now() + TICK_MS);
+                this.tickAt = Date.now() + TICK_MS;
+                await this.schedule();
                 return new Response('ok', { headers: { 'Cache-Control': 'no-store' } });
             } catch (e) {
                 return new Response((e instanceof Error ? e.message : String(e)).slice(0, 300), { status: 503, headers: { 'Cache-Control': 'no-store' } });
@@ -133,7 +183,9 @@ export class Room extends DurableObject<Env> {
         const peer = this.peerOf(server, identity, since);
         this.peers.set(server, peer);
         core.connect(peer);
-        await this.ctx.storage.setAlarm(Date.now() + TICK_MS);
+        this.sweep();
+        this.tickAt = Date.now() + TICK_MS;
+        await this.schedule();
         return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -150,6 +202,10 @@ export class Room extends DurableObject<Env> {
         const peer = this.peers.get(ws);
         if (!peer) return ws.close(1008, 'Unknown connection');
         if (this.expire(ws)) return;
+        this.said.set(ws, Date.now());
+        this.sweep();
+        // A ping the platform did not answer (sent before the room set the answer up) is no message for the core.
+        if (message === PING) return;
         core.receive(peer, typeof message === 'string' ? message : new Uint8Array(message));
     }
 
@@ -160,6 +216,7 @@ export class Room extends DurableObject<Env> {
         const peer = this.peers.get(ws);
         if (peer) core.disconnect(peer);
         this.peers.delete(ws);
+        this.said.delete(ws);
     }
 
     override webSocketError(ws: WebSocket): void {
@@ -170,8 +227,13 @@ export class Room extends DurableObject<Env> {
         const core = this.room();
         // Deleting from a Map while iterating it is safe: the deleted entries are skipped.
         for (const ws of this.peers.keys()) this.expire(ws);
-        const anyone = core.tick();
-        if (anyone || this.peers.size > 0) await this.ctx.storage.setAlarm(Date.now() + TICK_MS);
+        this.sweep();
+        const tickAt = this.tickAt;
+        if (tickAt !== null && Date.now() >= tickAt) {
+            const anyone = core.tick();
+            this.tickAt = anyone || this.peers.size > 0 ? Date.now() + TICK_MS : null;
+        }
+        await this.schedule();
     }
 }
 

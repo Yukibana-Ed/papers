@@ -104,6 +104,8 @@ export interface Presence {
     readonly column?: number;
     /** What they have selected in `file`, if anything. */
     readonly selection?: TextRange;
+    /** Set when they have done nothing for a while, or their page is hidden. */
+    readonly idle?: true;
 }
 
 /** A thread's anchor where it currently is. */

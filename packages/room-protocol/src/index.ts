@@ -24,6 +24,15 @@ export type DocId = typeof DOC_TEXT | typeof DOC_REVIEW;
 export const MSG_SYNC = 0;
 export const MSG_AWARENESS = 1;
 
+/** The heartbeat: a client sends the text frame `PING` every `HEARTBEAT_MS` while connected, and the room answers
+ *  `PONG` without waking (a hibernation auto-response). A connection that has pinged once and then heard or said
+ *  nothing for `SILENT_MS` is gone, on either end: the room closes it and drops its presence, and the client
+ *  reconnects. */
+export const PING = 'ping';
+export const PONG = 'pong';
+export const HEARTBEAT_MS = 8_000;
+export const SILENT_MS = 20_000;
+
 /** What a person may do in a room; derived from their GitHub permission on the repository (write and above: `write`;
  *  read: `comment`). */
 export type Access = 'write' | 'comment';
