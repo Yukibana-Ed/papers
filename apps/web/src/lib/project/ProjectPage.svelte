@@ -150,7 +150,8 @@
         roomState = r;
         session = s;
         s.sync = r === live ? mode : 'offline';
-        const kept = keepLocal(localKey(p.owner, p.repo, p.branch), r.text, r.review, () => ({ base: head, committed: { ...s.base }, unsent: r !== live || !inSync }));
+        // Alone, a change may be held back by this tab, or by another tab of this browser.
+        const kept = keepLocal(localKey(p.owner, p.repo, p.branch), r.text, r.review, () => ({ base: head, committed: { ...s.base }, unsent: r !== live || !inSync || r.holding || r.solo }));
         stopKeep = kept.stop;
         saveCopy = kept.save;
         kept.save();
@@ -382,7 +383,7 @@
                     signedOut: () => {
                         location.href = `/auth/login?to=${encodeURIComponent(location.pathname + location.search)}`;
                     },
-                });
+                }, typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel(`yk-papers.tabs:${p.owner}/${p.repo}#${p.branch}`));
                 live = r;
                 waiting = setTimeout(() => {
                     if (!welcome) openAway();
