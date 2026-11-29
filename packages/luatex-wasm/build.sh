@@ -4,8 +4,8 @@
 #
 #   build.sh <year> <work> <out>
 #
-# <work> is a directory for the sources, the tools and the build (kept between runs: a step whose result is there is
-# not repeated); <out> receives luatex-wasm-<version>-yb.<build>.tgz and BUILDINFO.json. Needs a C and C++ compiler
+# <work> is a directory for one year's sources, tools and build, kept between runs (a step whose result is there is
+# not repeated); the paths in it are in the modules, so they are the same for every year. <out> receives luatex-wasm-<version>-yb.<build>.tgz and BUILDINFO.json. Needs a C and C++ compiler
 # and make (TeX Live's own build makes its tools natively), git, node, python3 (emsdk), curl, patch and xz. Linux only.
 # Run by .github/workflows/luatex-wasm.yml.
 #
@@ -47,7 +47,7 @@ fi
 # The tools of TeX Live's build that run during it (ctangle makes MetaPost's C; tangle, tie and otangle are asked
 # for by web2c's configure when cross-compiling, whatever the engines), natively: web2c with none of its engines is its configuration, kpathsea, and those tools.
 others="$(printf -- '--disable-%s ' tex mf mf-nowin pdftex luatex luajittex luajithbtex mfluajit mfluajit-nowin mflua mflua-nowin xetex mp pmp upmp ptex eptex uptex euptex aleph hitex)"
-N="$work/native-$year"
+N="$work/native"
 if [ ! -x "$N/texk/web2c/otangle" ]; then
     mkdir -p "$N"
     # shellcheck disable=SC2086
@@ -62,7 +62,7 @@ if [ ! -x "$N/texk/web2c/otangle" ]; then
         exit 1
     }
 fi
-tools="$work/tools-$year"
+tools="$work/tools"
 mkdir -p "$tools"
 cp "$N/texk/web2c/tangle" "$N/texk/web2c/ctangle" "$N/texk/web2c/tie" "$N/texk/web2c/otangle" "$tools/"
 
@@ -81,7 +81,7 @@ export PATH="$tools:$PATH"
 
 # TeX Live's build for WebAssembly, as far as the libraries LuaHBTeX is linked from. Paths of this machine are kept
 # out of the objects. The programs of the build itself (kpsewhich, luahbtex with Emscripten's JavaScript) are not made.
-W="$work/wasm-$year"
+W="$work/wasm"
 # What LuaHBTeX is linked from, in the order of the link, of every year: a year's luahbtex is linked from the ones its
 # Makefile names (luahbtex_LDADD). web2c's pplib library is there until 2020, HarfBuzz's subset library from 2026.
 web2c_libs=(libluahbtexspecific.a libluatex.a libff.a libluamisc.a libluasocket.a libluaffi.a libluapplib.a libluaharfbuzz.a libluaharfbuzzsubset.a libmplibcore.a
@@ -140,7 +140,7 @@ fi
 
 # The module: no JavaScript of its own, the host gives its imports (host.c and inc.c say which). Then write
 # tracking, so that the host copies only the pages a run wrote.
-O="$work/link-$year"
+O="$work/link"
 rm -rf "$O"
 mkdir -p "$O"
 opt="-O2 -w -sSUPPORT_LONGJMP=wasm -ffile-prefix-map=$work=."
@@ -160,7 +160,7 @@ node "$shared/src/dirty.mjs" "$O/luahbtex.untracked.wasm" "$O/luahbtex.wasm"
 ENGINE_VERSION="$version" ENGINE_YEAR="$year" LUAHBTEX_WASM="$O/luahbtex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
 
 # The package.
-stage="$work/package-$year"
+stage="$work/package"
 rm -rf "$stage"
 mkdir -p "$stage/patches" "$stage/src"
 cp "$O/luahbtex.wasm" "$stage/"

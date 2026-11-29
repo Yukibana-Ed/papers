@@ -127,6 +127,26 @@ jobs:
           diff "builds/$BUILD-first/BUILDINFO.json" "builds/$BUILD-second/BUILDINFO.json"
           cmp "builds/$BUILD-first"/*.tgz "builds/$BUILD-second"/*.tgz
 
+      # A build released already must be made again byte for byte: a change to the recipe that changes it needs a new
+      # `build` in upstream.json.
+      - name: Compare with the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD: ${{ inputs.package }}-${{ matrix.year }}
+        run: |
+          archive="$(basename "builds/$BUILD-first"/*.tgz)"
+          tag="${archive%.tgz}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release download "$tag" --pattern BUILDINFO.json --dir released
+            # What was built, not how BUILDINFO.json names the sources (its form may change).
+            made() { jq -S '{ archive, files }' "$1"; }
+            diff <(made released/BUILDINFO.json) <(made "builds/$BUILD-first/BUILDINFO.json") || { echo "$tag is released with other files: raise build in upstream.json" >&2; exit 1; }
+            echo "$tag is released, with the same files"
+          else
+            echo "$tag is not released yet"
+          fi
+
   release:
     name: Release ${{ matrix.year }}
     needs: [years, same]

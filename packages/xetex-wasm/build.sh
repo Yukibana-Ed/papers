@@ -5,8 +5,8 @@
 #
 #   build.sh <year> <work> <out>
 #
-# <work> is a directory for the sources, the tools and the build (kept between runs: a step whose result is there is
-# not repeated); <out> receives xetex-wasm-<version>-yb.<build>.tgz and BUILDINFO.json. Needs a C and C++ compiler
+# <work> is a directory for one year's sources, tools and build, kept between runs (a step whose result is there is
+# not repeated); the paths in it are in the modules, so they are the same for every year. <out> receives xetex-wasm-<version>-yb.<build>.tgz and BUILDINFO.json. Needs a C and C++ compiler
 # and make (TeX Live's own build makes its tools natively), git, node, python3 (emsdk), curl, patch and xz. Linux only.
 # Run by .github/workflows/xetex-wasm.yml.
 #
@@ -54,7 +54,7 @@ fi
 # configuration, kpathsea, and those tools.
 engines=(tex mf mf-nowin pdftex luatex luahbtex luajittex luajithbtex mfluajit mfluajit-nowin mflua mflua-nowin xetex mp pmp upmp ptex eptex uptex euptex aleph hitex)
 disable() { for e in "${engines[@]}"; do [ "$e" = "${1:-}" ] || printf -- '--disable-%s ' "$e"; done; }
-N="$work/native-$year"
+N="$work/native"
 if [ ! -x "$N/texk/web2c/otangle" ]; then
     mkdir -p "$N"
     # shellcheck disable=SC2046
@@ -69,7 +69,7 @@ if [ ! -x "$N/texk/web2c/otangle" ]; then
         exit 1
     }
 fi
-tools="$work/tools-$year"
+tools="$work/tools"
 mkdir -p "$tools"
 cp "$N/texk/web2c/tangle" "$N/texk/web2c/ctangle" "$N/texk/web2c/tie" "$N/texk/web2c/otangle" "$tools/"
 
@@ -93,7 +93,7 @@ legacy="-Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-er
 flags="-O2 -w $legacy -sSUPPORT_LONGJMP=wasm -DINC_HOST -ffile-prefix-map=$work=."
 
 # Fontconfig as XeTeX sees it: src/fontconfig, as a library where TeX Live's configure looks for one.
-F="$work/fontconfig-$year"
+F="$work/fontconfig"
 rm -rf "$F"
 mkdir -p "$F/lib"
 emcc $flags -I"$here/src/fontconfig" -c -o "$F/fontconfig.o" "$here/src/fontconfig/fontconfig.c"
@@ -101,7 +101,7 @@ emar rcs "$F/lib/libfontconfig.a" "$F/fontconfig.o"
 
 # TeX Live's build for WebAssembly, as far as the libraries XeTeX and xdvipdfmx are linked from. Paths of this
 # machine are kept out of the objects. The programs of the build itself are not made.
-W="$work/wasm-$year"
+W="$work/wasm"
 # The objects of xdvipdfmx, as its Makefile in <dir> names them.
 dpx_objects() { make -s -C "$1" -f Makefile -f <(printf 'objects:\n\t@printf "%%s\\n" $(am_xdvipdfmx_OBJECTS)\n') objects; }
 if [ ! -f "$W/texk/web2c/libxetex.a" ] || [ ! -f "$W/texk/dvipdfm-x/xdvipdfmx.done" ]; then
@@ -153,7 +153,7 @@ if [ ! -f "$W/texk/web2c/libxetex.a" ] || [ ! -f "$W/texk/dvipdfm-x/xdvipdfmx.do
 fi
 
 # ICU's data: the archive of ICU's sources, without what neither program uses (see README.md, "ICU's data").
-D="$work/icudata-$year"
+D="$work/icudata"
 rm -rf "$D"
 mkdir -p "$D"
 icu_native="$W/libs/icu/icu-native"
@@ -173,7 +173,7 @@ emcc -O2 -std=c23 -c -o "$D/icudata.o" "$here/src/icudata.c" -DICU_DATA_SIZE="$(
 
 # The modules: no JavaScript of their own, the host gives their imports (host.c and inc.c say which). Then write
 # tracking, so that the host copies only the pages a run wrote.
-O="$work/link-$year"
+O="$work/link"
 rm -rf "$O"
 mkdir -p "$O"
 opt="-O2 -w -sSUPPORT_LONGJMP=wasm -ffile-prefix-map=$work=."
@@ -206,7 +206,7 @@ link xdvipdfmx "${dpx[@]/#/$X/}" "$O/drive.o" "$O/host.o" "$W/libs/libpaper/libp
 ENGINE_VERSION="$version" ENGINE_YEAR="$year" XETEX_WASM="$O/xetex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
 
 # The package.
-stage="$work/package-$year"
+stage="$work/package"
 rm -rf "$stage"
 mkdir -p "$stage/patches" "$stage/src/fontconfig/fontconfig"
 cp "$O/xetex.wasm" "$O/xdvipdfmx.wasm" "$stage/"

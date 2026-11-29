@@ -38,7 +38,8 @@ fi
 tag="$package-$(field version)-yb.$(field build)"
 gh release download "$tag" --pattern BUILDINFO.json --dir "$work/released" --clobber >&2
 
-# The same entry, from the head of the branch.
+# The same entry, from the head of the branch, in a directory of the pinned sources' name, which is in the modules.
+directory="$(field source.directory 2>/dev/null || echo "texlive-source-$(field source.commit)")"
 mkdir -p "$work/head"
 git -C "$work/head" init -q
 git -C "$work/head" fetch -q --depth 1 "$git_url" "$head"
@@ -46,11 +47,11 @@ echo "time=$(git -C "$work/head" log -1 --format=%ct FETCH_HEAD)"
 rm -rf "$work/head"
 node -e '
 const fs = require("fs");
-const [file, year, git, commit] = process.argv.slice(1);
+const [file, year, git, commit, directory] = process.argv.slice(1);
 const u = JSON.parse(fs.readFileSync(file, "utf8"));
-u.years[year].source = { git, commit };
+u.years[year].source = { git, commit, directory };
 fs.writeFileSync(file, JSON.stringify(u, null, 2) + "\n");
-' "$here/upstream.json" "$year" "$git_url" "$head"
+' "$here/upstream.json" "$year" "$git_url" "$head" "$directory"
 "$here/build.sh" "$year" "$work/build" "$work/out" >&2
 
 node -e '

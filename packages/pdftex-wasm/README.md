@@ -37,12 +37,15 @@ releases). So every year from 2020 has its build, from the sources of the progra
   versions. A commit's files all get the entry's `time`, so that the build sees none of autotools' inputs newer than its
   outputs.
 
+The modules hold the paths of the sources' assertions, relative to the work directory: a work directory is one year's
+(no year in its paths), and a commit's sources may name their directory (`directory`, else `texlive-source-<commit>`).
+
 Every engine's patches apply to every year's sources, with offsets; one hunk of XeTeX's xdvipdfmx patch has its own
 version for 2020 (`packages/xetex-wasm/patches/2020/`).
 
 `.github/workflows/engine-updates.yml` runs `newer.sh` for each engine once a month: when the head of the current year's
-branch is not the pinned commit, it builds the engine from there with the year's entry otherwise unchanged and compares
-the modules with the released ones. When they differ (TeX Live fixed the engine), or when TeX Live's next year has a
+branch is not the pinned commit, it builds the engine from there with the year's entry otherwise unchanged (the
+sources' directory too) and compares the modules with the released ones. When they differ (TeX Live fixed the engine), or when TeX Live's next year has a
 branch, it says so in an issue; the new pin is then a new build as below.
 
 The modules are TeX Live's programs and stay under their licences (pdfTeX: GPL 2 or later; BibTeX 8-bit: GPL 2 or
@@ -51,8 +54,9 @@ later). What this folder adds is under the same terms.
 ## A new build
 
 Change a patch, `src/` or a year of `upstream.json`, and raise `build` of every year whose archive changes (or set it to
-1 for a new upstream version). After the merge, run the workflow on main with `release`. A release is never replaced:
-the years whose build was not raised are only checked against their release.
+1 for a new upstream version). Every run checks each year whose build is released already against its release, so a
+change that changes an archive fails until its build is raised. After the merge, run the workflow on main with
+`release`. A release is never replaced.
 
 A format is only good for the engine that made it: whatever dumps the LaTeX format must run the same build. So the
 site moves to a new build in three steps, and has an engine at each:

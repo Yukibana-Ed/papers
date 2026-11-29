@@ -4,8 +4,8 @@
 #
 #   build.sh <year> <work> <out>
 #
-# <work> is a directory for the sources, the tools and the build (kept between runs: a step whose result is there is
-# not repeated); <out> receives pdftex-wasm-<version>-yb.<build>.tgz and BUILDINFO.json. Needs a C compiler and make
+# <work> is a directory for one year's sources, tools and build, kept between runs (a step whose result is there is
+# not repeated); the paths in it are in the modules, so they are the same for every year. <out> receives pdftex-wasm-<version>-yb.<build>.tgz and BUILDINFO.json. Needs a C compiler and make
 # (TeX Live's own build turns pdftex.web into C natively), git, node, python3 (emsdk), curl, patch and xz. Linux only.
 # Run by .github/workflows/pdftex-wasm.yml.
 set -euo pipefail
@@ -41,7 +41,7 @@ fi
 
 # TeX Live's own build, natively, as far as the C of pdfTeX and the headers its configure writes: tangle and web2c
 # are programs of the build, so they run here, not in WebAssembly.
-B="$work/native-$year"
+B="$work/native"
 if [ ! -f "$B/texk/web2c/pdftex0.c" ]; then
     mkdir -p "$B"
     (
@@ -69,7 +69,7 @@ fi
 source "$emsdk/emsdk_env.sh" >/dev/null 2>&1
 
 # The objects. Paths of this machine are kept out of them.
-O="$work/wasm-$year"
+O="$work/wasm"
 rm -rf "$O"
 mkdir -p "$O/o" "$O/inc/kpathsea"
 W="$B/texk/web2c"
@@ -170,7 +170,7 @@ link bibtex8 k b h
 ENGINE_VERSION="$version" ENGINE_YEAR="$year" PDFTEX_WASM="$O/pdftex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
 
 # The package.
-stage="$work/package-$year"
+stage="$work/package"
 rm -rf "$stage"
 mkdir -p "$stage/patches" "$stage/src"
 cp "$O/pdftex.wasm" "$O/bibtex8.wasm" "$stage/"

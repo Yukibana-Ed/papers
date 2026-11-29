@@ -4,7 +4,8 @@
 # upstream.json has `emscripten` and, under `years`, one entry per TeX Live year: the engine's version that year,
 # `build` (the number of our build of that version), `time` (the sources' date, which the build is dated by) and
 # `source`, either TeX Live's release archive (`url`, `sha256`, `directory`) or a commit of TeX Live's sources
-# (`git`, `commit`), for a year whose engines TeX Live rebuilt after its release.
+# (`git`, `commit`, and `directory` when it is not `texlive-source-<commit>`), for a year whose engines TeX Live rebuilt
+# after its release. The directory's name is in the modules (the paths of the sources' assertions).
 
 shopt -s inherit_errexit
 
@@ -28,6 +29,12 @@ entry() { node -e 'const u = JSON.parse(require("fs").readFileSync(process.argv[
 # from a commit all get the sources' date, so that the build sees none of autotools' inputs newer than its outputs.
 sources() {
     local work="$1" url commit dir archive
+    # A work directory is one year's: the build's paths, which are in the modules, do not name the year.
+    if [ -f "$work/year" ] && [ "$(cat "$work/year")" != "$year" ]; then
+        echo "$work holds the build of $(cat "$work/year"), not of $year" >&2
+        return 1
+    fi
+    echo "$year" >"$work/year"
     if url="$(field source.url)"; then
         archive="$work/$(basename "$url")"
         if [ ! -f "$archive" ]; then
@@ -42,7 +49,7 @@ sources() {
         fi
     else
         commit="$(field source.commit)"
-        dir="$work/texlive-source-$commit"
+        dir="$work/$(field source.directory || echo "texlive-source-$commit")"
         if [ ! -f "$dir/.patched" ]; then
             rm -rf "$dir"
             mkdir -p "$dir"
