@@ -1610,23 +1610,14 @@ export class Viewer {
         const sync = this.#sync;
         if (sync === null) return null;
         const s = this.scale;
-        // To the character, when the sync to the word places both ends: the selection's first and last characters that
-        // are not blank (a double click takes the space after a word too), each at the middle of its own glyph box.
+        // To the character, when the sync to the word places the selection's words: from the first to the last of them
+        // whose source is known and agrees with the others' (a double click takes the space after a word too, so the
+        // ends are the first and last characters that are not blank).
         const precise = this.#precise;
-        const source = (e: CharAt | undefined): ReturnType<PreciseMap['charToSource']> =>
-            e === undefined || precise === null ? null : ((e.run >= 0 ? precise.charToSource(e.page, e.run, e.offset) : null) ?? precise.pointToSource(e.page, e.x, e.y));
         if (precise !== null && range !== null) {
-            // An end on a bracket or a comma is no word's: the selection's first and last letters stand in for it.
             const ends = this.#ends(range, /\S/u);
-            const words = this.#ends(range, /[\p{L}\p{N}]/u);
-            const a = source(ends?.first) ?? source(words?.first);
-            const b = source(ends?.last) ?? source(words?.last);
-            if (a !== null && b !== null && a.file === b.file && (a.line < b.line || (a.line === b.line && a.column <= b.column))) {
-                // Exclusive end: after the last character, or after the whole word where the source spells it otherwise.
-                const startColumn = a.exact ? a.column : a.start;
-                const endColumn = b.exact ? b.column + 1 : b.start + b.length;
-                return { file: a.file, startLine: a.line, endLine: b.line, startColumn: startColumn + 1, endColumn: endColumn + 1 };
-            }
+            const r = ends === null || ends.first.run < 0 || ends.last.run < 0 ? null : precise.selection(ends.first, ends.last);
+            if (r !== null) return { file: r.file, startLine: r.start.line, endLine: r.end.line, startColumn: r.start.column + 1, endColumn: r.end.column + 1 };
         }
         // Else its lines, where the map agrees with itself: a line it gives for a point must show at that point.
         const at = (e: { page: PageView; rect: Rect }, edge: 'start' | 'end'): { file: string; line: number } | null => {
@@ -1636,7 +1627,11 @@ export class Viewer {
             // Text is never a line of markup alone: an argument read ahead (a beamer frame) is typeset at its end.
             if (hit === null || MARKUP_ONLY.test((this.#sources.get(hit.file) ?? '').split('\n')[hit.line - 1] ?? '')) return null;
             const height = e.rect.height / s;
-            return sync.segments(hit.file, hit.line, false).some(b => b.page === page && y >= b.y - height && y <= b.y + b.height + height) ? hit : null;
+            const near = (b: PageBox): boolean => b.page === page && y >= b.y - height && y <= b.y + b.height + height;
+            if (!sync.segments(hit.file, hit.line, false).some(near)) return null;
+            // Nor where the sync to the word shows the line's words elsewhere: the map is wrong about this point.
+            const own = precise?.range({ file: hit.file, line: hit.line, column: 0 }, { file: hit.file, line: hit.line + 1, column: 0 }) ?? null;
+            return own === null || own.length === 0 || own.some(near) ? hit : null;
         };
         const a = at(first, 'start') ?? at(last, 'end');
         const b = at(last, 'end') ?? a;
