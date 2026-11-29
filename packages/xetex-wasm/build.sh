@@ -115,7 +115,9 @@ if [ ! -f "$W/texk/web2c/libxetex.a" ] || [ ! -f "$W/texk/dvipdfm-x/xdvipdfmx.do
                 >configure.log 2>&1 &&
             # As in LuaTeX's recipe: only the directories XeTeX and xdvipdfmx are made of are configured, with the
             # command TeX Live's make would use, and built, each after the ones it looks for.
-            for d in libs/zlib libs/libpng libs/libpaper libs/freetype2 libs/graphite2 libs/harfbuzz libs/teckit libs/pplib libs/icu texk/kpathsea texk/web2c texk/dvipdfm-x; do
+            # XeTeX reads PDF images with pplib from TeX Live 2021, with Poppler before.
+            for d in libs/zlib libs/libpng libs/libpaper libs/freetype2 libs/graphite2 libs/harfbuzz libs/teckit libs/pplib libs/poppler libs/icu texk/kpathsea texk/web2c texk/dvipdfm-x; do
+                [ -d "$S/$d" ] || continue
                 mkdir -p "$d" && (cd "$d" && eval "emmake $SHELL $(sed "s,auxdir/auxsub,$d,g" "$W/subsubdir-conf.cmd") --silent") >>configure.log 2>&1 || exit 1
                 case "$d" in
                 # ICU: its tools natively (icu-native), then its common library for the target; its data is linked
@@ -190,16 +192,18 @@ link() { # link <name> <objects and libraries...>
         -sMAXIMUM_MEMORY=1GB -sSTACK_SIZE=8MB -sEXPORTED_FUNCTIONS=_emscripten_stack_get_current,__emscripten_stack_restore -Wl,--export=inc_dirty
     node "$shared/src/dirty.mjs" "$O/$name.untracked.wasm" "$O/$name.wasm"
 }
+pdf="$W/libs/pplib/libpplib.a"
+[ -d "$S/libs/pplib" ] || pdf="$W/libs/poppler/libpoppler.a"
 link xetex "$L/xetexdir/xetex-xetexextra.o" "$L/synctexdir/xetex-synctex.o" "$L/xetex-xetexini.o" "$L/xetex-xetex0.o" "$L/xetex-xetex-pool.o" "$O/inc.o" "$O/facts.o" "$O/host.o" "$L/libxetex.a" \
     "$W/libs/harfbuzz/libharfbuzz.a" "$W/libs/graphite2/libgraphite2.a" "$W/libs/icu/icu-build/lib/libicuuc.a" "$D/icudata.o" "$W/libs/teckit/libTECkit.a" \
-    "$W/libs/libpng/libpng.a" "$W/libs/freetype2/libfreetype.a" "$W/libs/pplib/libpplib.a" "$W/libs/zlib/libz.a" "$L/libmd5.a" "$F/lib/libfontconfig.a" "$L/lib/lib.a" \
+    "$W/libs/libpng/libpng.a" "$W/libs/freetype2/libfreetype.a" "$pdf" "$W/libs/zlib/libz.a" "$L/libmd5.a" "$F/lib/libfontconfig.a" "$L/lib/lib.a" \
     "$W/texk/kpathsea/.libs/libkpathsea.a"
 X="$W/texk/dvipdfm-x"
 mapfile -t dpx < <(dpx_objects "$X")
 link xdvipdfmx "${dpx[@]/#/$X/}" "$O/drive.o" "$O/host.o" "$W/libs/libpaper/libpaper.a" "$W/libs/libpng/libpng.a" "$W/libs/zlib/libz.a" "$W/texk/kpathsea/.libs/libkpathsea.a"
 
-# The check: the host library's tests on what was built.
-XETEX_WASM="$O/xetex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
+# The check: the host library's tests on what was built. Its banner must name the version and the year.
+ENGINE_VERSION="$version" ENGINE_YEAR="$year" XETEX_WASM="$O/xetex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
 
 # The package.
 stage="$work/package-$year"
