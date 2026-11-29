@@ -27,6 +27,7 @@
     "@yukibana/design": "catalog:",
     "@yukibana/luatex-wasm": "catalog:",
     "@yukibana/pdftex-wasm": "catalog:",
+    "@yukibana/xetex-wasm": "catalog:",
     "fast-check": "catalog:",
     "pdfjs-dist": "catalog:",
     "svelte": "catalog:",

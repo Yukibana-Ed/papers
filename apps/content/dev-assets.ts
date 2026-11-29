@@ -6,6 +6,7 @@ import { stripAssetPrefix } from './src/lib/asset-path.ts';
 import { engineType } from './src/lib/engine-files.ts';
 import { luatexAssetKey } from './src/lib/luatex-assets.ts';
 import { pdftexAssetKey } from './src/lib/pdftex-assets.ts';
+import { xetexAssetKey } from './src/lib/xetex-assets.ts';
 import { TYPST_FONTS_VERSION, packageArchive, typstAssetKey, upstreamPackageUrl } from './src/lib/typst-assets.ts';
 
 /** The headers a cross-origin-isolated page needs on its own subresources. */
@@ -22,7 +23,7 @@ function isolated(res: { setHeader(name: string, value: string): unknown }): voi
  *    http://localhost:5191, the store server of scripts/tlstore.ts `serve`);
  *  - `/engine/pdftex/<file>` from `.engine/pdftex` beside this file, which `node scripts/pdftex.ts dev` fills;
  *  - `/engine/luatex/<file>` from `.engine/luatex` beside this file: the module and what `node scripts/luatex.ts
- *    make` made, uncompressed.
+ *    make` made, uncompressed; `/engine/xetex/<file>` likewise from `.engine/xetex` (`node scripts/xetex.ts make`).
  *  Every response carries the headers a cross-origin-isolated page needs from its own subresources. */
 export function devAssets(): Plugin {
     const engineDir = resolve(process.env['BUSYTEX_ASSETS'] ?? join(import.meta.dirname, '.engine', 'busytex'));
@@ -30,8 +31,11 @@ export function devAssets(): Plugin {
     // The typst.ts web compiler from node_modules; tinymist's web build from TINYMIST_WEB (default .engine/tinymist,
     // which `pnpm fetch:typst` fills); fonts and packages from upstream.
     const compilerDir = join(dirname(fileURLToPath(import.meta.resolve('@myriaddreamin/typst-ts-web-compiler/package.json'))), 'pkg');
-    const pdftexDir = join(import.meta.dirname, '.engine', 'pdftex');
-    const luatexDir = join(import.meta.dirname, '.engine', 'luatex');
+    const ourDirs: Readonly<Record<string, string>> = {
+        pdftex: join(import.meta.dirname, '.engine', 'pdftex'),
+        luatex: join(import.meta.dirname, '.engine', 'luatex'),
+        xetex: join(import.meta.dirname, '.engine', 'xetex'),
+    };
     const tinymistDir = resolve(process.env['TINYMIST_WEB'] ?? join(import.meta.dirname, '.engine', 'tinymist'));
     const serveFile = (res: import('node:http').ServerResponse, file: string, name: string): void => {
         if (!existsSync(file)) {
@@ -75,14 +79,14 @@ export function devAssets(): Plugin {
                     else proxy(res, `https://cdn.jsdelivr.net/gh/typst/typst-assets@${TYPST_FONTS_VERSION}/files/fonts/${name}`, 'font/otf');
                     return;
                 }
-                const ours = /^\/engine\/(pdftex|luatex)\/([A-Za-z0-9._-]+)$/.exec(url.split('?')[0] ?? '');
+                const ours = /^\/engine\/(pdftex|luatex|xetex)\/([A-Za-z0-9._-]+)$/.exec(url.split('?')[0] ?? '');
                 if (ours !== null) {
                     const [, kind = '', name = ''] = ours;
-                    const key = kind === 'pdftex' ? pdftexAssetKey(name, '') : luatexAssetKey(name, '');
+                    const key = kind === 'pdftex' ? pdftexAssetKey(name, '') : kind === 'luatex' ? luatexAssetKey(name, '') : xetexAssetKey(name, '');
                     if (key === null) {
                         res.statusCode = 404;
                         res.end();
-                    } else serveFile(res, join(kind === 'pdftex' ? pdftexDir : luatexDir, name), name);
+                    } else serveFile(res, join(ourDirs[kind] ?? '', name), name);
                     return;
                 }
                 const byPath = /^\/tl-file\/([^?]+)/.exec(url);

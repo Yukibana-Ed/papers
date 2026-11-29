@@ -3,13 +3,15 @@ import { notFound, objectResponse } from '#lib/r2.ts';
 import { luatexAssetKey, requestedLuatexBuild } from '#lib/luatex-assets.ts';
 import { pdftexAssetKey, requestedBuild } from '#lib/pdftex-assets.ts';
 import { typstAssetKey } from '#lib/typst-assets.ts';
+import { requestedXetexBuild, xetexAssetKey } from '#lib/xetex-assets.ts';
 import { workerPlatform } from '#lib/platform.ts';
 
 /** `/engine/typst/<file>`, `/engine/tinymist/<file>`, `/engine/typst-fonts/<file>`: the Typst compiler, language
  *  server and default fonts, from their pinned folders in the bucket; `/engine/pdftex/<file>`: our pdfTeX's modules and
  *  the LaTeX format it dumped from the snapshot `PDFTEX_SNAPSHOT`, of the build the address names (`?build=`);
  *  `/engine/luatex/<file>`: our LuaTeX's module, and the LuaLaTeX format and font names it made from that snapshot, by
- *  build as well. Only the files `TYPST_ASSETS`, `pdftexAssetKey` and `luatexAssetKey` name
+ *  build as well; `/engine/xetex/<file>`: our XeTeX's modules, and the XeLaTeX format and index of fonts it made from
+ *  that snapshot, by build. Only the files `TYPST_ASSETS`, `pdftexAssetKey`, `luatexAssetKey` and `xetexAssetKey` name
  *  exist. */
 export async function GET({ params, url }: { params: { kind: string; file: string }; url: URL }): Promise<Response> {
     const platform: App.Platform | undefined = workerPlatform();
@@ -29,6 +31,10 @@ function engineKey(kind: string, file: string, search: URLSearchParams, snapshot
     if (kind === 'luatex') {
         const build = requestedLuatexBuild(search);
         return build === null ? null : luatexAssetKey(file, snapshot, build);
+    }
+    if (kind === 'xetex') {
+        const build = requestedXetexBuild(search);
+        return build === null ? null : xetexAssetKey(file, snapshot, build);
     }
     return typstAssetKey(kind, file);
 }
