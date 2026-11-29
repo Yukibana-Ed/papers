@@ -306,6 +306,114 @@ body {
         break-after: auto;
     }
 }
+
+/* Links of the document: a tint over the one under the pointer; with Ctrl (⌘) held, a click follows it. */
+.pv-link-hover {
+    position: absolute;
+    border-radius: 2px;
+    background: color-mix(in oklab, var(--yk-accent) 12%, transparent);
+    box-shadow: inset 0 -1px 0 color-mix(in oklab, var(--yk-accent) 60%, transparent);
+}
+.pv-scroll.pv-on-link.pv-following,
+.pv-scroll.pv-on-link.pv-following .textLayer span {
+    cursor: pointer;
+}
+
+/* What a link points to, in a card under it. */
+.pv-link-card {
+    position: fixed;
+    z-index: 30;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    background: var(--yk-surface);
+    /* No border: the shadow alone sets it off. */
+    border-radius: var(--yk-radius-md);
+    box-shadow:
+        0 12px 32px -8px oklch(20% 0.02 260 / 0.22),
+        0 2px 6px oklch(20% 0.02 260 / 0.08);
+    font-family: var(--yk-font-family-body);
+    font-size: var(--yk-font-size-sm);
+    color: var(--yk-ink);
+    animation: pv-link-pop 0.12s var(--yk-motion-ease, ease-out);
+}
+.pv-link-card[hidden] {
+    display: none;
+}
+/* Only a fade: the card never moves once it shows. */
+@keyframes pv-link-pop {
+    from {
+        opacity: 0;
+    }
+}
+.pv-link-pic {
+    display: block;
+    /* Paper stays white, as on the pages. */
+    background: #fff;
+}
+.pv-link-preview,
+.pv-link-entry {
+    cursor: pointer;
+}
+.pv-link-preview:hover .pv-link-pic {
+    filter: brightness(0.985);
+}
+.pv-link-entry:hover {
+    background: var(--yk-sunken);
+}
+.pv-link-url {
+    padding: 6px 10px;
+    max-width: 360px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--yk-accent-strong);
+    cursor: pointer;
+}
+.pv-entry-open {
+    border: 1px solid var(--yk-line);
+    background: var(--yk-surface);
+    color: var(--yk-ink);
+    font: inherit;
+    font-size: var(--yk-font-size-xs);
+    padding: 1px 8px;
+    border-radius: var(--yk-radius-pill);
+    cursor: pointer;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.pv-entry-open:hover {
+    border-color: var(--yk-line-strong);
+}
+/* A cited work: its entry only, with a button for its DOI. */
+.pv-link-entry {
+    width: 340px;
+    padding: 9px 11px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.pv-entry-authors,
+.pv-entry-venue {
+    color: var(--yk-soft);
+}
+.pv-entry-title {
+    font-weight: var(--yk-font-weight-semibold);
+    line-height: 1.35;
+}
+.pv-entry-line {
+    line-height: 1.45;
+}
+.pv-entry-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
 /* The part of a page zoomed far in drawn at the screen's density, placed by the viewer in fractions of the page. */
 .pv-page > canvas.pv-detail {
     inset: auto;
