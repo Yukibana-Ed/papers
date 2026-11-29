@@ -116,17 +116,15 @@ async function giveAhead(tree: RemoteTree): Promise<void> {
     });
 }
 
+/** What every flavor runs with: BibTeX, and TeX Live with its file database. */
 interface Engine {
-    readonly pdftex: WebAssembly.Module;
     readonly bibtex: WebAssembly.Module;
     readonly tree: RemoteTree;
 }
 
 async function load(): Promise<Engine> {
-    const [pdftex, bibtex, format, dist, variable, cnf, map] = await Promise.all([
-        compile(pdftexUrl('pdftex.wasm')),
+    const [bibtex, dist, variable, cnf, map] = await Promise.all([
         compile(pdftexUrl('bibtex8.wasm')),
-        download(pdftexUrl(FORMAT_FILE)),
         download(`${TL_FILE_PATH}texmf-dist/ls-R`),
         download(`${TL_FILE_PATH}texmf-var/ls-R`),
         download(`${TL_FILE_PATH}texmf-dist/web2c/texmf.cnf`),
@@ -142,41 +140,59 @@ async function load(): Promise<Engine> {
             [`${ROOT}/texmf-dist/ls-R`, dist],
             [`${ROOT}/texmf-var/ls-R`, variable],
             [`${ROOT}/texmf-dist/web2c/texmf.cnf`, cnf],
-            [`${ROOT}/${FORMAT_PATH}`, format],
             [`${ROOT}/${FONT_MAP}`, map],
         ]),
         fetchNow,
         { time: TL_FILE_TIME },
     );
-    return { pdftex, bibtex, tree };
+    return { bibtex, tree };
 }
 
-/** LuaTeX and what it runs with: its format over the tree, and what its cache starts with. */
-interface Lua {
+/** The engine of a flavor and what it runs with: its format over the tree, and what its cache starts with. */
+interface Flavored {
     readonly engine: WebAssembly.Module;
     readonly tree: Tree;
+    readonly program: string;
+    readonly format: string;
     readonly cache: Project;
 }
 
-let lua: Promise<Lua> | null = null;
-
-/** Loads LuaTeX, once; a load that failed is tried again by the next LuaLaTeX build. */
-function loadLua(tree: RemoteTree): Promise<Lua> {
-    lua ??= Promise.all([compile(luatexUrl('luahbtex.wasm')), download(luatexUrl(LUA_FORMAT_FILE)), download(luatexUrl(FONT_NAMES_FILE))]).then(
-        ([engine, format, names]) => ({
+/** Downloads the engine of `flavor` and what it runs with; only the flavor a document asks for is downloaded. */
+async function fetchFlavor(flavor: Flavor, tree: RemoteTree): Promise<Flavored> {
+    if (flavor === 'pdflatex') {
+        const [engine, format] = await Promise.all([compile(pdftexUrl('pdftex.wasm')), download(pdftexUrl(FORMAT_FILE))]);
+        return {
             engine,
-            tree: treeWith(tree, new Map([[`${ROOT}/${LUA_FORMAT_PATH}`, format]])),
-            cache: new Map([
-                [FONT_NAMES_PATH, names],
-                [LUAOTFLOAD_CONF_PATH, encoder.encode(LUAOTFLOAD_CONF)],
-            ]),
-        }),
-        (e: unknown) => {
-            lua = null;
-            throw e;
-        },
-    );
-    return lua;
+            tree: treeWith(tree, new Map([[`${ROOT}/${FORMAT_PATH}`, format]])),
+            program: `${ROOT}/bin/x86_64-linux/pdftex`,
+            format: `${ROOT}/${FORMAT_PATH}`,
+            cache: new Map(),
+        };
+    }
+    const [engine, format, names] = await Promise.all([compile(luatexUrl('luahbtex.wasm')), download(luatexUrl(LUA_FORMAT_FILE)), download(luatexUrl(FONT_NAMES_FILE))]);
+    return {
+        engine,
+        tree: treeWith(tree, new Map([[`${ROOT}/${LUA_FORMAT_PATH}`, format]])),
+        program: `${ROOT}/bin/x86_64-linux/luahbtex`,
+        format: `${ROOT}/${LUA_FORMAT_PATH}`,
+        cache: new Map([
+            [FONT_NAMES_PATH, names],
+            [LUAOTFLOAD_CONF_PATH, encoder.encode(LUAOTFLOAD_CONF)],
+        ]),
+    };
+}
+
+const flavors = new Map<Flavor, Promise<Flavored>>();
+
+/** Loads the engine of `flavor`, once; a load that failed is tried again by the next build of that flavor. */
+function loadFlavor(flavor: Flavor, tree: RemoteTree): Promise<Flavored> {
+    let loading = flavors.get(flavor);
+    if (loading === undefined) {
+        loading = fetchFlavor(flavor, tree);
+        flavors.set(flavor, loading);
+        loading.catch(() => flavors.delete(flavor));
+    }
+    return loading;
 }
 
 const encoder = new TextEncoder();
@@ -288,39 +304,35 @@ async function start(loaded: Engine): Promise<void> {
     }
     const asked = preparing;
     if (asked === null) return;
-    let luaTex: Lua | null = null;
-    if (asked.flavor === 'lualatex') {
-        try {
-            luaTex = await loadLua(loaded.tree);
-        } catch (e) {
-            if (preparing === asked) {
-                preparing = null;
-                post({ type: 'unavailable', flavor: 'lualatex', detail: e instanceof Error ? e.message : String(e) });
-            }
-            return;
+    let flavored: Flavored;
+    try {
+        flavored = await loadFlavor(asked.flavor, loaded.tree);
+    } catch (e) {
+        if (preparing === asked) {
+            preparing = null;
+            post({ type: 'unavailable', flavor: asked.flavor, detail: e instanceof Error ? e.message : String(e) });
         }
-        // A build asked for meanwhile is started by its own call.
-        if (preparing !== asked) return;
+        return;
     }
+    // A build asked for meanwhile is started by its own call.
+    if (preparing !== asked) return;
     preparing = null;
     const today = new Date().toDateString();
     let builder = builders.get(asked.flavor);
     if (builder === undefined || builder.day !== today) {
         const now = new Date();
-        const common = { time: Math.floor(now.getTime() / 1000), zone: -now.getTimezoneOffset() * 60, bibtex: loaded.bibtex };
-        const made =
-            luaTex === null
-                ? new Latex({ ...common, engine: loaded.pdftex, tree: loaded.tree, program: `${ROOT}/bin/x86_64-linux/pdftex`, format: `${ROOT}/${FORMAT_PATH}` })
-                : new Latex({
-                      ...common,
-                      flavor: 'lualatex',
-                      engine: luaTex.engine,
-                      tree: luaTex.tree,
-                      program: `${ROOT}/bin/x86_64-linux/luahbtex`,
-                      format: `${ROOT}/${LUA_FORMAT_PATH}`,
-                      // What fonts the builder of the day before worked out is good today.
-                      cache: builder?.latex.cache ?? luaTex.cache,
-                  });
+        const made = new Latex({
+            flavor: asked.flavor,
+            engine: flavored.engine,
+            bibtex: loaded.bibtex,
+            tree: flavored.tree,
+            program: flavored.program,
+            format: flavored.format,
+            time: Math.floor(now.getTime() / 1000),
+            zone: -now.getTimezoneOffset() * 60,
+            // What fonts the builder of the day before worked out is good today.
+            cache: builder?.latex.cache ?? flavored.cache,
+        });
         builder = { latex: made, day: today };
         builders.set(asked.flavor, builder);
     }
