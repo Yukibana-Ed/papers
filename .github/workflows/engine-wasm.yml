@@ -1,0 +1,116 @@
+# Builds one of the TeX engines the preview runs (packages/pdftex-wasm, packages/luatex-wasm) with the package's
+# build.sh: twice on fresh runners, and the two archives must be the same, byte for byte. With `release`, when started
+# by hand on main, the archive then becomes the asset of the release `<package>-<engine version>-yb.<build>`, which the
+# app depends on by URL and hash. A release is never replaced: a new build is a new `build` number in the package's
+# upstream.json.
+#
+# Called by the workflow of each engine. No secrets. Only the release job can write, and only releases.
+name: TeX engine
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: The folder of the engine in packages/
+        type: string
+        required: true
+      programs:
+        description: What the archive holds, as the release says it
+        type: string
+        required: true
+      release:
+        description: Publish the archive as a release (a run started by hand on main only)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.copy }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [first, second]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm and Node.js
+        uses: ./.github/actions/setup
+
+      # What the build runs with: the pass that adds write tracking (in packages/pdftex-wasm, for every engine), and
+      # the host library whose tests check the modules.
+      - name: Install dependencies
+        env:
+          PACKAGE: ${{ inputs.package }}
+        run: pnpm install --frozen-lockfile --fetch-timeout 100000 --filter @yukibana/papers-pdftex-wasm --filter "@yukibana/papers-${PACKAGE}" --filter @yukibana/papers-tex-engine
+
+      # No cache: a build is rare, and a clean one keeps a cache out of what the release is trusted for.
+      - name: Build
+        env:
+          PACKAGE: ${{ inputs.package }}
+        run: pnpm --filter "@yukibana/papers-${PACKAGE}" exec ./build.sh "$RUNNER_TEMP/$PACKAGE" "$RUNNER_TEMP/$PACKAGE-out"
+
+      - name: Keep the archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.package }}-${{ matrix.copy }}
+          path: ${{ runner.temp }}/${{ inputs.package }}-out
+          if-no-files-found: error
+          retention-days: 7
+
+  same:
+    name: Both builds are the same
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Fetch both archives
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ inputs.package }}-*
+          path: builds
+
+      - name: Compare
+        env:
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          sha256sum "builds/$PACKAGE-first"/*.tgz "builds/$PACKAGE-second"/*.tgz
+          diff "builds/$PACKAGE-first/BUILDINFO.json" "builds/$PACKAGE-second/BUILDINFO.json"
+          cmp "builds/$PACKAGE-first"/*.tgz "builds/$PACKAGE-second"/*.tgz
+
+  release:
+    name: Release
+    needs: same
+    if: inputs.release && github.event_name == 'workflow_dispatch' && github.repository == 'Yukibana-Ed/papers' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.package }}-first
+          path: build
+
+      # Fails if the release exists: a published build is not replaced.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PACKAGE: ${{ inputs.package }}
+          PROGRAMS: ${{ inputs.programs }}
+        run: |
+          archive="$(basename build/*.tgz)"
+          tag="${archive%.tgz}"
+          gh release create "$tag" build/*.tgz build/BUILDINFO.json \
+            --target "$GITHUB_SHA" --latest=false \
+            --title "$PROGRAMS engine ${tag#"$PACKAGE"-}" \
+            --notes "$PROGRAMS built from TeX Live's sources with the patches of packages/$PACKAGE at this commit. BUILDINFO.json names the source archive, the tools and each file's SHA-256."

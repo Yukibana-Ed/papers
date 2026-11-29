@@ -1,19 +1,31 @@
-/** A LaTeX document kept built while its sources are edited: pdfLaTeX passes that go on from snapshots, BibTeX when
- *  the document asks for it, and passes again until nothing a pass reads has changed. */
+/** A LaTeX document kept built while its sources are edited: passes of pdfLaTeX or LuaLaTeX that go on from snapshots,
+ *  BibTeX when the document asks for it, and passes again until nothing a pass reads has changed. */
 import type { Project, Tree } from './files.ts';
 import { Machine } from './memory.ts';
 import { Run, type JobSettings } from './run.ts';
 import { Session } from './session.ts';
 
+/** The LaTeX a document is built with, named as its command is: pdfTeX's or LuaHBTeX's. */
+export type Flavor = 'pdflatex' | 'lualatex';
+
 export interface LatexSettings {
-    /** pdfTeX and, to make bibliographies, BibTeX (bibtex8): the modules of the pdftex-wasm package, compiled. */
-    readonly pdftex: WebAssembly.Module;
+    /** Default 'pdflatex'. */
+    readonly flavor?: Flavor;
+    /** The engine of `flavor` (pdfTeX of the pdftex-wasm package, LuaHBTeX of the luatex-wasm package) and, to make
+     *  bibliographies, BibTeX (bibtex8 of the pdftex-wasm package): the modules, compiled. */
+    readonly engine: WebAssembly.Module;
     readonly bibtex: WebAssembly.Module | null;
     readonly tree: Tree;
     /** The path, in `tree`, that kpathsea takes the program to be at: its configuration is looked for from there. */
     readonly program: string;
-    /** The path of the LaTeX format in `tree`, made by this pdfTeX. */
+    /** The path of the LaTeX format in `tree`, made by this engine. */
     readonly format: string;
+    /** What LuaLaTeX starts with in its cache, by path in the cache: what an installation keeps there for every
+     *  document (luaotfload's database of font names, at `luatex-cache/generic/names/`: without one the first pass
+     *  reads every font of the installation to make it), luaotfload's configuration (`config/luaotfload/luaotfload.conf`:
+     *  for an installation whose fonts are fetched, one that keeps luaotfload from reading every font again when a name
+     *  is not in that database), and what earlier documents left there (`Latex.cache` then). */
+    readonly cache?: Project;
     /** The time the document is told it is, in seconds since 1970, and how far its local time is ahead of UTC, in
      *  seconds. */
     readonly time: number;
@@ -22,7 +34,7 @@ export interface LatexSettings {
     readonly snapshotEvery?: number;
     /** Bytes the snapshots may hold. Default 256 MiB. */
     readonly budget?: number;
-    /** Passes of pdfLaTeX at most for one state of the sources. Default 5. */
+    /** Passes at most for one state of the sources. Default 5. */
     readonly maxPasses?: number;
     readonly now?: () => number;
 }
@@ -49,6 +61,12 @@ export interface LatexResult {
 
 /** Where the project is in the engine's file system. */
 const ROOT = '/project';
+/** The directory of the project where LuaLaTeX keeps what it works out once (how each font it used is made up, which
+ *  file has the font of a name): its files are generated like an .aux, but are good for every document. It is the
+ *  installation's tree of a user's own generated files (TEXMFVAR), the one place outside the document's directory
+ *  where LuaTeX lets its Lua libraries make directories. */
+const CACHE_DIR = '.texmf-var';
+const CACHE = `${ROOT}/${CACHE_DIR}`;
 /** Outputs that no later pass reads. */
 const FINAL = /\.(pdf|log|synctex|blg)$/;
 
@@ -60,27 +78,36 @@ function sameBytes(a: Uint8Array | undefined, b: Uint8Array): boolean {
     return true;
 }
 
-/** The pdfLaTeX format of the TeX Live in `tree`, dumped by `pdftex` as the installation's own `fmtutil` has it dumped.
- *  `program` is the path, in `tree`, that kpathsea takes the program to be at. Throws, with what the engine printed,
- *  when no format was made. A format is only good for the engine that made it. */
-export function dumpFormat(pdftex: WebAssembly.Module, tree: Tree, program: string, time: number): Uint8Array {
+/** What the engine of a flavor is told beyond its command line. LuaTeX's Lua libraries look for the program's
+ *  directory on PATH, and keep their cache where TEXMFCACHE says. */
+function environment(flavor: Flavor, program: string): Record<string, string> {
+    return flavor === 'lualatex' ? { PATH: program.slice(0, program.lastIndexOf('/')) || '/', TEXMFVAR: CACHE, TEXMFCACHE: CACHE, XDG_CONFIG_HOME: `${CACHE}/config` } : {};
+}
+
+/** The LaTeX format of `flavor` (default pdfLaTeX) of the TeX Live in `tree`, dumped by `engine` as the installation's
+ *  own `fmtutil` has it dumped. `program` is the path, in `tree`, that kpathsea takes the program to be at. Throws,
+ *  with what the engine printed, when no format was made. A format is only good for the engine that made it. */
+export function dumpFormat(engine: WebAssembly.Module, tree: Tree, program: string, time: number, flavor: Flavor = 'pdflatex'): Uint8Array {
     const cwd = '/format';
     const job: JobSettings = {
         tree,
         root: cwd,
         cwd,
-        args: [program, '-ini', '-jobname=pdflatex', '-progname=pdflatex', '-translate-file=cp227.tcx', '*pdflatex.ini'],
-        env: {},
+        args:
+            flavor === 'lualatex'
+                ? [program, '-ini', '-jobname=lualatex', '-progname=lualatex', 'lualatex.ini']
+                : [program, '-ini', '-jobname=pdflatex', '-progname=pdflatex', '-translate-file=cp227.tcx', '*pdflatex.ini'],
+        env: environment(flavor, program),
         time,
         zone: 0,
     };
-    const run = new Run({ machine: new Machine(pdftex), job, project: new Map() });
+    const run = new Run({ machine: new Machine(engine), job, project: new Map() });
     run.go();
     const out = run.outputs();
-    const format = out.get(`${cwd}/pdflatex.fmt`);
+    const format = out.get(`${cwd}/${flavor}.fmt`);
     if (run.exitCode !== 0 || format === undefined)
         throw new Error(
-            `no format was made:\n${(decoder.decode(out.get('<stdout>')) + decoder.decode(out.get('<stderr>')) + decoder.decode(out.get(`${cwd}/pdflatex.log`))).slice(-4000)}`,
+            `no format was made:\n${(decoder.decode(out.get('<stdout>')) + decoder.decode(out.get('<stderr>')) + decoder.decode(out.get(`${cwd}/${flavor}.log`))).slice(-4000)}`,
         );
     return format.slice();
 }
@@ -105,6 +132,7 @@ export class Latex {
 
     constructor(settings: LatexSettings) {
         this.#settings = settings;
+        this.#generated = new Map([...(settings.cache ?? [])].map(([rel, bytes]) => [`${CACHE_DIR}/${rel}`, bytes]));
         this.#now = settings.now ?? ((): number => performance.now());
     }
 
@@ -116,6 +144,15 @@ export class Latex {
     /** Whether `work` has something to do. */
     get working(): boolean {
         return this.#working;
+    }
+
+    /** The cache now, by path in the cache: what it started with and what the passes so far wrote there. Another
+     *  `Latex` of the same engine and installation may be given it to start from. A file that did not change keeps its
+     *  array. Empty for pdfLaTeX, which keeps none. */
+    get cache(): Project {
+        const cache = new Map<string, Uint8Array>();
+        for (const [rel, bytes] of this.#generated) if (rel.startsWith(`${CACHE_DIR}/`)) cache.set(rel.slice(CACHE_DIR.length + 1), bytes);
+        return cache;
     }
 
     /** Bytes the snapshots hold. */
@@ -130,24 +167,26 @@ export class Latex {
             // Another document: another job, with nothing to go on from.
             const slash = root.lastIndexOf('/');
             const name = root.slice(slash + 1);
+            const flavor = this.#settings.flavor ?? 'pdflatex';
             const job: JobSettings = {
                 tree: this.#settings.tree,
                 root: ROOT,
                 cwd: slash < 0 ? ROOT : `${ROOT}/${root.slice(0, slash)}`,
-                args: [this.#settings.program, `-fmt=${this.#settings.format}`, '-progname=pdflatex', '-interaction=nonstopmode', '-synctex=-1', '-no-shell-escape', name],
-                env: {},
+                args: [this.#settings.program, `-fmt=${this.#settings.format}`, `-progname=${flavor}`, '-interaction=nonstopmode', '-synctex=-1', '-no-shell-escape', name],
+                env: environment(flavor, this.#settings.program),
                 time: this.#settings.time,
                 zone: this.#settings.zone,
             };
             this.#session = new Session({
-                module: this.#settings.pdftex,
+                module: this.#settings.engine,
                 job,
                 ...(this.#settings.snapshotEvery === undefined ? {} : { snapshotEvery: this.#settings.snapshotEvery }),
                 ...(this.#settings.budget === undefined ? {} : { budget: this.#settings.budget }),
                 ...(this.#settings.now === undefined ? {} : { now: this.#settings.now }),
             });
             this.#root = root;
-            this.#generated = new Map();
+            // The cache is good for every document.
+            this.#generated = new Map([...this.#generated].filter(([rel]) => rel.startsWith(`${CACHE_DIR}/`)));
             this.#over = new Map();
             this.#bibtex = null;
             this.#bibtexLog = null;
@@ -236,8 +275,9 @@ export class Latex {
             next.set(rel, sameBytes(old, bytes) ? (old ?? bytes) : bytes.slice());
             this.#wrote(rel);
         }
-        // The bibliography is BibTeX's, not a pass's: it stays until BibTeX runs again.
-        for (const [rel, bytes] of this.#generated) if (rel.endsWith('.bbl') && !next.has(rel)) next.set(rel, bytes);
+        // The bibliography is BibTeX's, not a pass's: it stays until BibTeX runs again. And what is in the cache stays
+        // until a pass writes it anew.
+        for (const [rel, bytes] of this.#generated) if ((rel.endsWith('.bbl') || rel.startsWith(`${CACHE_DIR}/`)) && !next.has(rel)) next.set(rel, bytes);
         return next;
     }
 

@@ -1,0 +1,43 @@
+# Builds the LuaTeX the preview runs: LuaHBTeX of TeX Live's sources as a WebAssembly module that the host can pause and
+# go on with, with the patches of packages/luatex-wasm and what it shares with packages/pdftex-wasm (the host
+# interface, the kpathsea patch, write tracking). See packages/luatex-wasm/README.md.
+#
+# On a pull request that touches the recipe: two builds, which must give the same archive, and nothing is published.
+# By hand on main with `release`: the same, and then the archive becomes the release
+# `luatex-wasm-<LuaTeX version>-yb.<build>` (engine-wasm.yml).
+name: LuaTeX engine
+
+on:
+  pull_request:
+    paths:
+      - packages/luatex-wasm/**
+      - packages/pdftex-wasm/patches/0002-kpathsea-asks-the-host.patch
+      - packages/pdftex-wasm/src/host.c
+      - packages/pdftex-wasm/src/inc.h
+      - packages/pdftex-wasm/src/dirty.mjs
+      - .github/workflows/luatex-wasm.yml
+      - .github/workflows/engine-wasm.yml
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish the archive as a release (main only)
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: Engine
+    uses: ./.github/workflows/engine-wasm.yml
+    permissions:
+      contents: write
+    with:
+      package: luatex-wasm
+      programs: LuaHBTeX
+      release: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}

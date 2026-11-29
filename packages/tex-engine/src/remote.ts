@@ -33,6 +33,14 @@ function blocks(root: string, lsr: Uint8Array): Map<string, Block> {
     return dirs;
 }
 
+/** What a remote tree knows of its files without having them. */
+export interface RemoteFacts {
+    /** The length in bytes of the remote file at `path`. Without it, a file's length is known by fetching the file. */
+    readonly size?: (path: string) => number;
+    /** When the installation's files were last written, in seconds since 1970. Without it a tree does not know. */
+    readonly time?: number;
+}
+
 /** A tree of files it is given, and of TeX Live trees that it knows by their `ls-R` and whose files it fetches when a
  *  run first reads them.
  *
@@ -47,14 +55,17 @@ export class RemoteTree implements Tree {
     readonly #dirs = new Map<string, Map<string, 1 | 2>>();
     readonly #fetch: (path: string) => Uint8Array;
     readonly #fetched = new Set<string>();
+    readonly #facts: RemoteFacts;
 
     /** A tree of `files`, by absolute normalized path. Each file among them that is named `ls-R` makes the directory it
      *  lies in a remote tree: a file it lists, when first read, is what `fetch` returns for its path. `fetch` throws
      *  when it cannot get the file; such an error leaves a run through the host, and the run is over.
-     *  Precondition: in every `ls-R`, an entry is a directory exactly when the file has a block for it. */
-    constructor(files: ReadonlyMap<string, Uint8Array>, fetch: (path: string) => Uint8Array) {
+     *  Precondition: in every `ls-R`, an entry is a directory exactly when the file has a block for it; `facts.size`
+     *  returns for a remote file the length of what `fetch` returns for it. */
+    constructor(files: ReadonlyMap<string, Uint8Array>, fetch: (path: string) => Uint8Array, facts: RemoteFacts = {}) {
         this.#files = new Map(files);
         this.#fetch = fetch;
+        this.#facts = facts;
         for (const [path, bytes] of files) {
             if (!path.endsWith('/ls-R')) continue;
             const root = path.slice(0, -'/ls-R'.length);
@@ -126,6 +137,16 @@ export class RemoteTree implements Tree {
 
     kind(path: string): Kind {
         return this.#kind(path);
+    }
+
+    size(path: string): number {
+        const bytes = this.#files.get(path);
+        if (bytes !== undefined) return bytes.length;
+        return this.#facts.size?.(path) ?? this.read(path)?.length ?? 0;
+    }
+
+    time(): number | null {
+        return this.#facts.time ?? null;
     }
 
     list(path: string): readonly DirEntry[] {

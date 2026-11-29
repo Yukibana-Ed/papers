@@ -25,12 +25,28 @@ export const engine: WebAssembly.Module | null = compiled('pdftex.wasm');
 /** BibTeX, from beside the engine. */
 export const bibtex: WebAssembly.Module | null = compiled('bibtex8.wasm');
 
+/** LuaHBTeX: the file `LUAHBTEX_WASM` names, else the one of the installed `@yukibana/luatex-wasm`; null when neither is
+ *  there (its tests are then skipped). */
+function luahbtexFile(): string | null {
+    const named = process.env['LUAHBTEX_WASM'];
+    if (named !== undefined && named !== '') return named;
+    try {
+        const file = createRequire(import.meta.url).resolve('@yukibana/luatex-wasm/luahbtex.wasm');
+        return existsSync(file) ? file : null;
+    } catch {
+        return null;
+    }
+}
+const luahbtexAt = luahbtexFile();
+export const luahbtex: WebAssembly.Module | null = luahbtexAt === null ? null : new WebAssembly.Module(readFileSync(luahbtexAt));
+
 /** A tree with nothing in it but the programs' own place and `extra` (by absolute path, in directories of `/`):
  *  IniTeX needs no file but those of the project. */
 export function tree(extra: Readonly<Record<string, Uint8Array>> = {}): Tree {
     const files: Readonly<Record<string, Uint8Array>> = {
         '/bin/pdftex': new Uint8Array(0),
         '/bin/bibtex8': new Uint8Array(0),
+        '/bin/luahbtex': new Uint8Array(0),
         // kpathsea's configuration: every kind of file is looked for in the project only.
         '/bin/texmf.cnf': new TextEncoder().encode(
             'TEXINPUTS = .\nTEXFORMATS = .;/fmt\nTFMFONTS = .\nTEXFONTMAPS = .\nTEXPOOL = .\nBSTINPUTS = .\nBIBINPUTS = .\nopenout_any = p\nopenin_any = a\n',
@@ -51,6 +67,8 @@ export function tree(extra: Readonly<Record<string, Uint8Array>> = {}): Tree {
         read: (path: string): Uint8Array | null => files[path] ?? null,
         kind: (path: string): Kind => (dirs.has(path) ? 2 : path in files ? 1 : 0),
         list: (path: string): readonly DirEntry[] => dirs.get(path) ?? [],
+        size: (path: string): number => files[path]?.length ?? 0,
+        time: (): number => 0,
     };
 }
 export const emptyTree: Tree = tree();

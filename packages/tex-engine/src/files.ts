@@ -18,6 +18,32 @@ export interface Tree {
     kind(path: string): Kind;
     /** The entries of the directory at `path`, sorted by name. Precondition: `kind(path) === 2`. */
     list(path: string): readonly DirEntry[];
+    /** The length of the file at `path` in bytes, which a tree may know without having the file's bytes.
+     *  Precondition: `kind(path) === 1`. */
+    size(path: string): number;
+    /** When the file at `path` was last written, in seconds since 1970, the same whenever it is asked; null when the
+     *  tree does not know, and a run is then told the job's time. Precondition: `kind(path) === 1`. */
+    time(path: string): number | null;
+}
+
+/** `tree` with the files `extra` (by absolute path, in directories `tree` has) over it: what an installation made
+ *  for itself that the tree does not list, such as a format. */
+export function treeWith(tree: Tree, extra: ReadonlyMap<string, Uint8Array>): Tree {
+    return {
+        read: path => extra.get(path) ?? tree.read(path),
+        kind: path => (extra.has(path) ? 1 : tree.kind(path)),
+        list: path => {
+            const prefix = path === '/' ? '/' : `${path}/`;
+            const own = [...extra.keys()].filter(p => p.startsWith(prefix) && !p.includes('/', prefix.length)).map(p => p.slice(prefix.length));
+            if (own.length === 0) return tree.list(path);
+            const names = new Set(own);
+            return [...tree.list(path).filter(e => !names.has(e.name)), ...own.map((name): DirEntry => ({ name, kind: 1 }))].toSorted((a, b) =>
+                a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+            );
+        },
+        size: path => extra.get(path)?.length ?? tree.size(path),
+        time: path => (extra.has(path) ? null : tree.time(path)),
+    };
 }
 
 /** A state of the project: the bytes of each file, by its path relative to the project's root (`/` between
