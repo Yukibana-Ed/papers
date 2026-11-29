@@ -26,7 +26,7 @@ import 'monaco-editor/editor/standalone/browser/referenceSearch/standaloneRefere
 // Vite builds `?worker` imports into a worker constructor; the import plugin cannot see that default export.
 // oxlint-disable-next-line import/default
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
-import EDITOR from '@yukibana/design/editor.json';
+import EDITOR from '@yukibana/design/editor.json' with { type: 'json' };
 import { bibLanguage, latexLanguage, typstLanguage } from './languages.ts';
 
 globalThis.MonacoEnvironment = { getWorker: () => new EditorWorker() };
