@@ -4,6 +4,7 @@ import type { Anchor, Branch, Commit, Cursor, Lines, PlacedSuggestion, Presence,
 import { committedText, revertedText, reviewFile, textRuns, type FileReview } from '#lib/review/model.ts';
 import type { ReviewSource } from '#lib/review/source.svelte.ts';
 import { countProblems, mergeProblems, type Problem, type ProblemSource, type Reported } from '#lib/problems/model.ts';
+import { MAX_SCALE, MIN_SCALE, type Zoom } from '@yukibana/papers-frame-protocol';
 
 /** The data a session starts from: a repository at a branch, and its room. */
 export interface SessionSeed {
@@ -54,7 +55,7 @@ export interface FileChange {
 }
 
 export type Panel = 'outline' | 'files' | 'comments' | 'problems';
-export type Popover = 'commit' | 'log' | 'branch' | 'doc' | 'builder' | null;
+export type Popover = 'commit' | 'log' | 'branch' | 'doc' | 'builder' | 'zoom' | null;
 export type ThemeChoice = 'light' | 'dark' | 'system';
 
 export interface BuildState {
@@ -145,8 +146,12 @@ export class Session {
     palette = $state(false);
     theme = $state<ThemeChoice>('system');
     pinnedRoot = $state<string | null>(null);
-    zoom = $state(1);
+    /** How large the preview's pages are: a fit, or a scale of their own. */
+    zoom = $state<Zoom>('width');
+    /** The scale the preview shows its pages at, as the frame said (a fit's too): 1 is 100%. */
     scale = $state(1);
+    /** The page that fills most of the preview (from 1), as the frame said; 0 before it said. */
+    page = $state(0);
     /** The latest build, as the frame reported it. */
     build = $state<BuildState>({ status: 'loading', ok: true, pages: 0, ms: 0, diagnostics: [], log: '' });
     /** The build whose problems are shown: the latest one once it has settled (see `acceptBuild`). */
@@ -645,13 +650,21 @@ export class Session {
         this.updateThread(threadId, t => ({ ...t, quote: text, root: setResolved(t.root, commentId, true) }));
     }
 
-    /** A step of the preview's zoom, to the nearest tenth, within 0.5 to 4. */
-    zoomBy(delta: number): void {
-        this.zoom = Math.min(4, Math.max(0.5, Math.round((this.zoom + delta) * 10) / 10));
+    /** Zooms the preview `steps` multiples of `step` (a scale, such as 0.1 for 10%) in, or out when negative: to the
+     *  next multiple of `step` from the scale it shows or is headed to, then on by whole steps, within `MIN_SCALE` to
+     *  `MAX_SCALE`. Precondition: `step` > 0. */
+    zoomStep(steps: number, step: number): void {
+        if (steps === 0) return;
+        const from = (typeof this.zoom === 'number' ? this.zoom : this.scale) / step;
+        // A scale a hair off a multiple (from floating point) counts as that multiple.
+        const near = Math.round(from);
+        const at = Math.abs(from - near) < 1e-6 ? near : from;
+        const to = steps > 0 ? Math.floor(at) + steps : Math.ceil(at) + steps;
+        this.zoomTo(Math.round(to * step * 1e4) / 1e4);
     }
 
-    /** The preview's zoom as the person set it there, kept within 0.5 to 4. */
-    zoomTo(zoom: number): void {
-        this.zoom = Math.min(4, Math.max(0.5, zoom));
+    /** The preview's zoom: a fit, or a scale kept within `MIN_SCALE` to `MAX_SCALE`. */
+    zoomTo(zoom: Zoom): void {
+        this.zoom = typeof zoom === 'number' ? Math.min(MAX_SCALE, Math.max(MIN_SCALE, zoom)) : zoom;
     }
 }
