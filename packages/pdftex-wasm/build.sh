@@ -176,7 +176,10 @@ cp "$O/pdftex.wasm" "$O/bibtex8.wasm" "$stage/"
 cp "${patches[@]}" "$stage/patches/"
 cp "$here"/src/*.c "$here"/src/*.h "$here/src/dirty.mjs" "$stage/src/"
 cp "$here/MODIFICATIONS.md" "$stage/MODIFICATIONS.md"
-cp "$S/texk/web2c/pdftexdir/COPYINGv2" "$stage/LICENSE"
+# GPL 2's text, as pdfTeX's folder has it (TeX Live 2020's has none: bibtex-x's is the same licence).
+gpl2="$S/texk/web2c/pdftexdir/COPYINGv2"
+[ -f "$gpl2" ] || gpl2="$S/texk/bibtex-x/COPYING"
+cp "$gpl2" "$stage/LICENSE"
 cp "$S/texk/bibtex-x/COPYING" "$stage/LICENSE.bibtex8"
 node -e '
 const fs = require("fs");
