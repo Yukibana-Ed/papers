@@ -200,7 +200,6 @@ export class Viewer {
                 return hit === null ? null : { file: hit.file, line: hit.line, column: null };
             },
             linkText: (n, b) => this.#textIn(n, b),
-            jump: at => this.#events.jump(at, null),
             follow: (link, n) => void this.#follow(link, n),
             scale: () => this.scale,
             open: url => {

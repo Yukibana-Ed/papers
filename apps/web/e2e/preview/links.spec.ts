@@ -89,7 +89,7 @@ async function shot(page: Page, frame: FrameLocator, name: string): Promise<void
 }
 
 async function check(page: Page, frame: FrameLocator, prefix: string, refs: { section: string; figure: string; citation: string; equation?: string }): Promise<void> {
-    // A reference to a section: the beginning of the section, and a button to its source.
+    // A reference to a section: the beginning of the section, as large as on the page.
     await hover(page, frame, refs.section);
     await expect(frame.locator('.pv-link-preview .pv-link-pic')).toBeVisible();
     await expect(frame.locator('.pv-link-where')).toHaveCount(0);
@@ -108,12 +108,11 @@ async function check(page: Page, frame: FrameLocator, prefix: string, refs: { se
         await shot(page, frame, `${prefix}-equation`);
     }
 
-    // A citation: its entry only, with its source and its DOI.
+    // A citation: its entry only, with its DOI.
     await hover(page, frame, refs.citation);
     await expect(frame.locator('.pv-link-pic')).toHaveCount(0);
     await expect(frame.locator('.pv-entry-title')).toContainText('book');
     await expect(frame.locator('.pv-entry-open', { hasText: 'DOI 10.5555/1102013' })).toBeVisible();
-    await expect(frame.locator('.pv-entry-open', { hasText: 'Source' })).toBeVisible();
     await shot(page, frame, `${prefix}-citation`);
 
     // A click on the preview goes there, and Alt+← comes back.

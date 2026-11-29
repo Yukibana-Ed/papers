@@ -353,32 +353,25 @@ body {
     /* Paper stays white, as on the pages. */
     background: #fff;
 }
-/* A preview of a place in the document: a click on it goes there. */
-.pv-link-preview {
-    position: relative;
-    display: flex;
-    flex-direction: column;
+.pv-link-preview,
+.pv-link-entry {
     cursor: pointer;
 }
 .pv-link-preview:hover .pv-link-pic {
     filter: brightness(0.985);
 }
-.pv-link-bar {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 26px;
-    padding: 2px 4px 2px 10px;
-    border-top: 1px solid var(--yk-line);
+.pv-link-entry:hover {
     background: var(--yk-sunken);
 }
-.pv-link-where {
-    flex: 1;
-    color: var(--yk-soft);
-    font-size: var(--yk-font-size-xs);
-    font-variant-numeric: tabular-nums;
+.pv-link-url {
+    padding: 6px 10px;
+    max-width: 360px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--yk-accent-strong);
+    cursor: pointer;
 }
-.pv-link-source,
 .pv-entry-open {
     border: 1px solid var(--yk-line);
     background: var(--yk-surface);
@@ -393,75 +386,16 @@ body {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.pv-link-source:hover,
 .pv-entry-open:hover {
     border-color: var(--yk-line-strong);
 }
-.pv-link-bar .pv-link-source {
-    margin-left: auto;
-}
-.pv-link-preview.is-corner .pv-link-source {
-    position: absolute;
-    right: 6px;
-    bottom: 6px;
-    opacity: 0;
-    transition: opacity 0.1s;
-    box-shadow: 0 1px 4px oklch(20% 0.02 260 / 0.15);
-}
-.pv-link-preview.is-corner:hover .pv-link-source {
-    opacity: 1;
-}
-.pv-link-preview.is-corner .pv-link-where {
-    position: absolute;
-    right: 6px;
-    top: 4px;
-    padding: 0 5px;
-    border-radius: var(--yk-radius-sm);
-    background: color-mix(in oklab, var(--yk-surface) 88%, transparent);
-}
-.pv-link-preview.is-context {
-    flex-direction: row;
-}
-.pv-link-side {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    padding: 8px;
-    border-left: 1px solid var(--yk-line);
-    background: var(--yk-sunken);
-}
-.pv-link-side .pv-link-where {
-    flex: 0;
-}
-.pv-link-thumb {
-    display: block;
-    background: #fff;
-    box-shadow: 0 0 0 1px var(--yk-line);
-}
-.pv-link-url {
-    padding: 6px 10px;
-    max-width: 360px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--yk-accent-strong);
-    cursor: pointer;
-}
-/* A cited work: its entry only, with buttons for its source and its DOI. */
+/* A cited work: its entry only, with a button for its DOI. */
 .pv-link-entry {
     width: 340px;
     padding: 9px 11px 8px;
     display: flex;
     flex-direction: column;
     gap: 2px;
-}
-.pv-link-entry.is-compact {
-    width: 280px;
-    padding: 7px 10px 6px;
-}
-.pv-link-entry.is-line {
-    width: 380px;
 }
 .pv-entry-authors,
 .pv-entry-venue {
