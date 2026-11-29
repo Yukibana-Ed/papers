@@ -5,8 +5,10 @@ describe('guards', () => {
     it('accept well-formed messages', () => {
         expect(isAppMessage({ type: 'zoom', zoom: 1 })).toBe(true);
         expect(isAppMessage({ type: 'print' })).toBe(true);
-        expect(isAppMessage({ type: 'download', name: 'main.pdf' })).toBe(true);
-        expect(isAppMessage({ type: 'download' })).toBe(false);
+        expect(isAppMessage({ type: 'pdf?' })).toBe(true);
+        expect(isFrameMessage({ type: 'pdf', pdf: new Uint8Array([37, 80, 68, 70]) })).toBe(true);
+        expect(isFrameMessage({ type: 'pdf', pdf: null })).toBe(true);
+        expect(isFrameMessage({ type: 'pdf', pdf: '%PDF' })).toBe(false);
         expect(
             isAppMessage({
                 type: 'files',
