@@ -151,8 +151,8 @@ export class Frame {
             case 'print':
                 void this.#viewer.print();
                 return;
-            case 'download':
-                this.#viewer.download(m.name);
+            case 'pdf?':
+                this.#bridge.send({ type: 'pdf', pdf: this.#viewer.pdf });
                 return;
             case 'lsp-stop':
                 this.#servers.get(m.server)?.terminate();

@@ -111,9 +111,8 @@ export type AppMessage =
     | { readonly type: 'retry' }
     /** Print the shown build through the browser's print dialog; nothing when no build is shown. */
     | { readonly type: 'print' }
-    /** Save the shown build's PDF as a file called `name` (the frame keeps only the name's last part and makes it end
-     *  in `.pdf`); nothing when no build is shown. */
-    | { readonly type: 'download'; readonly name: string };
+    /** Asks for the shown build's PDF, to save it as a file; the frame answers with `pdf`. */
+    | { readonly type: 'pdf?' };
 
 /** The language servers the frame can run. They read user content, so they run on the content origin; the editor, on
  *  the app's, talks to them through the frame. */
@@ -162,6 +161,10 @@ export type FrameMessage =
     /** The person zoomed in the frame (a pinch, Ctrl with the wheel): the zoom on top of fitting the pane's width that
      *  the frame now shows, 0.5 to 4. */
     | { readonly type: 'zoomed'; readonly zoom: number }
+    /** The answer to `pdf?`: the shown build's PDF, byte for byte, or null when no build is shown. The app only saves
+     *  it as a file (a download started inside a cross-origin frame does not work in every browser); it never opens
+     *  or reads it. */
+    | { readonly type: 'pdf'; readonly pdf: Uint8Array | null }
     /** The effective scale of the pages (fit times zoom), for the zoom readout. */
     | { readonly type: 'scale'; readonly scale: number }
     /** The frame wants the app's keyboard shortcut handled (the frame has focus, so the app does not see the key). */
@@ -323,8 +326,8 @@ function appFieldsMatch(x: Record<string, unknown>): boolean {
         case 'retry':
         case 'print':
             return true;
-        case 'download':
-            return isString(x['name']);
+        case 'pdf?':
+            return true;
         default:
             return false;
     }
@@ -359,6 +362,8 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
             const rect = x['rect'];
             return Array.isArray(ids) && ids.length <= 64 && ids.every(isString) && (rect === null || isViewportRect(rect)) && isNumber(x['x']);
         }
+        case 'pdf':
+            return x['pdf'] === null || isBytes(x['pdf']);
         case 'scale':
             return isNumber(x['scale']) && x['scale'] > 0;
         case 'zoomed':
