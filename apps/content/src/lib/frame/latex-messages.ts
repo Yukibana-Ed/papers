@@ -1,10 +1,17 @@
 import type { FileContents } from '@yukibana/papers-frame-protocol';
+import type { Flavor } from '@yukibana/papers-tex-engine';
 
 /** What the frame sends the worker that keeps a LaTeX document built (latex-worker.ts). */
 export type ToLatexWorker =
     /** The project is now what it was with `changes` applied (`contents` null: the file is gone), and `root` is the
-     *  document: build it. Replaces any build still running. */
-    | { readonly type: 'build'; readonly id: number; readonly changes: readonly (readonly [path: string, contents: FileContents | null])[]; readonly root: string }
+     *  document: build it with `flavor`'s LaTeX. Replaces any build still running. */
+    | {
+          readonly type: 'build';
+          readonly id: number;
+          readonly changes: readonly (readonly [path: string, contents: FileContents | null])[];
+          readonly root: string;
+          readonly flavor: Flavor;
+      }
     /** Stop working on the current build: another one is about to be asked for. */
     | { readonly type: 'stop' };
 
@@ -12,8 +19,9 @@ export type ToLatexWorker =
 export type FromLatexWorker =
     /** The engine, the format and TeX Live's file database are loaded. */
     | { readonly type: 'ready'; readonly ms: number }
-    /** They could not be loaded: the worker builds nothing. */
-    | { readonly type: 'unavailable'; readonly detail: string }
+    /** They could not be loaded: the worker builds nothing; or, with `flavor`, that flavor's engine could not be
+     *  loaded, and the worker builds no document of that flavor. */
+    | { readonly type: 'unavailable'; readonly flavor?: Flavor; readonly detail: string }
     /** A pass of build `id` finished. `settled`: no further pass follows. */
     | {
           readonly type: 'pass';
