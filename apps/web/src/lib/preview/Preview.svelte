@@ -5,6 +5,7 @@
     import { RunnerClient } from '#lib/runner/client.ts';
     import { FrameClient } from './frame-client.ts';
     import { pdfName } from './pdf-name.ts';
+    import { saveFile } from '#lib/ui/save.ts';
     import { engineOf } from './engine.ts';
     import { buildSettings } from './settings.svelte.ts';
 
@@ -100,7 +101,7 @@
                 break;
             case 'pdf':
                 // Only when the person has just asked for it, and under the name the app chose.
-                if (saving !== null && m.pdf !== null) save(m.pdf, saving.name);
+                if (saving !== null && m.pdf !== null) saveFile(m.pdf, saving.name);
                 saving = null;
                 break;
             case 'zoomed':
@@ -303,18 +304,6 @@
         setTimeout(() => {
             if (saving === asked) saving = null;
         }, 5000);
-    }
-
-    /** Saves `pdf` as the file `name` through the browser's own download. Its type says only "a file", so that no
-     *  browser shows it at this origin. */
-    function save(pdf: Uint8Array, name: string): void {
-        const url = URL.createObjectURL(new Blob([new Uint8Array(pdf)], { type: 'application/octet-stream' }));
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = name;
-        link.click();
-        // The download has the blob by now; the address is not needed again.
-        setTimeout(() => URL.revokeObjectURL(url), 60_000);
     }
 
     export function retry(): void {
