@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { FrameMessage, LanguageServer, PreviewMark, SelectionAction, SourceLines, SourcePoint, ViewportRect } from '@yukibana/papers-frame-protocol';
+    import type { FrameMessage, LanguageServer, PreviewMark, SelectionAction, SourceLines, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
     import type { Session } from '#lib/session.svelte.ts';
     import { onDestroy } from 'svelte';
     import { RunnerClient } from '#lib/runner/client.ts';
@@ -26,7 +26,7 @@
     } = $props();
 
     /** The zoom the frame last said the person set there, until the session's zoom is another. */
-    let zoomed: number | null = null;
+    let zoomed: Zoom | null = null;
     let frame = $state<HTMLIFrameElement | null>(null);
     let client: FrameClient | null = null;
     let sent: Record<string, string> = {};
@@ -93,6 +93,9 @@
             case 'zoomed':
                 zoomed = m.zoom;
                 session.zoomTo(m.zoom);
+                break;
+            case 'page':
+                session.page = m.page;
                 break;
             case 'key':
                 onKey(m);
@@ -216,6 +219,11 @@
         runner?.close();
         runner = null;
     });
+
+    /** Scrolls the preview to the top of page `page` (from 1; past the last, the last). */
+    export function goToPage(page: number): void {
+        client?.send({ type: 'page', page });
+    }
 
     /** Connects to `papers serve` with a paired token; the builder menu calls it. */
     export function connectComputer(token: string): void {

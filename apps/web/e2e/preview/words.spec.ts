@@ -108,7 +108,7 @@ test.describe('words picked in the preview', () => {
         await expect.poll(selected).toBe('where most of');
     });
 
-    test('a selection follows its words when the preview is zoomed or its pane resized', async ({ page }) => {
+    test('a selection follows its words when the preview is zoomed, fitted or its pane resized', async ({ page }) => {
         const frame = await preview(page);
         const selected = (): Promise<string> => frame.locator('body').evaluate(() => (window.getSelection()?.toString() ?? '').trim());
         const b = await textBox(page, frame, 'where most of them', 'most');
@@ -129,7 +129,11 @@ test.describe('words picked in the preview', () => {
                 .evaluate(el => Number(el.style.getPropertyValue('--scale-factor')));
         const steps: (() => Promise<void>)[] = [
             () => page.locator('.zoom-n + button').click(),
-            () => page.locator('.zoom-n + button').click(),
+            // A scale of its own stays when the pane is resized; a fit follows the pane.
+            async () => {
+                await page.locator('button.zoom-n').click();
+                await page.locator('.pop-zoom').getByRole('button', { name: 'Fit width' }).click();
+            },
             () => page.setViewportSize({ width: 1000, height: 700 }),
         ];
         for (const step of steps) {
