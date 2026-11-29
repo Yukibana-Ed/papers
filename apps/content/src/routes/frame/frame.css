@@ -342,26 +342,33 @@ body {
 .pv-link-card[hidden] {
     display: none;
 }
+/* Only a fade: the card never moves once it shows. */
 @keyframes pv-link-pop {
     from {
         opacity: 0;
-        transform: translateY(-2px);
     }
-}
-.pv-link-body {
-    min-width: 220px;
-    overflow: auto;
 }
 .pv-link-pic {
     display: block;
     /* Paper stays white, as on the pages. */
     background: #fff;
 }
+/* A preview of a place in the document: a click on it goes there. */
+.pv-link-preview {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    cursor: pointer;
+}
+.pv-link-preview:hover .pv-link-pic {
+    filter: brightness(0.985);
+}
 .pv-link-bar {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 3px 4px 3px 8px;
+    min-height: 26px;
+    padding: 2px 4px 2px 10px;
     border-top: 1px solid var(--yk-line);
     background: var(--yk-sunken);
 }
@@ -371,26 +378,65 @@ body {
     font-size: var(--yk-font-size-xs);
     font-variant-numeric: tabular-nums;
 }
-.pv-link-tabs {
-    display: flex;
-    gap: 2px;
-}
-.pv-link-tab {
-    border: 0;
-    background: transparent;
-    color: var(--yk-soft);
-    font: inherit;
-    font-size: var(--yk-font-size-xs);
-    padding: 2px 7px;
-    border-radius: var(--yk-radius-sm);
-    cursor: pointer;
-}
-.pv-link-tab:hover {
-    color: var(--yk-ink);
-}
-.pv-link-tab[aria-selected='true'] {
+.pv-link-source,
+.pv-entry-open {
+    border: 1px solid var(--yk-line);
     background: var(--yk-surface);
     color: var(--yk-ink);
+    font: inherit;
+    font-size: var(--yk-font-size-xs);
+    padding: 1px 8px;
+    border-radius: var(--yk-radius-pill);
+    cursor: pointer;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.pv-link-source:hover,
+.pv-entry-open:hover {
+    border-color: var(--yk-line-strong);
+}
+.pv-link-bar .pv-link-source {
+    margin-left: auto;
+}
+.pv-link-preview.is-corner .pv-link-source {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    opacity: 0;
+    transition: opacity 0.1s;
+    box-shadow: 0 1px 4px oklch(20% 0.02 260 / 0.15);
+}
+.pv-link-preview.is-corner:hover .pv-link-source {
+    opacity: 1;
+}
+.pv-link-preview.is-corner .pv-link-where {
+    position: absolute;
+    right: 6px;
+    top: 4px;
+    padding: 0 5px;
+    border-radius: var(--yk-radius-sm);
+    background: color-mix(in oklab, var(--yk-surface) 88%, transparent);
+}
+.pv-link-preview.is-context {
+    flex-direction: row;
+}
+.pv-link-side {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 8px;
+    border-left: 1px solid var(--yk-line);
+    background: var(--yk-sunken);
+}
+.pv-link-side .pv-link-where {
+    flex: 0;
+}
+.pv-link-thumb {
+    display: block;
+    background: #fff;
     box-shadow: 0 0 0 1px var(--yk-line);
 }
 .pv-link-url {
@@ -400,43 +446,22 @@ body {
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--yk-accent-strong);
-}
-.pv-link-none {
-    padding: 10px 14px;
-    color: var(--yk-soft);
-}
-.pv-link-src {
-    width: 380px;
     cursor: pointer;
 }
-.pv-link-file {
-    padding: 5px 10px 0;
-    color: var(--yk-soft);
-    font-size: var(--yk-font-size-xs);
-}
-.pv-link-src pre {
-    margin: 4px 0 6px;
-    font-family: var(--yk-font-family-mono);
-    font-size: 11.5px;
-    line-height: 1.5;
-    overflow: hidden;
-}
-.pv-src-line {
-    display: block;
-    padding: 0 10px;
-    white-space: pre;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-.pv-src-line.is-target {
-    background: var(--yk-accent-bg);
-}
+/* A cited work: its entry only, with buttons for its source and its DOI. */
 .pv-link-entry {
     width: 340px;
     padding: 9px 11px 8px;
     display: flex;
     flex-direction: column;
     gap: 2px;
+}
+.pv-link-entry.is-compact {
+    width: 280px;
+    padding: 7px 10px 6px;
+}
+.pv-link-entry.is-line {
+    width: 380px;
 }
 .pv-entry-authors,
 .pv-entry-venue {
@@ -446,26 +471,12 @@ body {
     font-weight: var(--yk-font-weight-semibold);
     line-height: 1.35;
 }
+.pv-entry-line {
+    line-height: 1.45;
+}
 .pv-entry-actions {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
     margin-top: 6px;
-}
-.pv-entry-open {
-    border: 1px solid var(--yk-line);
-    background: var(--yk-surface);
-    color: var(--yk-ink);
-    font: inherit;
-    font-size: var(--yk-font-size-xs);
-    padding: 2px 8px;
-    border-radius: var(--yk-radius-pill);
-    cursor: pointer;
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.pv-entry-open:hover {
-    border-color: var(--yk-line-strong);
 }

@@ -1,6 +1,7 @@
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import type { SourcePoint } from '@yukibana/papers-frame-protocol';
 import {
+    captionOf,
     citationKey,
     destPoint,
     findEntry,
@@ -37,10 +38,31 @@ export interface LinkHost {
     jump(at: SourcePoint): void;
     /** Open a web address, through the app (the frame may not open windows). */
     open(url: string): void;
+    /** Follow the link: show what it points to in the preview. */
+    follow(link: PageLink, n: number): void;
+    /** The preview's scale: CSS pixels per PDF point. */
+    scale(): number;
 }
 
-/** A way of showing what a link points to. */
-export type PreviewKind = 'page' | 'figure' | 'source' | 'entry';
+/** How previews look: the variations the lab compares. */
+export interface PreviewOptions {
+    /** `bar`: the picture over a bar with the page and a Source button; `corner`: the picture alone, the button in its
+     *  corner; `context`: the whole target page small beside the picture, the target marked on it. */
+    readonly layout: 'bar' | 'corner' | 'context';
+    /** How much of a section's beginning shows, in PDF points: about 4, 9 or 16 lines. */
+    readonly length: 'short' | 'medium' | 'long';
+    /** Whether "page n" shows (never for a citation). */
+    readonly page: boolean;
+    /** A cited work: authors, title and venue on lines of their own (`card`), as one reference line (`line`), or title
+     *  and a short byline (`compact`). */
+    readonly citation: 'card' | 'line' | 'compact';
+    /** The picture fitted to the card (`fit`) or at the preview's own scale (`page`). */
+    readonly size: 'fit' | 'page';
+}
+
+export const DEFAULT_OPTIONS: PreviewOptions = { layout: 'bar', length: 'medium', page: false, citation: 'card', size: 'fit' };
+
+const LENGTH: Record<PreviewOptions['length'], number> = { short: 60, medium: 130, long: 230 };
 
 /** What a link points to, worked out once per link. */
 export interface Target {
@@ -48,6 +70,8 @@ export interface Target {
     readonly kind: TargetKind;
     /** The cited entry, for a citation whose entry is in the sources. */
     readonly entry: Entry | null;
+    /** The link's own text ("Figure 2", "2"), which names the float it points to. */
+    readonly label: string;
 }
 
 /** Whether `v` is a reference to an object of the PDF, as PDF.js gives a destination's page. */
@@ -63,42 +87,16 @@ const PT = RENDER;
 const SHOW_MS = 300;
 const HIDE_MS = 220;
 /** The widest and tallest a preview's picture is shown, in CSS pixels. */
-const MAX_W = 380;
-const MAX_H = 300;
-
-const LABELS: Record<PreviewKind, string> = { page: 'Page', figure: 'Figure', source: 'Source', entry: 'Entry' };
-const STORE = 'yk-papers.link-preview';
-
-const isTargetKind = (k: string): k is TargetKind => ['section', 'figure', 'equation', 'citation', 'footnote', 'other'].includes(k);
-const isPreviewKind = (k: unknown): k is PreviewKind => k === 'page' || k === 'figure' || k === 'source' || k === 'entry';
-
-function remembered(): Partial<Record<TargetKind, PreviewKind>> {
-    try {
-        const v: unknown = JSON.parse(localStorage.getItem(STORE) ?? '{}');
-        if (typeof v !== 'object' || v === null) return {};
-        const out: Partial<Record<TargetKind, PreviewKind>> = {};
-        for (const [k, p] of Object.entries(v)) if (isTargetKind(k) && isPreviewKind(p)) out[k] = p;
-        return out;
-    } catch {
-        return {};
-    }
-}
-
-function remember(kind: TargetKind, preview: PreviewKind): void {
-    try {
-        localStorage.setItem(STORE, JSON.stringify({ ...remembered(), [kind]: preview }));
-    } catch {
-        // A preference only.
-    }
-}
+const MAX_W = 400;
+const MAX_H = 320;
 
 interface Drawn {
     readonly canvas: HTMLCanvasElement;
     readonly data: ImageData;
     /** The boxes of the page's text lines, in its pixels. */
     readonly text: readonly Rect[];
-    /** Those that start a float's caption. */
-    readonly captions: readonly Rect[];
+    /** Those that start a float's caption, with their text. */
+    readonly captions: readonly (Rect & { readonly text: string })[];
 }
 
 /** A region of a page, in PDF points from its top-left. */
@@ -115,8 +113,10 @@ export class LinkPreviews {
     #targets = new Map<PageLink, Promise<Target | null>>();
     #showTimer = 0;
     #hideTimer = 0;
-    #shown: PageLink | null = null;
-    #pending: PageLink | null = null;
+    /** The link whose preview shows, or is being made. */
+    #current: PageLink | null = null;
+    /** How previews look; the lab changes it. */
+    options: PreviewOptions = DEFAULT_OPTIONS;
     /** Bumped by every show and hide: a preview drawn for an older one is dropped. */
     #turn = 0;
 
@@ -171,13 +171,13 @@ export class LinkPreviews {
         }
         const entry = key === null ? null : findEntry(this.#host.sources(), key);
         if (entry !== null) kind = 'citation';
+        const text = this.#host.linkText(n, link.box).trim();
         if (kind === 'other') {
-            const text = this.#host.linkText(n, link.box).trim();
             if (/^(?:Figure|Fig\.|Table|Tab\.|Listing|Algorithm|Abbildung|Tabelle|Figura|Tableau)\b/i.test(text)) kind = 'figure';
             else if (/^(?:Section|Sect?\.|Chapter|Appendix|Part|§|Abschnitt|Kapitel)/i.test(text)) kind = 'section';
             else if (/^(?:Equation|Eq\.|\(\d)/i.test(text)) kind = 'equation';
         }
-        return { place, kind, entry };
+        return { place, kind, entry, label: text };
     }
 
     /** Page `n` drawn for previews, with its pixels. */
@@ -195,7 +195,7 @@ export class LinkPreviews {
                 const ctx = canvas.getContext('2d', { willReadFrequently: true });
                 if (ctx === null) return null;
                 const text: Rect[] = [];
-                const captions: Rect[] = [];
+                const captions: (Rect & { text: string })[] = [];
                 for (const item of (await proxy.getTextContent()).items) {
                     if (!('str' in item) || item.str.trim() === '') continue;
                     const [, , , , e, f]: unknown[] = item.transform;
@@ -206,7 +206,7 @@ export class LinkPreviews {
                     const size = item.height * RENDER;
                     const box = { x, y: base - size * 0.75, width: item.width * RENDER, height: size };
                     text.push(box);
-                    if (isCaption(item.str)) captions.push(box);
+                    if (isCaption(item.str)) captions.push({ ...box, text: item.str });
                 }
                 return { canvas, data: ctx.getImageData(0, 0, canvas.width, canvas.height), text, captions };
             })().catch(() => null);
@@ -218,7 +218,7 @@ export class LinkPreviews {
     /** The region `target` points to, shown as `as` (`page`: the beginning of what is there; `figure`: the whole float
      *  around the destination), found from the ink on the page: the text column the destination is in, and the rows
      *  of ink from it on that no wide gap breaks. Null when the page has no ink near it. */
-    async region(target: Target, as: 'page' | 'figure'): Promise<Region | null> {
+    async region(target: Target, as: 'page' | 'figure', length = LENGTH[this.options.length]): Promise<Region | null> {
         const d = await this.#drawn(target.place.page);
         if (d === null) return null;
         const { width: w, height: h, data } = d.data;
@@ -226,7 +226,8 @@ export class LinkPreviews {
         const x = target.place.x === null ? w / 2 : target.place.x * PT;
         // The column: the ink near the destination, joined across word gaps but not across a column gap.
         // An equation's column: the paragraph around it is as wide as the column, the display alone is not.
-        const band = as === 'figure' ? [y - 30 * PT, y + 30 * PT] : target.kind === 'equation' ? [y - 150 * PT, y + 150 * PT] : [y, y + 120 * PT];
+        // A float's too: it may be narrower than the column (a centred table), its caption wider than its picture.
+        const band = as === 'figure' || target.kind === 'equation' ? [y - 150 * PT, y + 150 * PT] : [y, y + 120 * PT];
         let span = inkSpan(inkColumns(data, w, h, band[0] ?? 0, band[1] ?? 0), x, 9 * PT);
         if (span === null) return null;
         const rows = inkRows(data, w, h, span.first, span.last + 1);
@@ -242,8 +243,15 @@ export class LinkPreviews {
             while (first < until && rows[first] !== true) first++;
             return first;
         };
-        if (as === 'figure') run = floatRun(rows, textRows(d.text, h, span.first, span.last), textRows(d.captions, h, span.first, span.last), y, 4 * PT, 24 * PT);
-        else if (kind === 'equation') run = inkRun(rows, y, 6 * PT, true, true, 90 * PT);
+        if (as === 'figure') {
+            // The caption of the float the link names, when the page has it; else the nearest caption.
+            const named = d.captions.filter(c => captionOf(target.label, c.text));
+            const cols = [span.first, span.last] as const;
+            run = floatRun(rows, textRows(d.text, h, ...cols), textRows(d.captions, h, ...cols), y, 4 * PT, 24 * PT, textRows(named, h, ...cols));
+        }
+        // An equation: the display around the destination (hyperref's is inside it), or the first below it (Typst's
+        // is above it, after the paragraph that leads to it).
+        else if (kind === 'equation') run = rows[Math.round(y)] === true ? inkRun(rows, y, 6 * PT, true, true, 90 * PT) : inkRun(rows, start(), 6 * PT, false, true, 90 * PT);
         else if (kind === 'citation' || kind === 'footnote') run = inkRun(rows, start(), 5 * PT, false, true, 50 * PT);
         else {
             // The beginning: the first ink at or below the destination (a heading's destination sits a little above
@@ -253,8 +261,8 @@ export class LinkPreviews {
             while (first < until && rows[first] !== true) first++;
             if (first >= until) run = null;
             else {
-                let last = Math.min(h - 1, first + 130 * PT);
-                while (last < h - 1 && rows[last] === true && last < first + 150 * PT) last++;
+                let last = Math.min(h - 1, first + length * PT);
+                while (last < h - 1 && rows[last] === true && last < first + (length + 20) * PT) last++;
                 while (last > first && rows[last] !== true) last--;
                 run = { first, last };
             }
@@ -275,21 +283,26 @@ export class LinkPreviews {
         return { page: target.place.page, x: x0 / PT, y: y0 / PT, width: (Math.min(w, span.last + pad) - x0) / PT, height: (Math.min(h, run.last + pad) - y0) / PT };
     }
 
-    /** The pointer came onto `link` of page `n` (box `rect` in the viewport, pointer at `px`): its preview shows after a
-     *  rest. The page it points to is drawn meanwhile. */
+    /** The pointer came onto `link` of page `n` (its box `rect` in the viewport, the pointer at `px`): the preview is
+     *  made at once, all of it, and shows after a rest of `SHOW_MS`, or as soon as it is made after that; so it shows
+     *  whole, at its final size, and never changes shape while it is seen. */
     enter(link: PageLink, n: number, rect: DOMRect, px: number): void {
         clearTimeout(this.#hideTimer);
-        if (link === this.#shown || link === this.#pending) return;
-        clearTimeout(this.#showTimer);
-        this.#pending = link;
-        void this.target(link, n).then(t => (t === null ? null : this.#drawn(t.place.page)));
-        this.#showTimer = window.setTimeout(() => void this.#show(link, n, rect, px), this.#shown === null ? SHOW_MS : 80);
+        if (link === this.#current) return;
+        const visible = this.visible;
+        this.hideNow();
+        this.#current = link;
+        const turn = this.#turn;
+        const made = this.#make(link, n).catch(() => null);
+        const rested = new Promise<void>(resolve => (this.#showTimer = window.setTimeout(resolve, visible ? 0 : SHOW_MS)));
+        void Promise.all([made, rested]).then(([content]) => {
+            if (turn !== this.#turn || content === null) return;
+            this.#present(content, rect, px);
+        });
     }
 
     /** The pointer left the link or the preview: the preview goes after a moment, unless the pointer comes back. */
     leave(): void {
-        clearTimeout(this.#showTimer);
-        this.#pending = null;
         clearTimeout(this.#hideTimer);
         this.#hideTimer = window.setTimeout(() => this.hideNow(), HIDE_MS);
     }
@@ -298,8 +311,7 @@ export class LinkPreviews {
         clearTimeout(this.#showTimer);
         clearTimeout(this.#hideTimer);
         this.#turn++;
-        this.#shown = null;
-        this.#pending = null;
+        this.#current = null;
         this.#card.hidden = true;
         this.#card.replaceChildren();
     }
@@ -308,73 +320,12 @@ export class LinkPreviews {
         return !this.#card.hidden;
     }
 
-    async #show(link: PageLink, n: number, rect: DOMRect, px: number): Promise<void> {
-        const turn = ++this.#turn;
-        this.#pending = null;
-        if (link.url !== null) {
-            if (!openable(link.url)) return;
-            const url = document.createElement('div');
-            url.className = 'pv-link-url';
-            url.textContent = link.url.replace(/^mailto:/, '');
-            this.#present(link, [url], rect, px);
-            return;
-        }
-        const target = await this.target(link, n);
-        if (turn !== this.#turn || target === null) return;
-        const kinds: PreviewKind[] = [];
-        if (target.entry !== null) kinds.push('entry');
-        // A float shows as itself; anything else as the page from where it begins.
-        kinds.push(target.kind === 'figure' ? 'figure' : 'page', 'source');
-        const preferred = remembered()[target.kind];
-        let current: PreviewKind = preferred !== undefined && kinds.includes(preferred) ? preferred : (kinds[0] ?? 'page');
-
-        const body = document.createElement('div');
-        body.className = 'pv-link-body';
-        const bar = document.createElement('div');
-        bar.className = 'pv-link-bar';
-        const where = document.createElement('span');
-        where.className = 'pv-link-where';
-        where.textContent = `p. ${target.place.page}`;
-        const tabs = document.createElement('div');
-        tabs.className = 'pv-link-tabs';
-        tabs.setAttribute('role', 'tablist');
-        const buttons = kinds.map(k => {
-            const b = document.createElement('button');
-            b.type = 'button';
-            b.className = 'pv-link-tab';
-            b.textContent = LABELS[k];
-            b.setAttribute('role', 'tab');
-            b.addEventListener('click', e => {
-                e.stopPropagation();
-                current = k;
-                remember(target.kind, k);
-                void draw();
-            });
-            return b;
-        });
-        tabs.append(...buttons);
-        bar.append(where, tabs);
-        const draw = async (): Promise<void> => {
-            buttons.forEach((b, i) => b.setAttribute('aria-selected', String(kinds[i] === current)));
-            const content = await this.#content(target, current);
-            if (turn !== this.#turn) return;
-            body.replaceChildren(content ?? this.#empty());
-            this.#place(rect, px);
-        };
-        this.#present(link, [body, bar], rect, px);
-        await draw();
-    }
-
-    #present(link: PageLink, children: HTMLElement[], rect: DOMRect, px: number): void {
-        this.#shown = link;
-        this.#card.replaceChildren(...children);
-        this.#card.hidden = false;
-        this.#place(rect, px);
-    }
-
-    /** Places the card below the link, or above it where there is no room below, at the pointer's x, in the window. */
-    #place(rect: DOMRect, px: number): void {
+    /** Shows `content` in the card, placed with its final size (measured unseen first). */
+    #present(content: HTMLElement, rect: DOMRect, px: number): void {
         const c = this.#card;
+        c.replaceChildren(content);
+        c.style.visibility = 'hidden';
+        c.hidden = false;
         const w = c.offsetWidth;
         const h = c.offsetHeight;
         const left = Math.max(8, Math.min(px - 24, window.innerWidth - w - 8));
@@ -382,36 +333,91 @@ export class LinkPreviews {
         const top = below + h <= window.innerHeight - 8 ? below : Math.max(8, rect.top - 6 - h);
         c.style.left = `${left}px`;
         c.style.top = `${top}px`;
+        c.style.visibility = '';
     }
 
-    #empty(): HTMLElement {
-        const e = document.createElement('div');
-        e.className = 'pv-link-none';
-        e.textContent = '—';
-        return e;
-    }
-
-    async #content(target: Target, as: PreviewKind): Promise<HTMLElement | null> {
-        switch (as) {
-            case 'entry':
-                return target.entry === null ? null : this.#entry(target.entry);
-            case 'source':
-                return this.#source(target);
-            case 'page':
-            case 'figure': {
-                const region = await this.region(target, as);
-                return region === null ? null : this.#picture(region);
-            }
+    /** The whole preview of `link`, ready to show; null when there is nothing to show. */
+    async #make(link: PageLink, n: number): Promise<HTMLElement | null> {
+        if (link.url !== null) {
+            if (!openable(link.url)) return null;
+            const url = document.createElement('div');
+            url.className = 'pv-link-url';
+            url.textContent = link.url.replace(/^mailto:/, '');
+            const open = link.url;
+            url.addEventListener('click', e => {
+                e.stopPropagation();
+                this.#host.open(open);
+                this.hideNow();
+            });
+            return url;
         }
+        const target = await this.target(link, n);
+        if (target === null) return null;
+        if (target.kind === 'citation') return this.#citation(target);
+        const o = this.options;
+        const region = await this.region(target, target.kind === 'figure' ? 'figure' : 'page');
+        const [picture, at] = await Promise.all([region === null ? null : this.#picture(region), this.#sourceOf(target, region)]);
+        if (picture === null) return null;
+        const box = document.createElement('div');
+        box.className = `pv-link-preview is-${o.layout}`;
+        box.title = 'Go to target · Ctrl+click on the link · scrolls the preview there';
+        box.addEventListener('click', e => {
+            e.stopPropagation();
+            this.hideNow();
+            this.#host.follow(link, n);
+        });
+        const source = at === null ? null : this.#sourceButton(at);
+        const label = o.page ? this.#label(`page ${target.place.page}`) : null;
+        if (o.layout === 'context') {
+            const thumb = await this.#thumbnail(target.place.page, region);
+            const side = document.createElement('div');
+            side.className = 'pv-link-side';
+            side.append(...[thumb, label, source].filter(e => e !== null));
+            box.append(picture, side);
+        } else if (o.layout === 'corner') {
+            box.append(picture);
+            if (source !== null) box.append(source);
+            if (label !== null) box.append(label);
+        } else {
+            const bar = document.createElement('div');
+            bar.className = 'pv-link-bar';
+            bar.append(label ?? document.createElement('span'));
+            if (source !== null) bar.append(source);
+            box.append(picture, bar);
+        }
+        return box;
+    }
+
+    #label(text: string): HTMLElement {
+        const l = document.createElement('span');
+        l.className = 'pv-link-where';
+        l.textContent = text;
+        return l;
+    }
+
+    #sourceButton(at: SourcePoint): HTMLButtonElement {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'pv-link-source';
+        b.textContent = 'Source';
+        b.title = `Go to source · ${at.file}:${at.line}`;
+        b.addEventListener('click', e => {
+            e.stopPropagation();
+            this.hideNow();
+            this.#host.jump(at);
+        });
+        return b;
     }
 
     /** The region drawn at the size it shows, crisp on this screen. */
-    async #picture(r: Region): Promise<HTMLElement | null> {
+    async #picture(r: Region): Promise<HTMLCanvasElement | null> {
         const d = await this.#drawn(r.page);
         if (d === null) return null;
-        const fit = Math.min(1.25, MAX_W / r.width, MAX_H / r.height);
-        const cssW = Math.round(r.width * fit);
-        const cssH = Math.round(r.height * fit);
+        // Never taller than fits beside the link, above or below it.
+        const tall = Math.min(this.options.size === 'page' ? 420 : MAX_H, window.innerHeight * 0.42);
+        const max = this.options.size === 'page' ? Math.min(this.#host.scale(), 600 / r.width, tall / r.height) : Math.min(1.25, MAX_W / r.width, tall / r.height);
+        const cssW = Math.round(r.width * max);
+        const cssH = Math.round(r.height * max);
         const dpr = window.devicePixelRatio || 1;
         const canvas = document.createElement('canvas');
         canvas.className = 'pv-link-pic';
@@ -426,70 +432,59 @@ export class LinkPreviews {
         return canvas;
     }
 
-    /** The lines of source at the target: the line of its first text, with a few after it; a click goes there. */
-    async #source(target: Target): Promise<HTMLElement | null> {
-        let at: { file: string; line: number } | null = null;
-        if (target.entry !== null) at = { file: target.entry.file, line: target.entry.line };
-        else {
-            const region = await this.region(target, target.kind === 'figure' ? 'figure' : 'page');
-            const y = region === null ? (target.place.y ?? 0) + 8 : region.y + 6;
-            const x = region === null ? (target.place.x ?? 72) + 4 : region.x + 8;
-            const height = region === null ? 20 : region.height;
-            const width = region === null ? 100 : region.width;
-            // The first text of the region from its top, line by line: a heading's number, or a picture, has no
-            // source of its own; a float's caption has.
-            for (let dy = 0; dy < height && at === null; dy += 4)
-                for (const dx of [0, 30, width / 2]) {
-                    at = this.#host.sourceAt(target.place.page, x + dx, y + dy);
-                    if (at !== null) break;
-                }
+    /** Page `n` small, with `region` marked on it. */
+    async #thumbnail(n: number, region: Region | null): Promise<HTMLElement | null> {
+        const d = await this.#drawn(n);
+        if (d === null) return null;
+        const cssW = 96;
+        const k = cssW / d.canvas.width;
+        const cssH = Math.round(d.canvas.height * k);
+        const dpr = window.devicePixelRatio || 1;
+        const canvas = document.createElement('canvas');
+        canvas.className = 'pv-link-thumb';
+        canvas.width = Math.round(cssW * dpr);
+        canvas.height = Math.round(cssH * dpr);
+        canvas.style.width = `${cssW}px`;
+        canvas.style.height = `${cssH}px`;
+        const ctx = canvas.getContext('2d');
+        if (ctx === null) return null;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(d.canvas, 0, 0, canvas.width, canvas.height);
+        if (region !== null) {
+            const s = k * PT * dpr;
+            ctx.fillStyle = 'rgba(37, 99, 235, 0.16)';
+            ctx.strokeStyle = 'rgba(37, 99, 235, 0.9)';
+            ctx.lineWidth = dpr;
+            ctx.fillRect(region.x * s, region.y * s, region.width * s, region.height * s);
+            ctx.strokeRect(region.x * s, region.y * s, region.width * s, region.height * s);
         }
-        if (at === null) return null;
-        const text = this.#host.sources().get(at.file);
-        if (text === undefined) return null;
-        const lines = text.split('\n');
-        const from = Math.max(0, at.line - 2);
-        const to = Math.min(lines.length, at.line + 7);
-        const box = document.createElement('div');
-        box.className = 'pv-link-src';
-        const file = document.createElement('div');
-        file.className = 'pv-link-file';
-        file.textContent = `${at.file}:${at.line}`;
-        const pre = document.createElement('pre');
-        for (let i = from; i < to; i++) {
-            const l = document.createElement('span');
-            l.className = i + 1 === at.line ? 'pv-src-line is-target' : 'pv-src-line';
-            l.textContent = `${lines[i] ?? ''}\n`;
-            pre.append(l);
-        }
-        const go = at;
-        box.addEventListener('click', e => {
-            e.stopPropagation();
-            this.#host.jump({ file: go.file, line: go.line });
-            this.hideNow();
-        });
-        box.append(file, pre);
-        return box;
+        return canvas;
     }
 
-    /** A cited entry as a reference reads: its authors, title, where it appeared and the year, with buttons that open
-     *  its DOI and its address. */
-    #entry(e: Entry): HTMLElement {
+    /** Where the target is in the source: the first text of its region, from the top, line by line (a heading's
+     *  number or a picture has no source of its own; a float's caption has). */
+    async #sourceOf(target: Target, region: Region | null): Promise<SourcePoint | null> {
+        const y = region === null ? (target.place.y ?? 0) + 8 : region.y + 6;
+        const x = region === null ? (target.place.x ?? 72) + 4 : region.x + 8;
+        const height = region === null ? 20 : region.height;
+        const width = region === null ? 100 : region.width;
+        for (let dy = 0; dy < height; dy += 4)
+            for (const dx of [0, 30, width / 2]) {
+                const at = this.#host.sourceAt(target.place.page, x + dx, y + dy);
+                if (at !== null) return { file: at.file, line: at.line };
+            }
+        return null;
+    }
+
+    /** A cited work as a reference, with buttons for its source and its DOI or address; no picture. Without its entry in
+     *  the sources (a hand-written bibliography), the text the bibliography shows for it. */
+    async #citation(target: Target): Promise<HTMLElement | null> {
+        const e = target.entry;
         const box = document.createElement('div');
-        box.className = 'pv-link-entry';
-        const who = document.createElement('div');
-        who.className = 'pv-entry-authors';
-        who.textContent = e.authors.length > 3 ? `${e.authors.slice(0, 3).join(', ')} et al.` : e.authors.join(', ');
-        const title = document.createElement('div');
-        title.className = 'pv-entry-title';
-        title.textContent = e.title ?? e.key;
-        const venue = document.createElement('div');
-        venue.className = 'pv-entry-venue';
-        venue.textContent = [e.venue, e.year].filter(v => v !== null).join(' · ');
-        box.append(...[who, title, venue].filter(el => el.textContent !== ''));
+        box.className = `pv-link-entry is-${this.options.citation}`;
         const actions = document.createElement('div');
         actions.className = 'pv-entry-actions';
-        const button = (label: string, url: string, tip: string): void => {
+        const button = (label: string, tip: string, act: () => void): void => {
             const b = document.createElement('button');
             b.type = 'button';
             b.className = 'pv-entry-open';
@@ -497,23 +492,64 @@ export class LinkPreviews {
             b.title = tip;
             b.addEventListener('click', ev => {
                 ev.stopPropagation();
-                this.#host.open(url);
+                this.hideNow();
+                act();
             });
             actions.append(b);
         };
-        if (e.doi !== null) button(`DOI ${e.doi}`, `https://doi.org/${e.doi}`, 'Open DOI · opens doi.org in a new tab');
-        if (e.url !== null && openable(e.url)) button(new URL(e.url).hostname, e.url, 'Open link · opens in a new tab');
-        const src = document.createElement('button');
-        src.type = 'button';
-        src.className = 'pv-entry-open';
-        src.textContent = `${e.file}:${e.line}`;
-        src.title = 'Go to entry · shows it in the source';
-        src.addEventListener('click', ev => {
-            ev.stopPropagation();
-            this.#host.jump({ file: e.file, line: e.line });
-            this.hideNow();
-        });
-        actions.append(src);
+        if (e === null) {
+            const region = await this.region(target, 'page');
+            const text = region === null ? '' : this.#host.linkText(region.page, region).trim();
+            if (text === '') return null;
+            const line = document.createElement('div');
+            line.className = 'pv-entry-line';
+            line.textContent = text;
+            box.append(line);
+            const at = await this.#sourceOf(target, region);
+            if (at !== null) button('Source', `Go to source · ${at.file}:${at.line}`, () => this.#host.jump(at));
+            box.append(actions);
+            return box;
+        }
+        const authors = e.authors.length > 3 ? `${e.authors.slice(0, 3).join(', ')} et al.` : e.authors.join(', ');
+        const where = [e.venue, e.year].filter(v => v !== null).join(' · ');
+        const add = (cls: string, text: string): void => {
+            if (text === '') return;
+            const d = document.createElement('div');
+            d.className = cls;
+            d.textContent = text;
+            box.append(d);
+        };
+        switch (this.options.citation) {
+            case 'card':
+                add('pv-entry-authors', authors);
+                add('pv-entry-title', e.title ?? e.key);
+                add('pv-entry-venue', where);
+                break;
+            case 'compact': {
+                add('pv-entry-title', e.title ?? e.key);
+                const first = e.authors[0]?.split(' ').at(-1) ?? '';
+                add('pv-entry-venue', [e.authors.length > 1 ? `${first} et al.` : first, e.year].filter(v => v !== '' && v !== null).join(', '));
+                break;
+            }
+            case 'line': {
+                const line = document.createElement('div');
+                line.className = 'pv-entry-line';
+                line.append(`${authors}${authors === '' ? '' : '. '}`);
+                const t = document.createElement('i');
+                t.textContent = e.title ?? e.key;
+                line.append(t, `${where === '' ? '' : `. ${where}`}.`);
+                box.append(line);
+                break;
+            }
+        }
+        button('Source', `Go to source · ${e.file}:${e.line}`, () => this.#host.jump({ file: e.file, line: e.line }));
+        if (e.doi !== null) {
+            const doi = e.doi;
+            button(`DOI ${doi}`, 'Open DOI · opens doi.org in a new tab', () => this.#host.open(`https://doi.org/${doi}`));
+        } else if (e.url !== null && openable(e.url)) {
+            const url = e.url;
+            button(new URL(url).hostname, 'Open link · opens in a new tab', () => this.#host.open(url));
+        }
         box.append(actions);
         return box;
     }

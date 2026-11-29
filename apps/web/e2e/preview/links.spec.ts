@@ -1,8 +1,9 @@
 import { expect, test, type FrameLocator, type Page } from '@playwright/test';
 import { openPaper, openTypstPaper } from '../typst-paper.ts';
 
-/** The document's own links in the preview, with the real engines: a hover shows what a link points to, Ctrl+click
- *  follows it and Alt+← comes back, a citation shows its entry with its DOI. A plain click still goes to the source. */
+/** The document's own links in the preview, with the real engines: a hover shows what a link points to, a click on
+ *  that preview or Ctrl+click on the link goes there and Alt+← comes back, a citation shows its entry with its DOI.
+ *  A plain click on the link still goes to the source. */
 
 const LATEX = {
     'main.tex': String.raw`\documentclass{article}
@@ -87,57 +88,49 @@ async function shot(page: Page, frame: FrameLocator, name: string): Promise<void
     await page.screenshot({ path: `${SHOTS}/${name}.png`, clip: { x: Math.max(0, card.x - 40), y: top, width: card.width + 80, height: card.y + card.height - top + 12 } });
 }
 
-async function tabs(page: Page, frame: FrameLocator, prefix: string): Promise<void> {
-    const names = await frame.locator('.pv-link-tab').allTextContents();
-    for (const name of names) {
-        await frame.locator('.pv-link-tab', { hasText: name }).click();
-        await expect(frame.locator('.pv-link-tab[aria-selected="true"]')).toHaveText(name);
-        await expect(frame.locator('.pv-link-body > *').first()).toBeVisible();
-        await shot(page, frame, `${prefix}-${name.toLowerCase()}`);
-    }
-}
-
 async function check(page: Page, frame: FrameLocator, prefix: string, refs: { section: string; figure: string; citation: string; equation?: string }): Promise<void> {
-    // A reference to a section: the page where it begins.
+    // A reference to a section: the beginning of the section, and a button to its source.
     await hover(page, frame, refs.section);
-    await expect(frame.locator('.pv-link-pic')).toBeVisible();
-    await expect(frame.locator('.pv-link-where')).toHaveText('p. 2');
-    await tabs(page, frame, `${prefix}-section`);
-    await frame.locator('.pv-link-tab', { hasText: 'Source' }).click();
-    await expect(frame.locator('.pv-src-line.is-target')).toContainText('Method');
-    await frame.locator('.pv-link-tab', { hasText: 'Page' }).click();
+    await expect(frame.locator('.pv-link-preview .pv-link-pic')).toBeVisible();
+    await expect(frame.locator('.pv-link-where')).toHaveCount(0);
+    await shot(page, frame, `${prefix}-section`);
 
     // A figure: the float, picture and caption.
     await hover(page, frame, refs.figure);
-    await expect(frame.locator('.pv-link-tab', { hasText: 'Figure' })).toBeVisible();
-    await expect(frame.locator('.pv-link-tab', { hasText: 'Page' })).toHaveCount(0);
-    await tabs(page, frame, `${prefix}-figure`);
-    await frame.locator('.pv-link-tab', { hasText: 'Figure' }).click();
     const pic = await frame.locator('.pv-link-pic').boundingBox();
     expect(pic?.height ?? 0).toBeGreaterThan(60);
+    await shot(page, frame, `${prefix}-figure`);
 
     // An equation: the display.
     if (refs.equation !== undefined) {
         await hover(page, frame, refs.equation);
         await expect(frame.locator('.pv-link-pic')).toBeVisible();
-        await tabs(page, frame, `${prefix}-equation`);
+        await shot(page, frame, `${prefix}-equation`);
     }
 
-    // A citation: its entry, with its DOI.
+    // A citation: its entry only, with its source and its DOI.
     await hover(page, frame, refs.citation);
-    await frame.locator('.pv-link-tab', { hasText: 'Entry' }).click();
+    await expect(frame.locator('.pv-link-pic')).toHaveCount(0);
     await expect(frame.locator('.pv-entry-title')).toContainText('book');
     await expect(frame.locator('.pv-entry-open', { hasText: 'DOI 10.5555/1102013' })).toBeVisible();
-    await tabs(page, frame, `${prefix}-citation`);
+    await expect(frame.locator('.pv-entry-open', { hasText: 'Source' })).toBeVisible();
+    await shot(page, frame, `${prefix}-citation`);
 
-    // Ctrl+click follows, and Alt+← comes back.
+    // A click on the preview goes there, and Alt+← comes back.
     const scroller = frame.locator('.pv-scroll');
     const before = await scroller.evaluate(el => el.scrollTop);
+    await hover(page, frame, refs.section);
+    await frame.locator('.pv-link-preview .pv-link-pic').click();
+    await expect(frame.locator('.pv-flash')).toHaveCount(1);
+    await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(before + 200);
+    await page.keyboard.press('Alt+ArrowLeft');
+    await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeLessThan(before + 20);
+
+    // So does Ctrl+click on the link.
     const p = await at(page, frame, refs.section);
     await page.keyboard.down('Control');
     await page.mouse.click(p.x, p.y);
     await page.keyboard.up('Control');
-    await expect(frame.locator('.pv-flash')).toHaveCount(1);
     await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(before + 200);
     await page.keyboard.press('Alt+ArrowLeft');
     await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeLessThan(before + 20);

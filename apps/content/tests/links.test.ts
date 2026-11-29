@@ -1,5 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { bibtexEntry, citationKey, destPoint, findEntry, floatRun, hayagrivaEntry, isCaption, textRows, inkRun, inkSpan, keyAt, kindOfName, linkAt, openable } from '#lib/links.ts';
+import {
+    bibtexEntry,
+    captionOf,
+    floatLabel,
+    citationKey,
+    destPoint,
+    findEntry,
+    floatRun,
+    hayagrivaEntry,
+    isCaption,
+    textRows,
+    inkRun,
+    inkSpan,
+    keyAt,
+    kindOfName,
+    linkAt,
+    openable,
+} from '#lib/links.ts';
 
 describe('links', () => {
     it('reads what hyperref names say', () => {
@@ -84,7 +101,9 @@ describe('links', () => {
             line: 3,
         });
         expect(bibtexEntry(bib, 'refs.bib', 'missing')).toBeNull();
-        expect(bibtexEntry('@book{a.b, title = "T" # " U", author={\\"Uber, J\\\'{e}r\\^ome}}', 'x.bib', 'a.b')?.title).toBe('T U');
+        const accented = bibtexEntry('@book{a.b, title = "T" # " U", author={\\"Uber, J\\\'{e}r\\^ome and M{\\"a}dje, L. and Erd{\\H o}s, P. and Gau{\\ss}, C.}}', 'x.bib', 'a.b');
+        expect(accented?.title).toBe('T U');
+        expect(accented?.authors).toEqual(['Jérôme Über', 'L. Mädje', 'P. Erdős', 'C. Gauß']);
     });
 
     it('reads a Hayagriva entry', () => {
@@ -147,15 +166,45 @@ describe('floats', () => {
 
     it("prefers a caption to nearer text (Typst puts a figure's destination above it)", () => {
         expect(floatRun(ink, text, caption, 4, 2, 6)).toEqual({ first: 8, last: 21 });
+        // The caption the reference names, however far from the destination.
+        expect(floatRun(ink, text, caption, 0, 2, 6, caption)).toEqual({ first: 8, last: 21 });
         expect(isCaption('Figure 1: A black box')).toBe(true);
         expect(isCaption('Table IV. Results')).toBe(true);
         expect(isCaption('Figures show that')).toBe(false);
+        expect(isCaption('Table 1 compares the runs.')).toBe(false);
+        expect(isCaption('Fig. 3.2. Layers')).toBe(true);
+    });
+
+    it('matches a reference to its caption', () => {
+        expect(floatLabel('Figure 1', 'end')).toEqual({ word: 'fig', number: '1' });
+        expect(floatLabel('Fig. 3.2. Layers', 'start')).toEqual({ word: 'fig', number: '3.2' });
+        expect(captionOf('Table 1', 'Table 1: Loss after training')).toBe(true);
+        expect(captionOf('Table 1', 'Figure 1: Two curves')).toBe(false);
+        expect(captionOf('2', 'Figure 2. Two curves')).toBe(true);
+        expect(captionOf('section 2', 'Figure 2. Two curves')).toBe(false);
     });
 
     it('takes a table under its caption', () => {
         const i2 = [true, true, false, false, true, true, true, true, false, false, false, false, false, true];
         const t2 = [true, true, false, false, true, false, true, false, false, false, false, false, false, true];
         expect(floatRun(i2, t2, [], 0, 2, 4)).toEqual({ first: 0, last: 7 });
+    });
+
+    it('takes the rows of a table between its rules', () => {
+        // Caption with the top rule (0-4), header (7-9), mid rule (12), two rows (15-17, 20-22), bottom rule (25),
+        // then text after a wide gap (40-42).
+        const i3 = Array<boolean>(44).fill(false);
+        const t3 = Array<boolean>(44).fill(false);
+        for (const y of [0, 1, 2, 7, 8, 9, 15, 16, 17, 20, 21, 22, 40, 41, 42]) i3[y] = t3[y] = true;
+        for (const y of [4, 12, 25]) i3[y] = true;
+        const c3 = Array<boolean>(44).fill(false);
+        c3[0] = true;
+        expect(floatRun(i3, t3, c3, 0, 2, 12)).toEqual({ first: 0, last: 25 });
+        // Caption below the table, a heading close under it: the caption ends the float.
+        const i4 = [...i3.slice(4, 26), false, false, true, true, false, false, true, true];
+        const t4 = [...t3.slice(4, 26), false, false, true, true, false, false, true, true];
+        const c4 = i4.map((_, y) => y === 24);
+        expect(floatRun(i4, t4, c4, 0, 2, 12)).toEqual({ first: 0, last: 25 });
     });
 
     it('marks the rows text covers', () => {

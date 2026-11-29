@@ -186,11 +186,33 @@ export interface Entry {
     readonly line: number;
 }
 
-/** TeX markup in a field's value made plain: braces, `\'e`-style accents and `\emph{x}`-style commands dropped,
- *  `~` and runs of space as one space. */
+/** TeX's accent commands, as Unicode's combining marks. */
+const ACCENTS: Readonly<Record<string, string>> = {
+    '`': '\u0300',
+    "'": '\u0301',
+    '^': '\u0302',
+    '~': '\u0303',
+    '=': '\u0304',
+    u: '\u0306',
+    '.': '\u0307',
+    '"': '\u0308',
+    r: '\u030a',
+    H: '\u030b',
+    v: '\u030c',
+    d: '\u0323',
+    c: '\u0327',
+    k: '\u0328',
+    b: '\u0331',
+};
+/** TeX's commands for letters of their own. */
+const LETTERS: Readonly<Record<string, string>> = { ss: 'ß', o: 'ø', O: 'Ø', aa: 'å', AA: 'Å', ae: 'æ', AE: 'Æ', oe: 'œ', OE: 'Œ', l: 'ł', L: 'Ł', i: 'ı', j: 'ȷ' };
+
+/** TeX markup in a field's value made plain: accents and special letters as Unicode (`\"a` is ä), braces and
+ *  `\emph{x}`-style commands dropped, `~` and runs of space as one space. */
 function plain(s: string): string {
     return s
-        .replace(/\\[`'^"~=.uvHtcdbrk]\s*\{?([A-Za-z])\}?/g, '$1')
+        .replace(/\\(ss|aa|AA|ae|AE|oe|OE|o|O|l|L|i|j)(?![A-Za-z])\s*/g, (_, l: string) => LETTERS[l] ?? l)
+        .replace(/\\([`'^"~=.uvHtcdbrk])\s*\{?\s*([A-Za-zıȷ])\}?/g, (_, a: string, l: string) => `${l}${ACCENTS[a] ?? ''}`.normalize('NFC'))
         .replace(/\\(?:emph|textit|textbf|textsc|textrm|mathrm|url|texttt)\s*\{/g, '{')
         .replace(/\\&/g, '&')
         .replace(/\\([A-Za-z]+)\s*/g, '$1')
@@ -370,10 +392,12 @@ export function keyAt(line: string, column: number): string | null {
 }
 
 /** The rows of a float a destination points to: the caption (the nearest block with a row of `captions`, within
- *  four reaches of row `at`; else the block nearest to it, within `reach` rows) together with the blocks of graphics next to it (above it first, else below it), each no more than `reach`
- *  rows from the last; the text above or below them stops it. `ink` and `text` say per row whether it has ink, and
+ *  four reaches of row `at`; else the nearest block of graphics, else the nearest block, within `reach` rows) together with the blocks of graphics next to it (above it first, else below it), each no more than `reach`
+ *  rows from the last, and text blocks no more than half of `reach` from the last that close rows of text lead on
+ *  to a rule (a table's rows); other text, and another float's caption, stop it. `ink` and `text` say per row whether it has ink, and
  *  whether a text line covers it (graphics are ink no text covers: pictures, rules, drawings). Blocks are runs of ink
- *  rows that fewer than `gap` empty rows break. Null when no block is within `reach` of `at`. */
+ *  rows that fewer than `gap` empty rows break. `named` marks the rows of the caption the reference names, wherever it
+ *  is on the page: it is taken first. Null when no block is within `reach` of `at`. */
 export function floatRun(
     ink: readonly boolean[],
     text: readonly boolean[],
@@ -381,8 +405,9 @@ export function floatRun(
     at: number,
     gap: number,
     reach: number,
+    named: readonly boolean[] = [],
 ): { first: number; last: number } | null {
-    const blocks: { first: number; last: number; graphic: boolean; caption: boolean }[] = [];
+    const blocks: { first: number; last: number; graphic: boolean; caption: boolean; named: boolean }[] = [];
     let blank = gap;
     for (let y = 0; y < ink.length; y++) {
         if (!ink[y]) {
@@ -391,37 +416,67 @@ export function floatRun(
         }
         const prev = blocks.at(-1);
         if (prev !== undefined && blank < gap) prev.last = y;
-        else blocks.push({ first: y, last: y, graphic: false, caption: false });
+        else blocks.push({ first: y, last: y, graphic: false, caption: false, named: false });
         const b = blocks.at(-1);
         if (b !== undefined && !text[y]) b.graphic = true;
         if (b !== undefined && captions[y]) b.caption = true;
+        if (b !== undefined && named[y]) b.named = true;
         blank = 0;
     }
     const away = (b: { first: number; last: number }): number => (at < b.first ? b.first - at : at > b.last ? at - b.last : 0);
     // The nearest caption (a block with a line that starts "Figure 1", "Table 2", ...) a few reaches away at most, else
     // the nearest block.
     let c = -1;
-    for (const [i, b] of blocks.entries()) if (b.caption && away(b) <= reach * 4 && (c < 0 || away(b) < away(blocks[c] ?? b))) c = i;
+    for (const [i, b] of blocks.entries()) if (b.named && (c < 0 || away(b) < away(blocks[c] ?? b))) c = i;
+    if (c < 0) for (const [i, b] of blocks.entries()) if (b.caption && away(b) <= reach * 4 && (c < 0 || away(b) < away(blocks[c] ?? b))) c = i;
+    // Else the nearest picture (Typst's destination sits above a figure, whose caption may be far below), else any block.
+    if (c < 0) for (const [i, b] of blocks.entries()) if (b.graphic && away(b) <= reach && (c < 0 || away(b) < away(blocks[c] ?? b))) c = i;
     if (c < 0) for (const [i, b] of blocks.entries()) if (away(b) <= reach && (c < 0 || away(b) < away(blocks[c] ?? b))) c = i;
     const caption = blocks[c];
     if (caption === undefined) return null;
-    // The graphics beside the caption, joined to it while each is within reach of the last.
-    const grow = (step: -1 | 1): { first: number; last: number } | null => {
+    // The graphics beside the caption, joined to it while each is within reach of the last, and the text close to them.
+    const tight = Math.floor(reach / 2);
+    // Whether the text block `i` is inside a table: close rows of text go on, the way of `step`, to a rule.
+    const ruled = (i: number, step: -1 | 1): boolean => {
+        for (let j = i; j >= 0 && j < blocks.length; j += step) {
+            const b = blocks[j];
+            const next = blocks[j + step];
+            if (b === undefined || next === undefined) return false;
+            if ((step < 0 ? b.first - next.last : next.first - b.last) > (next.graphic ? reach : tight)) return false;
+            // Another float's caption is not this table's.
+            if (next.caption) return false;
+            if (next.graphic) return true;
+        }
+        return false;
+    };
+    const grow = (step: -1 | 1): { first: number; last: number; captioned: boolean } | null => {
         let first = caption.first;
         let last = caption.last;
         let found = false;
+        let captioned = false;
         for (let i = c + step; i >= 0 && i < blocks.length; i += step) {
             const b = blocks[i];
-            if (b === undefined || !b.graphic) break;
-            if (step < 0 ? first - b.last > reach : b.first - last > reach) break;
+            if (b === undefined) break;
+            // A picture's parts may stand apart; a table's rows of text sit close between its rules.
+            const apart = step < 0 ? first - b.last : b.first - last;
+            if (apart > (b.graphic ? reach : tight)) break;
+            // One caption to a float.
+            if (b.caption && caption.caption) break;
+            if (!b.graphic && !b.caption && !ruled(i, step)) break;
             first = Math.min(first, b.first);
             last = Math.max(last, b.last);
             found = true;
+            // A caption ends the float on its side.
+            if (b.caption) {
+                captioned = true;
+                break;
+            }
         }
-        return found ? { first, last } : null;
+        return found ? { first, last, captioned } : null;
     };
-    const run = grow(-1) ?? grow(1) ?? { first: caption.first, last: caption.last };
-    if (!caption.graphic) return run;
+    const grown = grow(-1) ?? grow(1) ?? { first: caption.first, last: caption.last, captioned: false };
+    const run = { first: grown.first, last: grown.last };
+    if (!caption.graphic || caption.caption || grown.captioned) return run;
     // The destination was nearer the picture than its caption: the caption is the text just below it, or above it.
     const after = blocks.findIndex(b => b.first > run.last);
     const next = after < 0 ? undefined : blocks[after];
@@ -443,7 +498,28 @@ export function textRows(boxes: readonly Rect[], height: number, x0: number, x1:
     return rows;
 }
 
-/** Whether a line of text starts a float's caption: "Figure 1", "Fig. 2:", "Table IV", "Listing 3", ... */
+const FLOAT_WORD = String.raw`Figure|Fig\.|Table|Tab\.|Listing|Algorithm|Abbildung|Abb\.|Tabelle|Figura|Tabla|Tableau`;
+
+/** The float a reference's text or a caption names: its kind word ("fig", "tab", ...: the first three letters, null
+ *  when the text has only the number, as hyperref links `Figure~\ref{x}`) and its number. `at` says where the label
+ *  is: all of a reference's text (`end`), or the start of a caption. Null when the text names no number. */
+export function floatLabel(text: string, at: 'end' | 'start'): { word: string | null; number: string } | null {
+    const label = String.raw`(?:(${FLOAT_WORD})\s*)?([\dIVXLC]+(?:\.\d+)*|[A-Z]\.?\d+)`;
+    const m = new RegExp(at === 'end' ? `^\\s*${label}\\s*$` : `^\\s*${label}`, 'u').exec(text);
+    if (m === null || m[2] === undefined) return null;
+    return { word: m[1] === undefined ? null : m[1].slice(0, 3).toLowerCase(), number: m[2] };
+}
+
+/** Whether `caption` is the caption of the float that a reference reading `ref` names (same number, and same kind
+ *  when the reference says it). */
+export function captionOf(ref: string, caption: string): boolean {
+    const r = floatLabel(ref, 'end');
+    const c = floatLabel(caption, 'start');
+    return r !== null && c !== null && r.number === c.number && (r.word === null || r.word === c.word);
+}
+
+/** Whether a line of text starts a float's caption: "Figure 1:", "Fig. 2.", "Table IV:", "Listing 3 —", ... The mark
+ *  after the number tells a caption from a line that starts with a reference ("Table 1 compares the runs"). */
 export function isCaption(line: string): boolean {
-    return /^\s*(?:Figure|Fig\.|Table|Tab\.|Listing|Algorithm|Abbildung|Abb\.|Tabelle|Figura|Tabla|Tableau)\s*(?:[\dIVXLC]+|[A-Z]\.?\d)/u.test(line);
+    return /^\s*(?:Figure|Fig\.|Table|Tab\.|Listing|Algorithm|Abbildung|Abb\.|Tabelle|Figura|Tabla|Tableau)\s*(?:[\dIVXLC]+|[A-Z]\.?\d)(?:\.\d+)*\s*[:.|—–-]/u.test(line);
 }

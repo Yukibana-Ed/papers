@@ -209,6 +209,8 @@ export class Viewer {
             },
             linkText: (n, b) => this.#textIn(n, b),
             jump: at => this.#events.jump(at, null),
+            follow: (link, n) => void this.#follow(link, n),
+            scale: () => this.scale,
             open: url => {
                 if (openable(url)) this.#events.open(url);
             },
@@ -739,11 +741,31 @@ export class Viewer {
         const r = view.el.getBoundingClientRect();
         const s = this.scale;
         const out: string[] = [];
+        const x0 = r.left + b.x * s - 2;
+        const x1 = r.left + (b.x + b.width) * s + 2;
+        const y0 = r.top + b.y * s - 2;
+        const y1 = r.top + (b.y + b.height) * s + 2;
+        const inside = (t: DOMRect): boolean => {
+            const x = (t.left + t.right) / 2;
+            const y = (t.top + t.bottom) / 2;
+            return x >= x0 && x <= x1 && y >= y0 && y <= y1;
+        };
+        const range = document.createRange();
         for (const run of textRuns(view.el)) {
             const t = run.box;
-            const x = (t.left + t.right) / 2 - r.left;
-            const y = (t.top + t.bottom) / 2 - r.top;
-            if (x >= b.x * s - 2 && x <= (b.x + b.width) * s + 2 && y >= b.y * s - 2 && y <= (b.y + b.height) * s + 2) out.push(run.text.data);
+            if (t.right < x0 || t.left > x1 || t.bottom < y0 || t.top > y1) continue;
+            if (inside(t)) {
+                out.push(run.text.data);
+                continue;
+            }
+            // A run longer than the link (a line of Typst's text): its characters inside the link.
+            let part = '';
+            for (let i = 0; i < run.text.length; i++) {
+                range.setStart(run.text, i);
+                range.setEnd(run.text, i + 1);
+                if (inside(range.getBoundingClientRect())) part += run.text.data[i] ?? '';
+            }
+            if (part !== '') out.push(part);
         }
         return out.join(' ');
     }
