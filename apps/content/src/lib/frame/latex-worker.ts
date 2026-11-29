@@ -2,15 +2,17 @@
 import { Latex, RemoteTree, treeWith, type Flavor, type Project, type Tree } from '@yukibana/papers-tex-engine';
 import type { FileContents } from '@yukibana/papers-frame-protocol';
 import { FORMAT_FILE, FORMAT_PATH, pdftexUrl, TL_FILE_PATH, TL_FILE_TIME } from '#lib/pdftex-assets.ts';
+import { FONT_INDEX_FILE, FONT_INDEX_PATH, XE_FORMAT_FILE, XE_FORMAT_PATH, xetexUrl } from '#lib/xetex-assets.ts';
 import { FONT_NAMES_FILE, FONT_NAMES_PATH, LUA_FORMAT_FILE, LUA_FORMAT_PATH, LUAOTFLOAD_CONF, LUAOTFLOAD_CONF_PATH, luatexUrl } from '#lib/luatex-assets.ts';
 import recorded from '#lib/tl-follows.json' with { type: 'json' };
 import type { FromLatexWorker, ToLatexWorker } from './latex-messages.ts';
 import { aheadFor, type Follows } from './tl-ahead.ts';
 
-/** Our pdfTeX and LuaTeX in a worker of the content frame, keeping the project's LaTeX document built: after each
- *  change, the passes go on from the last snapshot the change did not reach (packages/tex-engine), and each finished
- *  pass is sent to the frame. LuaTeX, its format and the database of TeX Live's fonts are fetched for the first
- *  LuaLaTeX build.
+/** Our pdfTeX, LuaTeX and XeTeX in a worker of the content frame, keeping the project's LaTeX document built: after
+ *  each change, the passes go on from the last snapshot the change did not reach (packages/tex-engine), and each
+ *  finished pass is sent to the frame. LuaTeX, its format and the database of TeX Live's fonts are fetched for the
+ *  first LuaLaTeX build; XeTeX, xdvipdfmx, XeTeX's format and its index of TeX Live's fonts for the first XeLaTeX
+ *  build.
  *
  *  The engine sees a TeX Live installation at `/texlive`: its file database comes with the engine, and each file is
  *  fetched from the store the first time a run reads it, with a synchronous request (the engine cannot wait otherwise),
@@ -137,6 +139,8 @@ async function load(): Promise<Engine> {
             [`${ROOT}/bin/x86_64-linux/pdftex`, new Uint8Array(0)],
             [`${ROOT}/bin/x86_64-linux/bibtex8`, new Uint8Array(0)],
             [`${ROOT}/bin/x86_64-linux/luahbtex`, new Uint8Array(0)],
+            [`${ROOT}/bin/x86_64-linux/xetex`, new Uint8Array(0)],
+            [`${ROOT}/bin/x86_64-linux/xdvipdfmx`, new Uint8Array(0)],
             [`${ROOT}/texmf-dist/ls-R`, dist],
             [`${ROOT}/texmf-var/ls-R`, variable],
             [`${ROOT}/texmf-dist/web2c/texmf.cnf`, cnf],
@@ -155,6 +159,9 @@ interface Flavored {
     readonly program: string;
     readonly format: string;
     readonly cache: Project;
+    /** XeLaTeX's: xdvipdfmx, and the path of the index of fonts in the tree. */
+    readonly xdvipdfmx?: WebAssembly.Module;
+    readonly fontIndex?: string;
 }
 
 /** Downloads the engine of `flavor` and what it runs with; only the flavor a document asks for is downloaded. */
@@ -166,6 +173,29 @@ async function fetchFlavor(flavor: Flavor, tree: RemoteTree): Promise<Flavored> 
             tree: treeWith(tree, new Map([[`${ROOT}/${FORMAT_PATH}`, format]])),
             program: `${ROOT}/bin/x86_64-linux/pdftex`,
             format: `${ROOT}/${FORMAT_PATH}`,
+            cache: new Map(),
+        };
+    }
+    if (flavor === 'xelatex') {
+        const [engine, xdvipdfmx, format, index] = await Promise.all([
+            compile(xetexUrl('xetex.wasm')),
+            compile(xetexUrl('xdvipdfmx.wasm')),
+            download(xetexUrl(XE_FORMAT_FILE)),
+            download(xetexUrl(FONT_INDEX_FILE)),
+        ]);
+        return {
+            engine,
+            xdvipdfmx,
+            tree: treeWith(
+                tree,
+                new Map([
+                    [`${ROOT}/${XE_FORMAT_PATH}`, format],
+                    [`${ROOT}/${FONT_INDEX_PATH}`, index],
+                ]),
+            ),
+            program: `${ROOT}/bin/x86_64-linux/xetex`,
+            format: `${ROOT}/${XE_FORMAT_PATH}`,
+            fontIndex: `${ROOT}/${FONT_INDEX_PATH}`,
             cache: new Map(),
         };
     }
@@ -328,6 +358,8 @@ async function start(loaded: Engine): Promise<void> {
             tree: flavored.tree,
             program: flavored.program,
             format: flavored.format,
+            ...(flavored.xdvipdfmx === undefined ? {} : { xdvipdfmx: flavored.xdvipdfmx }),
+            ...(flavored.fontIndex === undefined ? {} : { fontIndex: flavored.fontIndex }),
             time: Math.floor(now.getTime() / 1000),
             zone: -now.getTimezoneOffset() * 60,
             // What fonts the builder of the day before worked out is good today.

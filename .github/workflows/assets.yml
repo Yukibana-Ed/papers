@@ -40,8 +40,12 @@ on:
         description: Upload our LuaTeX's module, with the LuaLaTeX format and font names it makes from the deployed snapshot
         type: boolean
         default: true
+      xetex:
+        description: Upload our XeTeX's modules, with the XeLaTeX format and index of fonts it makes from the deployed snapshot
+        type: boolean
+        default: true
       texlive:
-        description: Build and upload a TeX Live snapshot, with the formats (and LuaTeX's font names) our engines make from it
+        description: Build and upload a TeX Live snapshot, with the formats (and LuaTeX's and XeTeX's fonts) our engines make from it
         type: boolean
         default: false
       snapshot:
@@ -160,6 +164,27 @@ jobs:
             --header-upload "Content-Encoding: br" --header-upload "Cache-Control: public, max-age=31536000, immutable" \
             --transfers 8 --stats-one-line --stats 30s
 
+      # fontconfig, to list the fonts of TeX Live for XeTeX's index (packages/xetex-wasm/src/fontconfig/list.c).
+      - name: Install fontconfig
+        if: inputs.xetex || inputs.texlive
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libfontconfig-dev
+
+      - name: Upload XeTeX
+        if: inputs.xetex
+        working-directory: apps/content
+        run: |
+          # As for LuaTeX: the modules of the locked build, and what that build makes from the TeX Live the origin serves
+          # now: the XeLaTeX format and the index of the installation's fonts.
+          snapshot=$(sed -n 's/^ *"PDFTEX_SNAPSHOT": "\([A-Za-z0-9._-]*\)".*/\1/p' wrangler.jsonc)
+          origin=https://$(sed -n 's/.*"pattern": "\([a-z0-9.-]*\)".*/\1/p' wrangler.jsonc)
+          if [ -z "$snapshot" ] || [ "$origin" = "https://" ]; then echo "::error::wrangler.jsonc names no PDFTEX_SNAPSHOT or no route"; exit 1; fi
+          [ -d "$RUNNER_TEMP/tl-paths" ] || rclone copy "r2:yukibana-papers-assets/tl/$snapshot/paths" "$RUNNER_TEMP/tl-paths" --transfers 32 --stats-one-line --stats 30s
+          node scripts/xetex.ts make-from "$origin" "$RUNNER_TEMP/tl-paths" "$RUNNER_TEMP/xetex-made"
+          node scripts/xetex.ts stage "$RUNNER_TEMP/xetex-br" "$RUNNER_TEMP/xetex-made" "$snapshot"
+          rclone copy "$RUNNER_TEMP/xetex-br" "r2:yukibana-papers-assets" --ignore-existing --no-update-modtime \
+            --header-upload "Content-Encoding: br" --header-upload "Cache-Control: public, max-age=31536000, immutable" \
+            --transfers 8 --stats-one-line --stats 30s
+
       # TeX Live from a CTAN mirror, runtime files only: what kpathsea can be asked for.
       - name: Install TeX Live
         if: inputs.texlive
@@ -190,6 +215,9 @@ jobs:
           # LuaTeX's format and the installation's font names, made by our LuaTeX.
           node scripts/luatex.ts make "$RUNNER_TEMP/texlive" "$RUNNER_TEMP/luatex-made"
           node scripts/luatex.ts stage "$RUNNER_TEMP/format-br" "$RUNNER_TEMP/luatex-made" "$SNAPSHOT"
+          # XeTeX's format and the index of the installation's fonts, made by our XeTeX.
+          node scripts/xetex.ts make "$RUNNER_TEMP/texlive" "$RUNNER_TEMP/xetex-made"
+          node scripts/xetex.ts stage "$RUNNER_TEMP/format-br" "$RUNNER_TEMP/xetex-made" "$SNAPSHOT"
           rm -rf "$RUNNER_TEMP/texlive"
           # The objects first, then the index that names them: a reader never sees a name without its object.
           rclone copy "$RUNNER_TEMP/tlstore/objects" "r2:yukibana-papers-assets/tl/$SNAPSHOT/objects" --no-update-modtime \
