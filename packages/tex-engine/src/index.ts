@@ -2,5 +2,5 @@ export { absolute, commonPrefix, projectKind, projectList, type DirEntry, type K
 export { heldBytes, Machine, PAGE, type EngineExports, type HostImports, type MachineStats, type MemoryImage } from './memory.ts';
 export { FitMemo, furthest, Run, type JobSettings, type RunOptions, type Snapshot, type Stop } from './run.ts';
 export { Session, type Resumption, type SessionOptions } from './session.ts';
-export { dumpFormat, Latex, type LatexResult, type LatexSettings } from './latex.ts';
-export { RemoteTree } from './remote.ts';
+export { dumpFormat, Latex, type Flavor, type LatexResult, type LatexSettings } from './latex.ts';
+export { RemoteTree, type RemoteFacts } from './remote.ts';

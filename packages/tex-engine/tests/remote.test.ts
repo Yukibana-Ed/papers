@@ -64,4 +64,22 @@ describe('a remote tree', () => {
         expect(new TextDecoder().decode(t.read(path) ?? undefined)).toBe('given');
         expect(asked).toEqual([]);
     });
+    it('knows the length of a file it has not fetched when it is told how, and gives its files one time', () => {
+        const asked: string[] = [];
+        const given = new Map([['/texlive/texmf-dist/ls-R', bytes(LSR)]]);
+        const fetch = (path: string): Uint8Array => {
+            asked.push(path);
+            return bytes(`contents of ${path}`);
+        };
+        const article = '/texlive/texmf-dist/tex/latex/base/article.cls';
+        const told = new RemoteTree(given, fetch, { size: path => `contents of ${path}`.length, time: 1_764_288_000 });
+        expect(told.size(article)).toBe(`contents of ${article}`.length);
+        expect(told.time()).toBe(1_764_288_000);
+        expect(asked).toEqual([]);
+        // Without that, a length costs the file.
+        const untold = new RemoteTree(given, fetch);
+        expect(untold.size(article)).toBe(`contents of ${article}`.length);
+        expect(untold.time()).toBeNull();
+        expect(asked).toEqual([article]);
+    });
 });

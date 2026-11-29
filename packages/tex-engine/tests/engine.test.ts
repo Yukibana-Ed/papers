@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { furthest, heldBytes, Machine, Run, Session, type Project, type Snapshot } from '../src/index.ts';
-import { edited, engine, job, outputs, pdfPages, PREAMBLE, project, text } from './support.ts';
+import { edited, engine, job, outputs, pdfPages, PREAMBLE, project, text, tree } from './support.ts';
 
 const ready = engine !== null;
 /** A machine that checks, at every capture and restore, that the engine marked every page it wrote. */
@@ -91,6 +91,15 @@ describe.runIf(ready)('a run', () => {
             again.go();
             expect(outputs(again.outputs())).toEqual(want);
         }
+    });
+
+    it('is told a file of the tree has the length and the time the tree gives it, and a file of the project the time of the job', () => {
+        const brought = { ...tree({ '/bin/part.tex': new TextEncoder().encode('12345') }), time: (): number => 1_600_000_000 };
+        const asks = String.raw`\message{<\pdffilesize{/bin/part.tex} \pdffilemoddate{/bin/part.tex} \pdffilemoddate{main.tex}>}`;
+        const run = new Run({ machine: machine(), job: { ...job, tree: brought }, project: project({ 'main.tex': `${PREAMBLE}${asks}\n\\end\n` }) });
+        expect(run.go()).toBe('done');
+        // 2020-09-13 12:26:40 and 2023-11-14 22:13:20, UTC.
+        expect(text(run.outputs().get('/project/main.log'))).toContain('<5 D:20200913122640Z D:20231114221320Z>');
     });
 
     it('holds once a page is out, shows what it has, and goes on', () => {

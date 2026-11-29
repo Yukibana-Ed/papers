@@ -186,7 +186,7 @@ export class IncrementalBuilds {
         const { format } = keptFormat(this.#modules.pdftex, this.#modules.bytes, new DiskTree(place, mount), PROGRAM, Math.floor(now.getTime() / 1000), cache);
         kept = {
             latex: new Latex({
-                pdftex: this.#modules.pdftex,
+                engine: this.#modules.pdftex,
                 bibtex: bibtex ? this.#modules.bibtex : null,
                 tree: new DiskTree(new Map([...place, [FORMAT, format]]), mount),
                 program: PROGRAM,

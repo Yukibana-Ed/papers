@@ -72,7 +72,7 @@ function reads(pdftex: WebAssembly.Module, bibtex: WebAssembly.Module, source: s
         [`${ROOT}/${FORMAT_PATH}`, get(`engine/pdftex/${FORMAT_FILE}`)],
     ]);
     const tree = new RemoteTree(given, path => tlFile(path.slice(ROOT.length + 1)));
-    const latex = new Latex({ pdftex, bibtex, tree, program: `${ROOT}/bin/x86_64-linux/pdftex`, format: `${ROOT}/${FORMAT_PATH}`, time: 1_700_000_000, zone: 0 });
+    const latex = new Latex({ engine: pdftex, bibtex, tree, program: `${ROOT}/bin/x86_64-linux/pdftex`, format: `${ROOT}/${FORMAT_PATH}`, time: 1_700_000_000, zone: 0 });
     const encoder = new TextEncoder();
     const project = new Map<string, Uint8Array>([['main.tex', encoder.encode(source)]]);
     if (bib !== null) project.set('refs.bib', encoder.encode(bib));

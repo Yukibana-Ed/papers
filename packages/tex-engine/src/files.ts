@@ -18,6 +18,12 @@ export interface Tree {
     kind(path: string): Kind;
     /** The entries of the directory at `path`, sorted by name. Precondition: `kind(path) === 2`. */
     list(path: string): readonly DirEntry[];
+    /** The length of the file at `path` in bytes, which a tree may know without having the file's bytes.
+     *  Precondition: `kind(path) === 1`. */
+    size(path: string): number;
+    /** When the file at `path` was last written, in seconds since 1970, the same whenever it is asked; null when the
+     *  tree does not know, and a run is then told the job's time. Precondition: `kind(path) === 1`. */
+    time(path: string): number | null;
 }
 
 /** A state of the project: the bytes of each file, by its path relative to the project's root (`/` between

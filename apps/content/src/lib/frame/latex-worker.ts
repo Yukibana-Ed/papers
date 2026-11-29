@@ -259,7 +259,7 @@ async function start(loaded: Engine): Promise<void> {
     if (latex === null || day !== today) {
         const now = new Date();
         latex = new Latex({
-            pdftex: loaded.pdftex,
+            engine: loaded.pdftex,
             bibtex: loaded.bibtex,
             tree: loaded.tree,
             program: `${ROOT}/bin/x86_64-linux/pdftex`,

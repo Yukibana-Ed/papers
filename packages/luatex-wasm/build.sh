@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# Builds LuaHBTeX as a WebAssembly module whose run can pause and go on, from TeX Live's sources (the archive
+# upstream.json pins) with patches/ and the kpathsea patch of ../pdftex-wasm applied, and packs it as an npm package.
+#
+#   build.sh <work> <out>
+#
+# <work> is a directory for the sources, the tools and the build (kept between runs: a step whose result is there is
+# not repeated); <out> receives luatex-wasm-<version>-yb.<build>.tgz and BUILDINFO.json. Needs a C and C++ compiler
+# and make (TeX Live's own build makes its tools natively), git, node, python3 (emsdk), curl, patch and xz. Linux only.
+# Run by .github/workflows/luatex-wasm.yml.
+#
+# Unlike pdfTeX's recipe, which compiles a list of files, this one lets TeX Live's own build make the libraries for
+# WebAssembly (LuaTeX is Lua, HarfBuzz, MetaPost and more, each with a build of its own) and links them itself.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+shared="$here/../pdftex-wasm"
+work="$(mkdir -p "$1" && cd "$1" && pwd)"
+out="$(mkdir -p "$2" && cd "$2" && pwd)"
+field() { node -e 'const u = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(process.argv[2].split(".").reduce((o, k) => o[k], u))' "$here/upstream.json" "$1"; }
+
+version="$(field version)"
+build="$(field build)"
+export SOURCE_DATE_EPOCH="$(field time)"
+name="luatex-wasm-$version-yb.$build"
+jobs="$(nproc)"
+
+# The sources: TeX Live's release archive, checked, with the patches and inc.h.
+patches=("$shared/patches/0002-kpathsea-asks-the-host.patch" "$here"/patches/0*.patch)
+stamp() { cat "${patches[@]}" "$shared/src/inc.h" | sha256sum; }
+archive="$work/$(basename "$(field source.url)")"
+if [ ! -f "$archive" ]; then
+    curl -fsSL --retry 3 -o "$archive.part" "$(field source.url)"
+    mv "$archive.part" "$archive"
+fi
+echo "$(field source.sha256)  $archive" | sha256sum -c -
+S="$work/$(field source.directory)"
+if [ ! -f "$S/.patched" ]; then
+    rm -rf "$S"
+    tar -xJf "$archive" -C "$work"
+    for p in "${patches[@]}"; do
+        patch -d "$S" -p1 --no-backup-if-mismatch <"$p"
+    done
+    cp "$shared/src/inc.h" "$S/texk/web2c/luatexdir/inc.h"
+    stamp >"$S/.patched"
+fi
+if [ "$(stamp)" != "$(cat "$S/.patched")" ]; then
+    echo "the patches changed since $S was made: remove it" >&2
+    exit 1
+fi
+
+# The tools of TeX Live's build that run during it (ctangle makes MetaPost's C, tangle and tie are asked for by
+# web2c's configure), natively: web2c with none of its engines is its configuration, kpathsea, and those tools.
+others="$(printf -- '--disable-%s ' tex mf mf-nowin pdftex luatex luajittex luajithbtex mfluajit mfluajit-nowin mflua mflua-nowin xetex mp pmp upmp ptex eptex uptex euptex aleph hitex)"
+N="$work/native"
+if [ ! -x "$N/texk/web2c/ctangle" ]; then
+    mkdir -p "$N"
+    # shellcheck disable=SC2086
+    (
+        cd "$N" &&
+            "$S/configure" --disable-all-pkgs --enable-web2c $others --disable-luahbtex --disable-synctex --disable-native-texlive-build --without-x \
+                --disable-shared --enable-static >configure.log 2>&1 &&
+            make -j"$jobs" >make.log 2>&1 &&
+            make -C texk/web2c -j"$jobs" tangle ctangle tie >>make.log 2>&1
+    ) || {
+        tail -n 40 "$N/make.log" >&2
+        exit 1
+    }
+fi
+tools="$work/tools"
+mkdir -p "$tools"
+cp "$N/texk/web2c/tangle" "$N/texk/web2c/ctangle" "$N/texk/web2c/tie" "$tools/"
+
+# Emscripten, at the pinned version.
+emsdk="$work/emsdk"
+emscripten="$(field emscripten)"
+if [ ! -f "$emsdk/upstream/emscripten/emscripten-version.txt" ] || [ "$(tr -d '"\n' <"$emsdk/upstream/emscripten/emscripten-version.txt")" != "$emscripten" ]; then
+    rm -rf "$emsdk"
+    git clone -q --depth 1 --branch "$emscripten" https://github.com/emscripten-core/emsdk.git "$emsdk"
+    "$emsdk/emsdk" install "$emscripten" >/dev/null
+    "$emsdk/emsdk" activate "$emscripten" >/dev/null
+fi
+# shellcheck disable=SC1091
+source "$emsdk/emsdk_env.sh" >/dev/null 2>&1
+export PATH="$tools:$PATH"
+
+# TeX Live's build for WebAssembly, as far as the libraries LuaHBTeX is linked from. Paths of this machine are kept
+# out of the objects. The programs of the build itself (kpsewhich, luahbtex with Emscripten's JavaScript) are not made.
+W="$work/wasm"
+flags="-O2 -w -sSUPPORT_LONGJMP=wasm -DINC_HOST -ffile-prefix-map=$work=."
+if [ ! -f "$W/texk/web2c/libluatex.a" ]; then
+    mkdir -p "$W"
+    # shellcheck disable=SC2086
+    (
+        cd "$W" &&
+            emconfigure "$S/configure" --host=wasm32-unknown-emscripten --build="$("$S/build-aux/config.guess")" --disable-all-pkgs --enable-web2c $others --enable-luahbtex \
+                --disable-synctex --disable-native-texlive-build --without-x --disable-shared --enable-static BUILDCC=gcc BUILDCXX=g++ CFLAGS="$flags" CXXFLAGS="$flags" \
+                >configure.log 2>&1 &&
+            # TeX Live's make configures every directory of libs and texk on entering it, also the ones it will not
+            # build (LuaJIT's configure fails here). So only the ones LuaHBTeX is made of are configured, with the
+            # command TeX Live's make would use, and built: each library after the ones it looks for. Of kpathsea only
+            # the library is made (its programs do not link without the host), of web2c what is linked below.
+            for d in libs/zlib libs/libpng libs/zziplib libs/pplib libs/graphite2 libs/harfbuzz libs/lua53 texk/kpathsea texk/web2c; do
+                mkdir -p "$d" && (cd "$d" && eval "emmake $SHELL $(sed "s,auxdir/auxsub,$d,g" "$W/subsubdir-conf.cmd") --silent") >>configure.log 2>&1 || exit 1
+                case "$d" in
+                libs/*) emmake make -j"$jobs" -C "$d" >>make.log 2>&1 || exit 1 ;;
+                texk/kpathsea) emmake make -j"$jobs" -C "$d" libkpathsea.la >>make.log 2>&1 || exit 1 ;;
+                esac
+            done &&
+            # web2c's rules name the build's own tangle, ctangle and tie for the target as prerequisites though the
+            # native ones run ("We depend on ctangleboot, even though we might not use it"): they are not made (-o),
+            # since a program for the target does not link without the host.
+            emmake make -j"$jobs" -o ctangleboot -o ctangle -o tangleboot -o tangle -o tie -C texk/web2c luatexdir/luahbtex-luatex.o mplibdir/luahbtex-lmplib.o libluahbtexspecific.a libluatex.a libff.a libluamisc.a libluasocket.a \
+                libluaffi.a libluaharfbuzz.a libluaharfbuzzsubset.a libmplibcore.a lib/lib.a libmputil.a libunilib.a libmd5.a >>make.log 2>&1
+    ) || {
+        tail -n 20 "$W/configure.log" >&2
+        [ ! -f "$W/make.log" ] || tail -n 60 "$W/make.log" >&2
+        exit 1
+    }
+fi
+
+# The module: no JavaScript of its own, the host gives its imports (host.c and inc.c say which). Then write
+# tracking, so that the host copies only the pages a run wrote.
+O="$work/link"
+rm -rf "$O"
+mkdir -p "$O"
+opt="-O2 -w -sSUPPORT_LONGJMP=wasm -ffile-prefix-map=$work=."
+emcc $opt -I"$S/texk/web2c" -c -o "$O/inc.o" "$here/src/inc.c"
+emcc $opt -c -o "$O/host.o" "$shared/src/host.c"
+L="$W/texk/web2c"
+em++ -O2 -o "$O/luahbtex.untracked.wasm" "$L/luatexdir/luahbtex-luatex.o" "$L/mplibdir/luahbtex-lmplib.o" "$O/inc.o" "$O/host.o" \
+    "$L/libluahbtexspecific.a" "$L/libluatex.a" "$L/libff.a" "$L/libluamisc.a" "$L/libluasocket.a" "$L/libluaffi.a" "$L/libluaharfbuzz.a" "$L/libluaharfbuzzsubset.a" \
+    "$W/libs/lua53/.libs/libtexlua53.a" "$L/libmplibcore.a" "$W/libs/zziplib/libzzip.a" "$W/libs/libpng/libpng.a" "$W/libs/harfbuzz/libharfbuzz.a" \
+    "$W/libs/graphite2/libgraphite2.a" "$W/libs/pplib/libpplib.a" "$W/libs/zlib/libz.a" "$L/lib/lib.a" "$W/texk/kpathsea/.libs/libkpathsea.a" \
+    "$L/libmputil.a" "$L/libunilib.a" "$L/libmd5.a" \
+    -sSTANDALONE_WASM --no-entry -sSUPPORT_LONGJMP=wasm -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=64MB -sMAXIMUM_MEMORY=1GB -sSTACK_SIZE=8MB \
+    -sEXPORTED_FUNCTIONS=_emscripten_stack_get_current,__emscripten_stack_restore -Wl,--export=inc_dirty
+node "$shared/src/dirty.mjs" "$O/luahbtex.untracked.wasm" "$O/luahbtex.wasm"
+
+# The check: the host library's tests on what was built.
+LUAHBTEX_WASM="$O/luahbtex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
+
+# The package.
+stage="$work/package"
+rm -rf "$stage"
+mkdir -p "$stage/patches" "$stage/src"
+cp "$O/luahbtex.wasm" "$stage/"
+cp "${patches[@]}" "$stage/patches/"
+cp "$here"/src/*.c "$shared/src/host.c" "$shared/src/inc.h" "$shared/src/dirty.mjs" "$stage/src/"
+cp "$here/MODIFICATIONS.md" "$stage/MODIFICATIONS.md"
+cp "$S/texk/web2c/pdftexdir/COPYINGv2" "$stage/LICENSE"
+node -e '
+const fs = require("fs");
+const [to, version] = process.argv.slice(1);
+fs.writeFileSync(to, JSON.stringify({ name: "@yukibana/luatex-wasm", version, description: "LuaHBTeX as a WebAssembly module whose run can pause and go on", license: "GPL-2.0-or-later", repository: "https://github.com/Yukibana-Ed/papers", type: "module", exports: { "./luahbtex.wasm": "./luahbtex.wasm", "./package.json": "./package.json" }, files: ["luahbtex.wasm", "LICENSE", "MODIFICATIONS.md", "patches", "src"] }, null, 2) + "\n");
+' "$stage/package.json" "$version-yb.$build"
+
+# One archive, the same bytes from the same input: sorted, dated by the sources, owned by nobody.
+find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
+tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner --transform 's,^\./,package/,' -cf - -C "$stage" . | gzip -n -9 >"$out/$name.tgz"
+node -e '
+const fs = require("fs"), crypto = require("crypto"), path = require("path");
+const [here, stage, tgz, to] = process.argv.slice(1);
+const sha = f => crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
+fs.writeFileSync(to, JSON.stringify({ upstream: JSON.parse(fs.readFileSync(path.join(here, "upstream.json"), "utf8")), archive: { name: path.basename(tgz), sha256: sha(tgz) }, files: { "luahbtex.wasm": sha(path.join(stage, "luahbtex.wasm")) } }, null, 2) + "\n");
+' "$here" "$stage" "$out/$name.tgz" "$out/BUILDINFO.json"
+cat "$out/BUILDINFO.json"

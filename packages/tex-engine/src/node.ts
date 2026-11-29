@@ -23,6 +23,7 @@ export class DiskTree implements Tree {
     readonly #files = new Map<string, Uint8Array | null>();
     readonly #kinds = new Map<string, Kind>();
     readonly #lists = new Map<string, readonly DirEntry[]>();
+    readonly #stats = new Map<string, readonly [size: number, time: number]>();
     /** The directories that hold an extra file or a directory of one, with those entries. */
     readonly #extraDirs = new Map<string, Map<string, 1 | 2>>();
 
@@ -104,6 +105,31 @@ export class DiskTree implements Tree {
         return kind;
     }
 
+    /** The length and the time of the file at `path`, as first asked. An extra file has time 0. */
+    #stat(path: string): readonly [size: number, time: number] {
+        let stat = this.#stats.get(path);
+        if (stat === undefined) {
+            const extra = this.#extra.get(path);
+            const disk = extra === undefined ? this.#disk(path) : null;
+            try {
+                const s = disk === null ? null : statSync(disk);
+                stat = s === null ? [extra?.length ?? 0, 0] : [s.size, Math.floor(s.mtimeMs / 1000)];
+            } catch {
+                stat = [0, 0];
+            }
+            this.#stats.set(path, stat);
+        }
+        return stat;
+    }
+
+    size(path: string): number {
+        return this.#files.get(path)?.length ?? this.#stat(path)[0];
+    }
+
+    time(path: string): number {
+        return this.#stat(path)[1];
+    }
+
     list(path: string): readonly DirEntry[] {
         let list = this.#lists.get(path);
         if (list === undefined) {
@@ -152,6 +178,16 @@ class Asked implements Tree {
     list(path: string): readonly DirEntry[] {
         this.paths.add(path);
         return this.#tree.list(path);
+    }
+
+    size(path: string): number {
+        this.paths.add(path);
+        return this.#tree.size(path);
+    }
+
+    time(path: string): number | null {
+        this.paths.add(path);
+        return this.#tree.time(path);
     }
 }
 

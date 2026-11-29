@@ -11,6 +11,7 @@ import type { HostImports, Machine, MemoryImage } from './memory.ts';
 
 // Error numbers of WASI, which Emscripten's C library uses.
 const EBADF = 8;
+const EEXIST = 20;
 const EINVAL = 28;
 const ENOENT = 44;
 const ENOSYS = 52;
@@ -22,7 +23,7 @@ const O_APPEND = 0o2000;
 const DIRENT = 280;
 /** Files whose bytes are not lines of text. Text of the project is given to the engine a line a read: any split of a
  *  file into reads is correct, and this one makes a snapshot depend on no more of a file than the engine has used. */
-const BINARY = /\.(pdf|png|jpe?g|eps|ps|gif|bmp|ttf|otf|pfb|tfm|vf|jbig2|jb2)$/i;
+const BINARY = /\.(pdf|png|jpe?g|eps|ps|gif|bmp|ttf|otf|pfb|tfm|vf|jbig2|jb2|luc|gz|fmt)$/i;
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -73,6 +74,8 @@ export interface Snapshot {
     readonly descriptors: ReadonlyMap<number, Descriptor>;
     readonly nextDescriptor: number;
     readonly outputs: ReadonlyMap<string, { readonly bytes: Uint8Array; readonly length: number }>;
+    /** The directories the run made, by path. */
+    readonly made: ReadonlySet<string>;
     readonly files: ReadonlyMap<string, FileSeen>;
     /** How many of the run's observations were made before here. */
     readonly observations: number;
@@ -136,6 +139,7 @@ export class Run {
     #descriptors: Map<number, Descriptor>;
     #nextDescriptor: number;
     #outputs: Map<string, Output>;
+    #made: Set<string>;
     #cpu: number;
     #lastSnapshot: number;
     #started = false;
@@ -161,6 +165,7 @@ export class Run {
             ]);
             this.#nextDescriptor = 3;
             this.#outputs = new Map();
+            this.#made = new Set();
             this.#observations = [];
             this.#files = new Map();
             this.#cpu = 0;
@@ -170,14 +175,15 @@ export class Run {
             // What the earlier run read of the project is the same in this project (the precondition), but this run
             // reads on in this project's bytes: its open files and what it has seen of each are moved onto them.
             const current = (path: string, was: Uint8Array): Uint8Array => {
-                const now = options.project.get(this.#relative(path) ?? '');
-                if (now === undefined) throw new Error(`the snapshot does not fit the project: ${path} is gone`);
+                const now = readAt(options.job, options.project, path);
+                if (now === null) throw new Error(`the snapshot does not fit the project: ${path} is gone`);
                 return now === was ? was : now;
             };
             this.#descriptors = new Map([...from.descriptors].map(([fd, d]) => [fd, d.kind === 'in' && d.project ? { ...d, data: current(d.path, d.data) } : { ...d }]));
             this.#nextDescriptor = from.nextDescriptor;
             // Another run's bytes: copied at the first write.
             this.#outputs = new Map([...from.outputs].map(([path, o]) => [path, { bytes: o.bytes, length: o.length, shared: Infinity }]));
+            this.#made = new Set(from.made);
             this.#observations = from.run.#observations.slice(0, from.observations);
             this.#files = new Map([...from.files].map(([path, seen]) => [path, { ...seen, data: current(path, seen.data) }]));
             this.#cpu = from.cpu;
@@ -296,6 +302,7 @@ export class Run {
             descriptors: new Map([...this.#descriptors].map(([fd, d]) => [fd, { ...d }])),
             nextDescriptor: this.#nextDescriptor,
             outputs,
+            made: new Set(this.#made),
             files: new Map(this.#files),
             observations: this.#observations.length,
         });
@@ -321,21 +328,26 @@ export class Run {
         return argv;
     }
 
-    /** The path of the project file at the absolute path `path`; null when `path` is outside the project. */
-    #relative(path: string): string | null {
-        const root = this.job.root;
-        if (path === root) return '';
-        return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : null;
+    /** Whether `path` is the project's root or under it. */
+    #inProject(path: string): boolean {
+        return relative(this.job, path) !== null;
     }
 
     #kind(path: string): Kind {
-        const rel = this.#relative(path);
-        return rel === null ? this.job.tree.kind(path) : projectKind(this.project, rel);
+        return kindAt(this.job, this.project, path);
     }
 
     #read(path: string): Uint8Array | null {
-        const rel = this.#relative(path);
-        return rel === null ? this.job.tree.read(path) : (this.project.get(rel) ?? null);
+        return readAt(this.job, this.project, path);
+    }
+
+    /** The entries of the directory `path` with what the run wrote and made in it so far, sorted by name. */
+    #listNow(path: string, entries: readonly DirEntry[]): readonly DirEntry[] {
+        const prefix = path === '/' ? '/' : `${path}/`;
+        const own = new Map<string, 1 | 2>();
+        for (const p of this.#outputs.keys()) if (p.startsWith(prefix) && !p.includes('/', prefix.length)) own.set(p.slice(prefix.length), 1);
+        for (const p of this.#made) if (p.startsWith(prefix) && !p.includes('/', prefix.length)) own.set(p.slice(prefix.length), 2);
+        return own.size === 0 ? entries : merged(own, entries);
     }
 
     #seen(path: string, data: Uint8Array, change: Partial<FileSeen>): void {
@@ -367,11 +379,11 @@ export class Run {
             }
             return o;
         };
-        const writeStat = (kind: number, size: number, pKind: number, pSize: number, pTime: number): void => {
+        const writeStat = (kind: number, size: number, time: number, pKind: number, pSize: number, pTime: number): void => {
             const v = view();
             v.setInt32(pKind, kind, true);
             v.setFloat64(pSize, size, true);
-            v.setFloat64(pTime, this.job.time, true);
+            v.setFloat64(pTime, time, true);
             machine.mark(pKind, 4);
             machine.mark(pSize, 8);
             machine.mark(pTime, 8);
@@ -411,7 +423,7 @@ export class Run {
                     return descriptor({ kind: 'out', path: p, pos: (flags & O_APPEND) !== 0 ? o.length : 0 });
                 }
                 if (this.#outputs.has(p)) return descriptor({ kind: 'own', path: p, pos: 0 });
-                const inProject = this.#relative(p) !== null;
+                const inProject = this.#inProject(p);
                 const data = this.#read(p);
                 if (data !== null) {
                     // That the file is there is seen, whatever is read of it.
@@ -419,33 +431,35 @@ export class Run {
                     return descriptor({ kind: 'in', path: p, data, project: inProject, pos: 0 });
                 }
                 if (this.#kind(p) === 2) {
-                    const rel = this.#relative(p);
-                    const entries = rel === null ? this.job.tree.list(p) : (projectList(this.project, rel) ?? []);
+                    const entries = listAt(this.job, this.project, p);
                     if (inProject) this.#observations.push(['list', p, listing(entries)]);
-                    return descriptor({ kind: 'dir', entries, pos: 0 });
+                    return descriptor({ kind: 'dir', entries: this.#listNow(p, entries), pos: 0 });
                 }
                 if (inProject) this.#observations.push(['absent', p]);
+                if (this.#made.has(p)) return descriptor({ kind: 'dir', entries: this.#listNow(p, []), pos: 0 });
                 return -ENOENT;
             },
             kind: (pPath: number): number => {
                 const p = path(pPath);
                 if (this.#outputs.has(p)) return 1;
                 const k = this.#kind(p);
-                if (this.#relative(p) !== null) this.#observations.push(['kind', p, k]);
-                return k;
+                if (this.#inProject(p)) this.#observations.push(['kind', p, k]);
+                return k === 0 && this.#made.has(p) ? 2 : k;
             },
             stat: (pPath: number, pKind: number, pSize: number, pTime: number): number => {
                 const p = path(pPath);
                 const o = this.#outputs.get(p);
                 let kind: Kind = 1;
                 let size = o?.length ?? 0;
+                let time = this.job.time;
                 if (o === undefined) {
                     kind = this.#kind(p);
-                    size = kind === 1 ? (this.#read(p)?.length ?? 0) : 0;
-                    if (this.#relative(p) !== null) this.#observations.push(['stat', p, kind, size]);
+                    if (kind === 1) [size, time] = statAt(this.job, this.project, p);
+                    if (this.#inProject(p)) this.#observations.push(['stat', p, kind, size]);
+                    if (kind === 0 && this.#made.has(p)) kind = 2;
                 }
                 if (kind === 0) return -ENOENT;
-                writeStat(kind, size, pKind, pSize, pTime);
+                writeStat(kind, size, time, pKind, pSize, pTime);
                 return 0;
             },
             fstat: (fd: number, pKind: number, pSize: number, pTime: number): number => {
@@ -453,16 +467,18 @@ export class Run {
                 if (d === undefined) return -EBADF;
                 let kind = 3;
                 let size = 0;
+                let time = this.job.time;
                 if (d.kind === 'in') {
                     kind = 1;
                     size = d.data.length;
+                    if (kindAt(this.job, this.project, d.path) === 1) [, time] = statAt(this.job, this.project, d.path);
                     if (d.project) this.#seen(d.path, d.data, { length: true });
                 } else if (d.kind === 'dir') kind = 2;
                 else if (d.kind === 'own' || (d.kind === 'out' && !d.path.startsWith('<'))) {
                     kind = 1;
                     size = this.#outputs.get(d.path)?.length ?? 0;
                 }
-                writeStat(kind, size, pKind, pSize, pTime);
+                writeStat(kind, size, time, pKind, pSize, pTime);
                 return 0;
             },
             zone: (): number => this.job.zone,
@@ -482,7 +498,22 @@ export class Run {
                 this.#outputs.delete(from);
                 return 0;
             },
-            mkdir: (): number => 0,
+            mkdir: (pPath: number): number => {
+                const p = path(pPath);
+                if (this.#outputs.has(p) || this.#made.has(p)) return -EEXIST;
+                const k = this.#kind(p);
+                if (this.#inProject(p)) this.#observations.push(['kind', p, k]);
+                if (k !== 0) return -EEXIST;
+                // A directory is made in one that is there. That one is asked about as the engine would ask.
+                const above = p.slice(0, p.lastIndexOf('/')) || '/';
+                if (!this.#made.has(above)) {
+                    const ka = this.#kind(above);
+                    if (this.#inProject(above)) this.#observations.push(['kind', above, ka]);
+                    if (ka !== 2) return -ENOENT;
+                }
+                this.#made.add(p);
+                return 0;
+            },
             readdir: (fd: number, pBuffer: number, count: number): number => {
                 const d = this.#descriptors.get(fd);
                 if (d?.kind !== 'dir') return -EBADF;
@@ -507,6 +538,8 @@ export class Run {
         };
 
         const wasi = {
+            // Outputs live in the host: there is nothing to flush to.
+            fd_sync: (): number => 0,
             fd_close: (fd: number): number => (this.#descriptors.delete(fd) ? 0 : EBADF),
             proc_exit: (code: number): never => {
                 throw new Exit(code);
@@ -628,6 +661,34 @@ export class Run {
             _emscripten_system: (): number => -1,
             __syscall_connect: (): number => -ENOSYS,
             __syscall_socket: (): number => -ENOSYS,
+            // What LuaTeX's libraries link beyond that. A file opened again under the number of an open one (the C
+            // library's freopen, by which Lua loads a compiled file: it opens the file anew, gives it the old number
+            // and closes the new one, so the two never read side by side and each may have a position of its own).
+            __syscall_dup3: (from: number, to: number): number => {
+                const d = this.#descriptors.get(from);
+                if (d === undefined) return -EBADF;
+                this.#descriptors.set(to, { ...d });
+                return to;
+            },
+            // A file's times are the job's time, whatever a program sets them to.
+            __syscall_utimensat: (): number => 0,
+            // Lua's socket library, and what its file system library has for directories and links: refused.
+            __syscall_chdir: (): number => -ENOSYS,
+            __syscall_symlinkat: (): number => -ENOSYS,
+            __syscall_poll: (): number => -ENOSYS,
+            __syscall__newselect: (): number => -ENOSYS,
+            __syscall_accept4: (): number => -ENOSYS,
+            __syscall_bind: (): number => -ENOSYS,
+            __syscall_listen: (): number => -ENOSYS,
+            __syscall_getpeername: (): number => -ENOSYS,
+            __syscall_getsockname: (): number => -ENOSYS,
+            __syscall_getsockopt: (): number => -ENOSYS,
+            __syscall_recvfrom: (): number => -ENOSYS,
+            __syscall_sendto: (): number => -ENOSYS,
+            _emscripten_lookup_name: (): number => 0,
+            // EAI_NONAME: no name resolves.
+            getaddrinfo: (): number => -2,
+            getnameinfo: (): number => -2,
         };
         return { inc, wasi_snapshot_preview1: wasi, env };
     }
@@ -651,8 +712,8 @@ export class Run {
         }
         if (snapshot.observations > failing) return false;
         for (const [path, seen] of snapshot.files) {
-            const now = project.get(run.#relative(path) ?? '');
-            if (now === undefined) return false;
+            const now = readAt(run.job, project, path);
+            if (now === null) return false;
             if (now === seen.data) continue;
             let byNow = memo.common.get(seen.data);
             if (byNow === undefined) memo.common.set(seen.data, (byNow = new Map<Uint8Array, number>()));
@@ -677,13 +738,51 @@ function listing(entries: readonly DirEntry[]): string {
 }
 
 function holds(run: Run, o: Observation, project: Project): boolean {
-    const root = run.job.root;
-    const rel = o[1] === root ? '' : o[1].slice(root.length + 1);
-    const kind = projectKind(project, rel);
+    const kind = kindAt(run.job, project, o[1]);
     if (o[0] === 'absent') return kind === 0;
     if (o[0] === 'kind') return kind === o[2];
-    if (o[0] === 'stat') return kind === o[2] && (kind !== 1 || project.get(rel)?.length === o[3]);
-    return kind === 2 && listing(projectList(project, rel) ?? []) === o[2];
+    if (o[0] === 'stat') return kind === o[2] && (kind !== 1 || statAt(run.job, project, o[1])[0] === o[3]);
+    return kind === 2 && listing(listAt(run.job, project, o[1])) === o[2];
+}
+
+/** The path, in the project, of the absolute path `path`; null when `path` is outside the project. */
+function relative(job: JobSettings, path: string): string | null {
+    if (path === job.root) return '';
+    return path.startsWith(`${job.root}/`) ? path.slice(job.root.length + 1) : null;
+}
+
+/** What `path` names for a run of `job` on `project`. */
+function kindAt(job: JobSettings, project: Project, path: string): Kind {
+    const rel = relative(job, path);
+    return rel === null ? job.tree.kind(path) : projectKind(project, rel);
+}
+
+/** The bytes of the file at `path` for a run of `job` on `project`; null when `path` is not a file. */
+function readAt(job: JobSettings, project: Project, path: string): Uint8Array | null {
+    const rel = relative(job, path);
+    return rel === null ? job.tree.read(path) : (project.get(rel) ?? null);
+}
+
+/** The length and the time of the file at `path` for a run of `job` on `project`: a file of the project has the
+ *  job's time, a file of the tree its own when the tree knows it. Precondition: `kindAt(job, project, path) === 1`. */
+function statAt(job: JobSettings, project: Project, path: string): [size: number, time: number] {
+    const rel = relative(job, path);
+    return rel === null ? [job.tree.size(path), job.tree.time(path) ?? job.time] : [project.get(rel)?.length ?? 0, job.time];
+}
+
+/** The entries of the directory `path` for a run of `job` on `project`, sorted by name.
+ *  Precondition: `kindAt(job, project, path) === 2`. */
+function listAt(job: JobSettings, project: Project, path: string): readonly DirEntry[] {
+    const rel = relative(job, path);
+    return rel === null ? job.tree.list(path) : (projectList(project, rel) ?? []);
+}
+
+/** The entries `under` with the entries `over` in place of those of the same name and beside the others, sorted by
+ *  name. */
+function merged(over: ReadonlyMap<string, 1 | 2>, under: readonly DirEntry[]): readonly DirEntry[] {
+    const entries = new Map<string, 1 | 2>(under.map(e => [e.name, e.kind]));
+    for (const [name, kind] of over) entries.set(name, kind);
+    return [...entries].map(([name, kind]): DirEntry => ({ name, kind })).toSorted((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
 /** The snapshot furthest into its job, among `snapshots`, that fits `project`; null when none does. */

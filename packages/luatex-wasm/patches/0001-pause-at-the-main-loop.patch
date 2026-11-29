@@ -1,0 +1,77 @@
+--- a/texk/web2c/luatexdir/tex/maincontrol.c
++++ b/texk/web2c/luatexdir/tex/maincontrol.c
+@@ -100,6 +100,8 @@
+ #define goto_skip_token 1
+ #define goto_return 2
+ 
++#include <luatexdir/inc.h>
++int inc_outer = 0;
+ static int main_control_state;
+ static int local_level = 0;
+ 
+@@ -1000,12 +1002,19 @@
+ 
+ void main_control(void)
+ {
+-    main_control_state = goto_next;
+-    init_main_control() ;
+-    if (equiv(every_job_loc) != null) {
+-        begin_token_list(equiv(every_job_loc), every_job_text);
++    /*tex A paused run goes on at the head of the loop. */
++    if (!incresumed()) {
++        main_control_state = goto_next;
++        init_main_control() ;
++        if (equiv(every_job_loc) != null) {
++            begin_token_list(equiv(every_job_loc), every_job_text);
++        }
+     }
+     while (1) {
++        /*tex The host may pause the job's own loop here: nothing of the run is on the stack. */
++        if (inc_outer) {
++            inctick();
++        }
+         if (main_control_state == goto_skip_token) {
+             main_control_state = goto_next;
+         } else {
+--- a/texk/web2c/luatexdir/tex/mainbody.c
++++ b/texk/web2c/luatexdir/tex/mainbody.c
+@@ -314,6 +314,7 @@
+ 
+ /*tex the number of pages that have been shipped out */
+ 
++extern int inc_outer;
+ int total_pages = 0;
+ 
+ /*tex abort when DVI exceeds 65535 pages  */
+@@ -587,7 +588,9 @@
+     /*tex Initialize synctex primitive */
+     synctexinitcommand();
+     /*tex Come to life. */
++    inc_outer = 1;
+     main_control();
++    inc_outer = 0;
+     flush_node(text_dir_ptr);
+     /*tex Prepare for death. */
+     final_cleanup();
+--- a/texk/web2c/luatexdir/pdf/pdfshipout.c
++++ b/texk/web2c/luatexdir/pdf/pdfshipout.c
+@@ -20,6 +20,7 @@
+ */
+ 
+ #include "ptexlib.h"
++#include <luatexdir/inc.h>
+ 
+ scaledpos shipbox_refpos;
+ 
+@@ -254,8 +255,10 @@
+         default:
+             normal_error("pdf backend", "no vlist or hlist in (xform) shipout");
+     }
+-    if (shipping_mode == SHIPPING_PAGE)
++    if (shipping_mode == SHIPPING_PAGE) {
+         total_pages++;
++        incpage(total_pages);
++    }
+     cur_s = -1;
+     /*tex Finish shipping */
+     backend_out_control[BACKEND_INDEX(backend_control_end_page)](pdf);
