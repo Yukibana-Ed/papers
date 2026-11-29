@@ -159,7 +159,14 @@ icu_native="$W/libs/icu/icu-native"
 icupkg() { LD_LIBRARY_PATH="$icu_native/lib" "$icu_native/bin/icupkg" "$@"; }
 dat="$(ls "$S"/libs/icu/icu-src/source/data/in/icudt*l.dat)"
 base="$(basename "$dat" .dat)"
-cp "$dat" "$D/$base.dat"
+# XeTeX opens ICU's converters (any, by the name a document gives), line break iterators (any locale's, with the
+# dictionaries for scripts without spaces) and bidi; HarfBuzz and the rest of ICU's code have their character
+# properties and normalization built in. So out go collation, transliteration, number spelling, units, the character
+# names, confusables, the other normalizations, and the locales' own data at the top: of the top only what every
+# tree's lookups go through stays (root, the index, the string pool, and the tables of locale ids and parents).
+keep='^(root|res_index|pool|supplementalData|metadata|langInfo|keyTypeData|numberingSystems|icuver|icustd)\.res$'
+icupkg -l "$dat" | grep -E '^(coll|translit|rbnf|unit)/|^[^/]*\.res$|^(unames\.icu|confusables\.cfu|uts46\.nrm|nfkc.*\.nrm)$' | grep -vE "$keep" >"$D/removed.txt"
+icupkg -r "$D/removed.txt" "$dat" "$D/$base.dat"
 emcc -O2 -std=c23 -c -o "$D/icudata.o" "$here/src/icudata.c" -DICU_DATA_SIZE="$(stat -c %s "$D/$base.dat")" -DICU_DATA_FILE="\"$D/$base.dat\"" \
     -DICU_DATA_SYMBOL="${base%l}_dat"
 
