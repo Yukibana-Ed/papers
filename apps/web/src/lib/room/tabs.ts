@@ -59,6 +59,9 @@ export function parseTabMessage(m: unknown): TabMessage | null {
  *  someone with only those around is alone in the room. */
 export class Tabs {
     readonly local = new Set<number>();
+    /** Whether this tab told the others its presence is gone: until it is back, it tells them nothing more of it (a
+     *  page being left still changes its presence, as hidden and so idle, after saying it is gone). */
+    private out = false;
     private readonly listeners: [Y.Doc, (u: Uint8Array, origin: unknown) => void][] = [];
 
     constructor(
@@ -90,7 +93,7 @@ export class Tabs {
 
     private readonly onAwareness = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }, origin: unknown): void => {
         const me = this.awareness.clientID;
-        if (origin === this || ![...added, ...updated, ...removed].includes(me)) return;
+        if (this.out || origin === this || ![...added, ...updated, ...removed].includes(me)) return;
         this.post({ type: 'presence', presence: encodeAwarenessUpdate(this.awareness, [me]) });
     };
 
@@ -104,7 +107,7 @@ export class Tabs {
                         type: 'state',
                         text: Y.encodeStateAsUpdate(this.text),
                         review: Y.encodeStateAsUpdate(this.review),
-                        presence: this.awareness.getLocalState() === null ? null : encodeAwarenessUpdate(this.awareness, [this.awareness.clientID]),
+                        presence: this.out || this.awareness.getLocalState() === null ? null : encodeAwarenessUpdate(this.awareness, [this.awareness.clientID]),
                     });
                     break;
                 case 'state':
@@ -145,6 +148,7 @@ export class Tabs {
      *  is set again, so that its clock moves on past the one the others dropped). */
     announce(present: boolean): void {
         const me = this.awareness.clientID;
+        this.out = !present;
         if (!present) {
             this.post({ type: 'gone', id: me });
             return;

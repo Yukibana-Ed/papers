@@ -48,20 +48,6 @@ const ZOOM_REDRAW_MS = 200;
 function clampScale(scale: number): number {
     return Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale));
 }
-/** The selection toolbar's size with its gap to the text, in CSS pixels: lying across (above or below the selection)
- *  and standing up (in the margin beside the page). */
-const TOOLBAR = { width: 100, height: 42, side: 36 };
-
-/** Where the selection toolbar goes, in the scroller's content coordinates. `side`: standing in the margin right of the
- *  page, its top-left corner at (`x`, `y`), beside the selection's first line and so over no text. `above` and `below`,
- *  where the margin is too narrow (a zoomed page): centred on `x`, with its bottom edge (above) or top edge (below)
- *  at `y`. */
-export interface ToolbarAnchor {
-    readonly x: number;
-    readonly y: number;
-    readonly place: 'side' | 'above' | 'below';
-}
-
 /** What the viewer tells the frame. */
 export interface ViewerEvents {
     /** The pages are shown at `scale` now. */
@@ -72,9 +58,11 @@ export interface ViewerEvents {
     readonly page: (page: number) => void;
     /** A click without a selection, at a source position; `word` is the word under the pointer. */
     readonly jump: (at: SourcePoint, word: string | null) => void;
-    /** The selection changed. `anchor` is where its toolbar goes; null while the pointer is still dragging, and with
-     *  `lines` null when nothing is selected. */
-    readonly selection: (lines: SourceLines | null, text: string, anchor: ToolbarAnchor | null) => void;
+    /** The selection changed (`lines` null: nothing is selected). */
+    readonly selection: (lines: SourceLines | null, text: string) => void;
+    /** Where the selection is now (viewport pixels): sent once the pointer lets go of it and as it scrolls; null when
+     *  nothing is selected, while the pointer still drags, or when it is out of view. */
+    readonly selectionBox: (rect: ViewportRect | null) => void;
     /** The pointer moved onto the marks `ids` (smallest first) in `rect` (viewport pixels), or off every mark (`ids`
      *  empty, `rect` null). */
     readonly marksHover: (ids: readonly string[], rect: ViewportRect | null, x: number) => void;
@@ -223,6 +211,10 @@ export class Viewer {
                 this.#hover([], null);
                 this.#offLink();
                 this.#previews.hideNow();
+                if (this.#selected.length > 0) {
+                    cancelAnimationFrame(this.#boxFrame);
+                    this.#boxFrame = requestAnimationFrame(() => this.#emitSelectionBox());
+                }
             },
             { passive: true },
         );
@@ -1254,7 +1246,7 @@ export class Viewer {
                     }
                 }
                 window.removeEventListener('pointerup', up);
-                // The toolbar waits for the end of the drag.
+                // The selection's box waits for the end of the drag.
                 this.#onSelectionChange();
             };
             window.addEventListener('pointerup', up);
@@ -1356,7 +1348,7 @@ export class Viewer {
         const selection = window.getSelection();
         if (selection !== null && !selection.isCollapsed) return;
         const target = e.target instanceof Element ? e.target : null;
-        if (this.#sync === null || target === null || target.closest('.pv-toolbar') !== null) return;
+        if (this.#sync === null || target === null) return;
         const pageEl = target.closest('.pv-page');
         if (!(pageEl instanceof HTMLElement)) return;
         const n = Number(pageEl.dataset['page']);
@@ -1535,7 +1527,9 @@ export class Viewer {
         const selection = window.getSelection();
         const range = selection === null || selection.isCollapsed || selection.rangeCount === 0 ? null : selection.getRangeAt(0);
         if (range === null || !this.#column.contains(range.commonAncestorContainer)) {
-            this.#events.selection(null, '', null);
+            this.#selected = [];
+            this.#events.selection(null, '');
+            this.#emitSelectionBox();
             return;
         }
         // Text selected here takes the selection over from the source.
@@ -1556,6 +1550,7 @@ export class Viewer {
         }
         let first: { page: PageView; rect: Rect } | null = null;
         let last: { page: PageView; rect: Rect } | null = null;
+        const selected: { page: PageView; rect: Rect }[] = [];
         for (const p of this.#pages) {
             const rects = byPage.get(p);
             if (rects === undefined) continue;
@@ -1565,36 +1560,49 @@ export class Viewer {
                 p.sel.append(box(r, 1, 'pv-sel-rect', 0));
                 first ??= { page: p, rect: r };
                 last = { page: p, rect: r };
+                selected.push(last);
             }
         }
+        this.#selected = selected;
         if (first === null || last === null) {
-            this.#events.selection(null, '', null);
+            this.#events.selection(null, '');
+            this.#emitSelectionBox();
             return;
         }
         const lines = this.#linesOf(first, last, range);
-        this.#events.selection(lines, selection?.toString() ?? '', this.#dragging ? null : this.#toolbarAnchor(first, last));
+        this.#events.selection(lines, selection?.toString() ?? '');
+        this.#emitSelectionBox();
     }
 
-    /** In the margin right of the page, level with the selection's first line (or the top of the view, when that line
-     *  is scrolled away), where the margin is wide enough; else above the first line, centred on it, where that is in
-     *  the view, or below the last line. Kept inside the view sideways. */
-    #toolbarAnchor(first: { page: PageView; rect: Rect }, last: { page: PageView; rect: Rect }): ToolbarAnchor {
-        const view = this.#scroller;
-        const top = first.page.el.offsetTop + first.rect.y;
-        const bottom = last.page.el.offsetTop + last.rect.y + last.rect.height;
-        const margin = first.page.el.offsetLeft + first.page.el.offsetWidth;
-        if (margin + TOOLBAR.side <= view.scrollLeft + view.clientWidth) {
-            return { x: margin + 2, y: Math.max(top, Math.min(view.scrollTop + 8, bottom - TOOLBAR.height)), place: 'side' };
+    /** The selection's line boxes as last drawn, each on its page. */
+    #selected: { page: PageView; rect: Rect }[] = [];
+    #boxFrame = 0;
+
+    /** Tells where the selection is now: the box around its lines in the viewport, or null (none, still dragging, or
+     *  scrolled out of the view). */
+    #emitSelectionBox(): void {
+        if (this.#dragging || this.#selected.length === 0) return this.#events.selectionBox(null);
+        let left = Infinity;
+        let top = Infinity;
+        let right = -Infinity;
+        let bottom = -Infinity;
+        const pages = new Map<PageView, DOMRect>();
+        for (const { page, rect } of this.#selected) {
+            const at = pages.get(page) ?? page.el.getBoundingClientRect();
+            pages.set(page, at);
+            left = Math.min(left, at.left + rect.x);
+            top = Math.min(top, at.top + rect.y);
+            right = Math.max(right, at.left + rect.x + rect.width);
+            bottom = Math.max(bottom, at.top + rect.y + rect.height);
         }
-        const below = top - TOOLBAR.height < view.scrollTop;
-        const at = below ? last : first;
-        const x = at.page.el.offsetLeft + at.rect.x + at.rect.width / 2;
-        const half = TOOLBAR.width / 2 + 4;
-        return {
-            x: Math.min(Math.max(x, view.scrollLeft + half), view.scrollLeft + view.clientWidth - half),
-            y: below ? bottom : top,
-            place: below ? 'below' : 'above',
-        };
+        const view = this.#scroller.getBoundingClientRect();
+        const shown = bottom > view.top && top < view.bottom && right > view.left && left < view.right;
+        this.#events.selectionBox(shown ? { left, top, right, bottom } : null);
+    }
+
+    /** Whether text is selected in the pages. */
+    get hasSelection(): boolean {
+        return this.#hasSelection();
     }
 
     /** The source lines between the first and the last line of a selection, by backward search at each one's middle. */
@@ -1693,23 +1701,6 @@ export class Viewer {
         const backward = selection.focusNode === r.startContainer && selection.focusOffset === r.startOffset;
         if (backward) selection.setBaseAndExtent(last.node, last.offset + 1, first.node, first.offset);
         else selection.setBaseAndExtent(first.node, first.offset, last.node, last.offset + 1);
-    }
-
-    /** The current selection's source lines, if it is in the pages. */
-    selectionLines(): { lines: SourceLines; text: string } | null {
-        const selection = window.getSelection();
-        if (selection === null || selection.isCollapsed) return null;
-        const firstPage = this.#pages.find(p => p.sel.firstElementChild !== null);
-        const lastPage = this.#pages.toReversed().find(p => p.sel.lastElementChild !== null);
-        const rectOf = (el: Element | null): Rect | null => {
-            if (!(el instanceof HTMLElement)) return null;
-            return { x: el.offsetLeft, y: el.offsetTop, width: el.offsetWidth, height: el.offsetHeight };
-        };
-        const a = rectOf(firstPage?.sel.firstElementChild ?? null);
-        const b = rectOf(lastPage?.sel.lastElementChild ?? null);
-        if (firstPage === undefined || lastPage === undefined || a === null || b === null) return null;
-        const lines = this.#linesOf({ page: firstPage, rect: a }, { page: lastPage, rect: b }, selection.rangeCount > 0 ? selection.getRangeAt(0) : null);
-        return lines === null ? null : { lines, text: selection.toString() };
     }
 
     dispose(): void {

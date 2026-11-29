@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { FrameMessage, LanguageServer, PreviewMark, SelectionAction, SourceLines, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
+    import type { FrameMessage, LanguageServer, PreviewMark, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
     import type { Session } from '#lib/session.svelte.ts';
     import { onDestroy } from 'svelte';
     import { RunnerClient } from '#lib/runner/client.ts';
@@ -15,14 +15,18 @@
         session,
         contentOrigin,
         onJump,
-        onAction,
+        onSelectionBox,
+        onType,
         onKey,
         onMarksHover,
     }: {
         session: Session;
         contentOrigin: string;
         onJump: (at: SourcePoint, word: string | null) => void;
-        onAction: (action: SelectionAction, lines: SourceLines, text: string) => void;
+        /** Where the preview's selection is (the app's viewport), once made and as it scrolls; null: none in view. */
+        onSelectionBox: (rect: ViewportRect | null) => void;
+        /** Typed in the preview with text selected there ("" for Enter). */
+        onType: (text: string) => void;
         onKey: (m: Extract<FrameMessage, { type: 'key' }>) => void;
         /** The pointer, at `x`, is on the marks `ids` in `rect` (the app's viewport), or on none (`rect` null). */
         onMarksHover: (ids: readonly string[], rect: ViewportRect | null, x: number) => void;
@@ -73,8 +77,14 @@
             case 'selection':
                 session.mirror = m.lines;
                 break;
-            case 'action':
-                onAction(m.action, m.lines, m.text);
+            case 'selection-box': {
+                const f = frame?.getBoundingClientRect();
+                const r = m.rect;
+                onSelectionBox(f && r ? { left: f.left + r.left, top: f.top + r.top, right: f.left + r.right, bottom: f.top + r.bottom } : null);
+                break;
+            }
+            case 'type':
+                onType(m.text);
                 break;
             case 'marks-hover': {
                 const f = frame?.getBoundingClientRect();

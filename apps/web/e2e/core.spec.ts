@@ -90,9 +90,9 @@ test.describe('new paper', () => {
 
 test.describe('preview', () => {
     // The TeX engine and TeX Live come from the assets bucket, which local wrangler does not hold in CI. With
-    // E2E_ENGINE=1 (CI sets it; see playwright.config.ts), the preview builds and the selection toolbar is checked.
+    // E2E_ENGINE=1 (CI sets it; see playwright.config.ts), the preview builds and its selection's comment box is checked.
     test.skip(!process.env['E2E_ENGINE'], 'needs the TeX engine (E2E_ENGINE=1)');
-    test('selecting text in the preview shows the toolbar', async ({ page }) => {
+    test('selecting text in the preview shows a comment box under it, which typing goes into', async ({ page }) => {
         await openDemo(page);
         const frame = page.frameLocator('iframe.pv-frame');
         await expect(frame.locator('.textLayer span').first()).toBeVisible({ timeout: 170_000 });
@@ -102,6 +102,16 @@ test.describe('preview', () => {
         await page.mouse.down();
         await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2);
         await page.mouse.up();
-        await expect(frame.locator('.pv-toolbar, [role="toolbar"]').first()).toBeVisible();
+        const commentBox = page.locator('.pv-comment');
+        await expect(commentBox).toBeVisible();
+        const under = await commentBox.boundingBox();
+        expect(under && under.y).toBeGreaterThan(box.y);
+        await expect(commentBox.locator('.cm-rich')).not.toBeFocused();
+        await page.keyboard.type('Cite this', { delay: 60 });
+        await expect(commentBox.locator('.cm-rich')).toBeFocused();
+        await expect(commentBox.locator('.cm-rich')).toHaveText('Cite this');
+        await page.keyboard.press('Control+Enter');
+        await expect(commentBox).toBeHidden();
+        await expect(page.locator('.cm-card .cm-body', { hasText: 'Cite this' })).toBeVisible();
     });
 });

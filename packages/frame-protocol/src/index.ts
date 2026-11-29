@@ -128,9 +128,6 @@ export type AppMessage =
  *  the app's, talks to them through the frame. */
 export type LanguageServer = 'tinymist';
 
-/** The actions of the preview's selection toolbar. */
-export type SelectionAction = 'comment' | 'suggest' | 'source';
-
 /** A box in a window's viewport, in CSS pixels. */
 export interface ViewportRect {
     readonly left: number;
@@ -163,7 +160,13 @@ export type FrameMessage =
     /** The text selected in the preview changed (`lines` null: nothing is selected there now). The app makes it the
      *  source's selection. */
     | { readonly type: 'selection'; readonly lines: SourceLines | null; readonly text: string }
-    | { readonly type: 'action'; readonly action: SelectionAction; readonly lines: SourceLines; readonly text: string }
+    /** Where the preview's selection is (the box around its lines, in the frame's viewport pixels) once the pointer has
+     *  let go of it, and again as it scrolls; null when nothing is selected or the selection is out of view. The app
+     *  puts its comment box under it. */
+    | { readonly type: 'selection-box'; readonly rect: ViewportRect | null }
+    /** Typed in the preview while text is selected there (a printable key, or "" for Enter): the app moves into its
+     *  comment box with it. */
+    | { readonly type: 'type'; readonly text: string }
     | { readonly type: 'centre'; readonly at: SourcePoint | null }
     /** The pointer, at `x`, is over the marks of these comments (`ids`, the marks' own ids, smallest mark first), in
      *  the box `rect` (the frame's viewport pixels); or over none (`ids` empty, `rect` null). Sent when that changes. */
@@ -376,8 +379,10 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
             return isPoint(x['at']) && (x['word'] === null || isString(x['word']));
         case 'selection':
             return (x['lines'] === null || isLines(x['lines'])) && isString(x['text']);
-        case 'action':
-            return oneOf(x['action'], 'comment', 'suggest', 'source') && isLines(x['lines']) && isString(x['text']);
+        case 'selection-box':
+            return x['rect'] === null || isViewportRect(x['rect']);
+        case 'type':
+            return isString(x['text']) && x['text'].length <= 8;
         case 'centre':
             return x['at'] === null || isPoint(x['at']);
         case 'marks-hover': {

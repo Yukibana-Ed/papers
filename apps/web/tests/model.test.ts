@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { changedLines } from '#lib/model/diff.ts';
 import { addReply, findComment, isShown, pathTo, repliesUnder, setResolved, withDeleted, withEdited, withReaction } from '#lib/model/threads.ts';
 import { REACTIONS, reactionsFor } from '#lib/model/reactions.ts';
+import { anchorOf } from '#lib/comments/lines-anchor.ts';
 import type { Comment } from '#lib/model/types.ts';
 
 const c = (id: string, resolved: boolean, replies: Comment[] = []): Comment => ({ id, author: 'a', when: 'now', resolved, body: id, replies });
@@ -85,5 +86,25 @@ describe('changedLines', () => {
         expect(changedLines('a\nb\nc', 'a\nx\nc')).toEqual({ add: 1, del: 1 });
         expect(changedLines('a\nc', 'a\nb\nc')).toEqual({ add: 1, del: 0 });
         expect(changedLines('a\nb\nc\nd', 'b\nd\ne')).toEqual({ add: 1, del: 2 });
+    });
+});
+
+describe('a thread from the preview selection', () => {
+    const text = 'first line\n  second line here\nthird';
+
+    it('anchors to the characters when the preview knows them', () => {
+        expect(anchorOf(text, { startLine: 2, endLine: 2, startColumn: 3, endColumn: 9 })).toEqual({
+            range: { startLineNumber: 2, startColumn: 3, endLineNumber: 2, endColumn: 9 },
+            quote: 'second',
+        });
+        expect(anchorOf(text, { startLine: 1, endLine: 3, startColumn: 7, endColumn: 3 })?.quote).toBe('line\n  second line here\nth');
+    });
+
+    it('takes whole lines from their first non-blank character, clamped to the file', () => {
+        expect(anchorOf(text, { startLine: 2, endLine: 9 })).toEqual({
+            range: { startLineNumber: 2, startColumn: 3, endLineNumber: 3, endColumn: 6 },
+            quote: 'second line here\nthird',
+        });
+        expect(anchorOf('a\n   \nb', { startLine: 2, endLine: 2 })).toBeNull();
     });
 });

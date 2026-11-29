@@ -1,4 +1,4 @@
-import type { AppMessage, ServiceFailure, Engine, FileContents, LanguageServer, SelectionAction, SourceLines } from '@yukibana/papers-frame-protocol';
+import type { AppMessage, ServiceFailure, Engine, FileContents, LanguageServer } from '@yukibana/papers-frame-protocol';
 import { syncTexMap, textMap } from '#lib/sourcemap.ts';
 import { parseSynctex } from '@yukibana/papers-tex';
 import { parseTexLog } from '#lib/texlog.ts';
@@ -10,15 +10,12 @@ import { LUA_FORMAT_FILE, luatexUrl } from '#lib/luatex-assets.ts';
 import { XE_FORMAT_FILE, xetexUrl } from '#lib/xetex-assets.ts';
 import { TypstEngine } from './typst-engine.ts';
 import { spansMap } from '#lib/typst-spans.ts';
-import { Viewer, type ToolbarAnchor } from './viewer.ts';
+import { Viewer } from './viewer.ts';
 
 /** How long the frame waits after the last change before building. */
 const DEBOUNCE_MS = 300;
 /** The same when the build goes on from where the last one was: long enough to take a burst of changes as one. */
 const INCREMENTAL_DEBOUNCE_MS = 40;
-
-/** The selection toolbar's state, for the page to draw: where it goes, in the scroller's content coordinates. */
-export type ToolbarState = ToolbarAnchor;
 
 /** The content frame: the bridge to the app, the project's files, the engine and the viewer, wired together.
  *
@@ -43,13 +40,10 @@ export class Frame {
     #building = false;
     #again = false;
     #started = false;
-    #selection: { lines: SourceLines | null; text: string } = { lines: null, text: '' };
     #builder: 'browser' | 'external' = 'browser';
-    readonly #onToolbar: (state: ToolbarState | null) => void;
 
     /** Precondition: `scroller` is an empty element that scrolls vertically; `appOrigin` is the app's origin. */
-    constructor(scroller: HTMLElement, appOrigin: string, onToolbar: (state: ToolbarState | null) => void) {
-        this.#onToolbar = onToolbar;
+    constructor(scroller: HTMLElement, appOrigin: string) {
         this.#viewer = new Viewer(scroller, {
             scale: scale => this.#bridge.send({ type: 'scale', scale }),
             zoomed: zoom => this.#bridge.send({ type: 'zoomed', zoom }),
@@ -57,11 +51,8 @@ export class Frame {
             jump: (at, word) => this.#bridge.send({ type: 'jump', at, word }),
             marksHover: (ids, rect, x) => this.#bridge.send({ type: 'marks-hover', ids, rect, x }),
             open: url => this.#bridge.send({ type: 'open', url }),
-            selection: (lines, text, anchor) => {
-                this.#selection = { lines, text };
-                this.#bridge.send({ type: 'selection', lines, text });
-                this.#onToolbar(anchor === null || lines === null ? null : anchor);
-            },
+            selection: (lines, text) => this.#bridge.send({ type: 'selection', lines, text }),
+            selectionBox: rect => this.#bridge.send({ type: 'selection-box', rect }),
         });
         this.#bridge = new Bridge(
             appOrigin,
@@ -73,13 +64,6 @@ export class Frame {
             },
         );
         window.addEventListener('keydown', this.#onKey, true);
-    }
-
-    /** The toolbar's buttons: sends the action with the selection's source lines. */
-    act(action: SelectionAction): void {
-        const sel = this.#selection.lines === null ? this.#viewer.selectionLines() : { lines: this.#selection.lines, text: this.#selection.text };
-        if (sel === null) return;
-        this.#bridge.send({ type: 'action', action, lines: sel.lines, text: sel.text });
     }
 
     #handle(m: AppMessage): void {
@@ -349,9 +333,16 @@ export class Frame {
     }
 
     /** Keyboard shortcuts belong to the app: the frame forwards Ctrl/⌘ combinations, except copying, selecting all and
-     *  the keys that move a selection's end, which act on the preview's text. */
+     *  the keys that move a selection's end, which act on the preview's text. Typing with text selected starts a
+     *  comment on it: a printable key or Enter goes to the app's comment box. */
     #onKey = (e: KeyboardEvent): void => {
         const ctrl = e.ctrlKey || e.metaKey;
+        if (!ctrl && !e.altKey && !e.isComposing && this.#viewer.hasSelection && (printable(e.key) || e.key === 'Enter')) {
+            e.preventDefault();
+            e.stopPropagation();
+            this.#bridge.send({ type: 'type', text: e.key === 'Enter' ? '' : e.key });
+            return;
+        }
         if (!ctrl) return;
         const k = e.key.toLowerCase();
         if (!e.altKey && !e.shiftKey && (k === 'c' || k === 'a')) return;
@@ -370,6 +361,12 @@ export class Frame {
         this.#bridge.dispose();
         this.#viewer.dispose();
     }
+}
+
+/** Whether a key's `key` is a character it types: one, or one outside the Basic Multilingual Plane (a surrogate pair);
+ *  the names of other keys ("Tab", "F1") are longer. */
+function printable(key: string): boolean {
+    return key.length === 1 || (key.length === 2 && (key.codePointAt(0) ?? 0) > 0xffff);
 }
 
 /** SyncTeX's text from its bytes, gunzipped when they are gzip (magic 1f 8b). */
