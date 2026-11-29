@@ -22,7 +22,9 @@ export interface LatexSettings {
     readonly format: string;
     /** What LuaLaTeX starts with in its cache, by path in the cache: what an installation keeps there for every
      *  document (luaotfload's database of font names, at `luatex-cache/generic/names/`: without one the first pass
-     *  reads every font of the installation to make it), and what earlier documents left there (`Latex.cache` then). */
+     *  reads every font of the installation to make it), luaotfload's configuration (`config/luaotfload/luaotfload.conf`:
+     *  for an installation whose fonts are fetched, one that keeps luaotfload from reading every font again when a name
+     *  is not in that database), and what earlier documents left there (`Latex.cache` then). */
     readonly cache?: Project;
     /** The time the document is told it is, in seconds since 1970, and how far its local time is ahead of UTC, in
      *  seconds. */
@@ -79,7 +81,7 @@ function sameBytes(a: Uint8Array | undefined, b: Uint8Array): boolean {
 /** What the engine of a flavor is told beyond its command line. LuaTeX's Lua libraries look for the program's
  *  directory on PATH, and keep their cache where TEXMFCACHE says. */
 function environment(flavor: Flavor, program: string): Record<string, string> {
-    return flavor === 'lualatex' ? { PATH: program.slice(0, program.lastIndexOf('/')) || '/', TEXMFVAR: CACHE, TEXMFCACHE: CACHE } : {};
+    return flavor === 'lualatex' ? { PATH: program.slice(0, program.lastIndexOf('/')) || '/', TEXMFVAR: CACHE, TEXMFCACHE: CACHE, XDG_CONFIG_HOME: `${CACHE}/config` } : {};
 }
 
 /** The LaTeX format of `flavor` (default pdfLaTeX) of the TeX Live in `tree`, dumped by `engine` as the installation's

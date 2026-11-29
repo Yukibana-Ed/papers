@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { absolute, commonPrefix, projectKind, projectList } from '../src/index.ts';
-import { project } from './support.ts';
+import { absolute, commonPrefix, projectKind, projectList, treeWith } from '../src/index.ts';
+import { project, tree } from './support.ts';
 
 describe('paths', () => {
     it('are made absolute and normal', () => {
@@ -49,5 +49,23 @@ describe('the common prefix', () => {
                 expect(commonPrefix(b.subarray(1), a.subarray(1))).toBe(at === 0 ? n - 1 : at - 1);
             }
         }
+    });
+
+    it('puts files over a tree, in directories the tree has', () => {
+        const base = tree({ '/fmt/a.fmt': new Uint8Array([1]) });
+        const over = treeWith(
+            base,
+            new Map([
+                ['/fmt/b.fmt', new Uint8Array([2, 3])],
+                ['/fmt/a.fmt', new Uint8Array([4])],
+            ]),
+        );
+        expect(over.read('/fmt/b.fmt')).toEqual(new Uint8Array([2, 3]));
+        expect(over.read('/fmt/a.fmt')).toEqual(new Uint8Array([4]));
+        expect(over.kind('/fmt/b.fmt')).toBe(1);
+        expect(over.size('/fmt/b.fmt')).toBe(2);
+        expect(over.time('/fmt/b.fmt')).toBeNull();
+        expect(over.list('/fmt').map(e => e.name)).toEqual(['a.fmt', 'b.fmt']);
+        expect(over.list('/bin')).toEqual(base.list('/bin'));
     });
 });
