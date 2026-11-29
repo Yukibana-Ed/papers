@@ -1,9 +1,9 @@
 <script lang="ts">
     import { dialogFocus } from '#lib/ui/focus.ts';
     import { commandFor } from './commands.ts';
-    import { keepInView } from '#lib/ui/place.ts';
+    import { keepInView, under } from '#lib/ui/place.ts';
     import { chooseTheme, readTheme } from '@yukibana/design/theme';
-    import type { FrameMessage, SelectionAction, SourceLines, SourcePoint } from '@yukibana/papers-frame-protocol';
+    import type { FrameMessage, SelectionAction, SourceLines, SourcePoint, Zoom } from '@yukibana/papers-frame-protocol';
     import { onDestroy, onMount, untrack } from 'svelte';
     import { SvelteSet } from 'svelte/reactivity';
     import { allFolders, foldersOf, treeRows } from '#lib/model/filetree.ts';
@@ -16,6 +16,8 @@
     import ProblemsPanel from '#lib/problems/ProblemsPanel.svelte';
     import ServiceState from '#lib/problems/ServiceState.svelte';
     import Preview from '#lib/preview/Preview.svelte';
+    import PageField from '#lib/preview/PageField.svelte';
+    import ZoomField from '#lib/preview/ZoomField.svelte';
     import type { RoomClient } from '#lib/room/client.ts';
     import type { Session } from '#lib/session.svelte.ts';
     import Icon from '#lib/ui/Icon.svelte';
@@ -36,6 +38,12 @@
     let dock = $state<Dock | null>(null);
     let editor = $state<SourceEditor | null>(null);
     let preview = $state<ReturnType<typeof Preview> | null>(null);
+    /** The fits the zoom's popover offers. */
+    const ZOOMS: readonly { zoom: Zoom; name: string }[] = [
+        { zoom: 'page', name: 'Fit page' },
+        { zoom: 'width', name: 'Fit width' },
+        { zoom: 1, name: '100%' },
+    ];
     let selButton = $state<number | null>(null);
 
     /** The side panel's width in pixels, as the user dragged it; kept across visits. */
@@ -436,8 +444,11 @@
         ...s.order.map((f) => ({ id: `f-${f}`, name: f, kind: 'file' as const, run: () => openFile(f) })),
         { id: 'print', name: 'Print', kbd: 'Ctrl+P', run: () => preview?.print() },
         { id: 'download', name: 'Download PDF', run: downloadPdf },
-        { id: 'zoomin', name: 'Zoom in', kbd: 'Ctrl+=', run: () => s.zoomBy(0.1) },
-        { id: 'zoomout', name: 'Zoom out', kbd: 'Ctrl+-', run: () => s.zoomBy(-0.1) },
+        { id: 'zoomin', name: 'Zoom in', kbd: 'Ctrl+=', run: () => s.zoomStep(1, 0.1) },
+        { id: 'zoomout', name: 'Zoom out', kbd: 'Ctrl+-', run: () => s.zoomStep(-1, 0.1) },
+        { id: 'fitpage', name: 'Fit page', run: () => s.zoomTo('page') },
+        { id: 'fitwidth', name: 'Fit width', run: () => s.zoomTo('width') },
+        { id: 'actualsize', name: 'Actual size', run: () => s.zoomTo(1) },
         { id: 'theme-light', name: 'Light theme', run: () => setTheme('light') },
         { id: 'theme-dark', name: 'Dark theme', run: () => setTheme('dark') },
         { id: 'theme-system', name: 'System theme', run: () => setTheme('system') },
@@ -649,12 +660,13 @@
     {#if front === 'preview'}
             {#if s.build.status !== 'idle'}
                 <span class="yk-spinner pv-spin" role="status" aria-label={s.build.status === 'loading' ? 'Loading TeX' : 'Compiling'}></span>
-            {:else if s.build.pages > 0}
-                <span class="muted pv-pages-n" {...tip(`${s.build.pages} ${s.build.pages === 1 ? 'page' : 'pages'}`, null, `built in ${(s.build.ms / 1000).toFixed(1)} s`)}>{s.build.pages}p</span>
             {/if}
-            <button type="button" class="yk-icon-btn icon-xs" onclick={() => s.zoomBy(-0.1)} {...tip('Zoom out', 'Ctrl+-')}><Icon name="minus" size={14} /></button>
-            <span class="muted zoom-n">{Math.round(s.scale * 100)}%</span>
-            <button type="button" class="yk-icon-btn icon-xs" onclick={() => s.zoomBy(0.1)} {...tip('Zoom in', 'Ctrl+=')}><Icon name="plus" size={14} /></button>
+            {#if s.build.pages > 0}
+                <PageField page={s.page} pages={s.build.pages} ms={s.build.ms} onGo={(n) => preview?.goToPage(n)} />
+            {/if}
+            <button type="button" class="yk-icon-btn icon-xs" onclick={() => s.zoomStep(-1, 0.1)} {...tip('Zoom out', 'Ctrl+-')}><Icon name="minus" size={14} /></button>
+            <ZoomField session={s} />
+            <button type="button" class="yk-icon-btn icon-xs" onclick={() => s.zoomStep(1, 0.1)} {...tip('Zoom in', 'Ctrl+=')}><Icon name="plus" size={14} /></button>
             <button type="button" class="yk-icon-btn icon-xs" disabled={s.build.pages === 0} onclick={downloadPdf} {...tip('Download', null, 'the PDF')}><Icon name="download" size={14} /></button>
             <button
                 type="button"
@@ -684,6 +696,21 @@
 {#snippet previewPart(_: null)}
     {#if s.popover === 'builder'}
         <BuilderMenu session={s} onPaired={(token) => preview?.connectComputer(token)} />
+    {/if}
+    {#if s.popover === 'zoom'}
+        <div class="popover pop-zoom" role="dialog" aria-label="Zoom" {@attach under('.zoom-n')} {@attach keepInView} {@attach dialogFocus}>
+            {#each ZOOMS as z (z.zoom)}
+                <button
+                    type="button"
+                    class="row-btn"
+                    class:is-current={s.zoom === z.zoom}
+                    onclick={() => {
+                        s.zoomTo(z.zoom);
+                        s.popover = null;
+                    }}>{z.name}</button
+                >
+            {/each}
+        </div>
     {/if}
     {#if s.popover === 'doc'}
         <div class="popover pop-doc" role="dialog" {@attach keepInView} {@attach dialogFocus} aria-label="Document">

@@ -1022,11 +1022,50 @@ button {
 .pv-doc.static:hover {
     background: none;
 }
-.pv-pages-n,
-.zoom-n {
+.pv-pager {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: 4px;
+    font-size: 12px;
+}
+.pv-page-in {
+    box-sizing: content-box;
+    min-width: 2ch;
+    height: 18px;
+    padding: 0 3px;
+    border-radius: var(--yk-radius-sm);
+    font-size: 12px;
     font-variant-numeric: tabular-nums;
-    min-width: 34px;
     text-align: center;
+}
+.pv-pages-n {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.zoom-n {
+    min-width: 42px;
+    padding: 2px 4px;
+    border: 0;
+    border-radius: var(--yk-radius-sm);
+    background: transparent;
+    color: var(--yk-soft);
+    font: inherit;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    text-align: center;
+    /* Dragged up or down, it zooms. */
+    cursor: ns-resize;
+    touch-action: none;
+}
+.zoom-n:hover,
+.zoom-n.is-open {
+    background: var(--yk-sunken);
+    color: var(--yk-ink);
+}
+.pop-zoom {
+    width: 120px;
+    display: grid;
 }
 .backend {
     display: inline-flex;

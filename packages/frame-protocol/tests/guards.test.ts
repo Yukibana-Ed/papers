@@ -4,6 +4,10 @@ import { HELLO, isAppMessage, isFrameMessage, isHello } from '../src/index.ts';
 describe('guards', () => {
     it('accept well-formed messages', () => {
         expect(isAppMessage({ type: 'zoom', zoom: 1 })).toBe(true);
+        expect(isAppMessage({ type: 'zoom', zoom: 'page' })).toBe(true);
+        expect(isAppMessage({ type: 'zoom', zoom: 'width' })).toBe(true);
+        expect(isAppMessage({ type: 'page', page: 3 })).toBe(true);
+        expect(isFrameMessage({ type: 'page', page: 1 })).toBe(true);
         expect(isAppMessage({ type: 'print' })).toBe(true);
         expect(isAppMessage({ type: 'pdf?' })).toBe(true);
         expect(isFrameMessage({ type: 'pdf', pdf: new Uint8Array([37, 80, 68, 70]) })).toBe(true);
@@ -45,6 +49,10 @@ describe('guards', () => {
         expect(isFrameMessage({ type: 'scale', scale: -1 })).toBe(false);
         expect(isFrameMessage({ type: 'zoomed', zoom: 1.37 })).toBe(true);
         expect(isFrameMessage({ type: 'zoomed', zoom: 9 })).toBe(false);
+        expect(isAppMessage({ type: 'zoom', zoom: 'height' })).toBe(false);
+        expect(isAppMessage({ type: 'zoom', zoom: 0.1 })).toBe(false);
+        expect(isAppMessage({ type: 'page', page: 0 })).toBe(false);
+        expect(isFrameMessage({ type: 'page', page: 1.5 })).toBe(false);
         expect(isFrameMessage({ type: 'zoomed', zoom: Number.NaN })).toBe(false);
         expect(isFrameMessage({ type: 'key', key: 'k', code: 'KeyK', ctrl: 'yes', shift: false, alt: false })).toBe(false);
         expect(isFrameMessage({ type: 'lsp-status', server: 'texlab', status: 'ready' })).toBe(false);
