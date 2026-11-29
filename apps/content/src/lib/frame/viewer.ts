@@ -1,7 +1,9 @@
-import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist';
+import { getDocument, GlobalWorkerOptions, PDFWorker, TextLayer, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist';
 // Vite's `?url` import: the worker's own URL, emitted as an asset. The import plugin cannot see Vite's default export.
 // oxlint-disable-next-line import/default
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+// oxlint-disable-next-line import/default
+import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?url';
 import { MAX_SCALE, MIN_SCALE, type PreviewMark, type PreviewPresence, type SourceLines, type SourcePoint, type ViewportRect, type Zoom } from '@yukibana/papers-frame-protocol';
 import { charBoxes, pageGlyphs } from '#lib/glyphs.ts';
 import { extendByWord, wordBeside } from '#lib/word-motion.ts';
@@ -30,6 +32,23 @@ import type { PageText, SourceMap } from '#lib/sourcemap.ts';
 import type { PageBox } from '@yukibana/papers-tex';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
+// PDF.js draws pages in a worker of its own where the browser has OffscreenCanvas (else on the main thread), so that
+// drawing does not hold up the frames of a zoom or a scroll.
+GlobalWorkerOptions.rendererSrc = rendererUrl;
+
+/** The PDF.js worker that reads every build's PDF, once made. */
+let reader: PDFWorker | null = null;
+
+/** The PDF.js worker that reads every build's PDF: one for the frame's life, as starting one (and loading its script)
+ *  for each build adds some 80 ms to it. Made on first use, with the two drawing workers that are kept likewise (the
+ *  shown build's and the next one's, while it replaces the shown one); a third document at once draws on a worker of
+ *  its own. */
+function readerWorker(): PDFWorker {
+    if (reader !== null) return reader;
+    reader = new PDFWorker();
+    if (typeof OffscreenCanvas !== 'undefined') GlobalWorkerOptions.rendererPorts = [0, 1].map(() => new Worker(rendererUrl, { type: 'module' }));
+    return reader;
+}
 
 /** Space left of and right of the pages, in CSS pixels, together: room for the locator bar and the presence dots. */
 const GUTTER = 76;
@@ -43,6 +62,15 @@ const NOTCH = 1.1;
 const GLIDE_MS = 110;
 /** While a zoom goes on, the pages in view are drawn again at least this often, in ms. */
 const ZOOM_REDRAW_MS = 200;
+/** A zoom shows the pages scaled as they are laid out until it pauses this long, in ms; then they are laid out at the
+ *  scale it reached. */
+const ZOOM_PAUSE_MS = 150;
+/** A zoom out lays the pages out at least this often, in ms: it brings pages into view that are not laid out near it. */
+const ZOOM_OUT_LAYOUT_MS = 250;
+/** While a zoom goes on, the part in view is drawn at the scale it shows this long after a step, in ms. */
+const LIVE_DETAIL_MS = 60;
+/** Zooming in, the part in view is drawn this many times denser than the screen. */
+const ZOOM_IN_AHEAD = 1.2;
 
 /** `scale` within `MIN_SCALE` to `MAX_SCALE`. */
 function clampScale(scale: number): number {
@@ -94,6 +122,8 @@ interface PageView {
         readonly canvas: HTMLCanvasElement;
         readonly proxy: PDFPageProxy;
         readonly scale: number;
+        /** Drawn denser than the screen by this much: more than 1 for a zoom in under way (see `ZOOM_IN_AHEAD`). */
+        readonly ahead: number;
         readonly x: number;
         readonly y: number;
         readonly width: number;
@@ -345,7 +375,7 @@ export class Viewer {
      *  one (browser tests are told only of a settled build that it is ready). Resolves once the new pages are laid out
      *  and SyncTeX is in use; the pages in view draw after that. */
     async show(pdf: Uint8Array, sync: SourceMap | null, exact: PreciseMap | null = null, settled = true): Promise<void> {
-        const task = getDocument({ data: pdf.slice() });
+        const task = getDocument({ data: pdf.slice(), worker: readerWorker() });
         const doc = await task.promise;
         const proxies = await Promise.all(Array.from({ length: doc.numPages }, (_, i) => doc.getPage(i + 1)));
         const old = this.#task;
@@ -553,7 +583,7 @@ export class Viewer {
             if (t < 1) this.#layoutFrame = requestAnimationFrame(this.#onLayoutFrame);
             else this.#glide = null;
         }
-        this.#relayout(this.#at, s);
+        this.#zoomFrame(this.#at, s);
         if (this.#glide === null && this.#snapTo !== 0) {
             const page = this.#pages[this.#snapTo - 1];
             this.#snapTo = 0;
@@ -564,7 +594,8 @@ export class Viewer {
     /** Ctrl with the wheel zooms about the pointer: a pinch on a touchpad arrives so, in small steps, each its own
      *  zoom; a mouse's wheel in notches, each gliding a tenth further. Without Ctrl the wheel scrolls, both ways. */
     #onWheel = (e: WheelEvent): void => {
-        if (!e.ctrlKey) return;
+        // A scroll during a zoom scrolls the pages as laid out at the scale the zoom reached.
+        if (!e.ctrlKey) return this.#settle();
         e.preventDefault();
         const pixels = e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : e.deltaY * 40;
         if (pixels === 0) return;
@@ -612,9 +643,85 @@ export class Viewer {
         this.#zoomAt((this.#touch.scale * apart) / this.#touch.apart, x, y);
     };
 
+    /** A zoom under way, shown by scaling the laid-out pages as one (on the compositor: no layout, no drawing) from
+     *  the scale `base` they are laid out at, about the viewport point `at`; `left` and `top` are where the view was
+     *  scrolled when it began. Null when the pages show the scale they are laid out at. */
+    #live: { readonly base: number; readonly at: { x: number; y: number }; readonly since: number; readonly left: number; readonly top: number } | null = null;
+    /** The scale a zoom under way shows. */
+    #liveScale = 1;
+    /** Ends the zoom under way once it has paused this long (see `#settle`). */
+    #liveTimer = 0;
+    /** The next drawing of the part in view at the scale a zoom under way shows, or 0. */
+    #liveDetailTimer = 0;
+    #liveDetailBusy = false;
+    /** The scale the part in view was last drawn at during a zoom. */
+    #liveDetailScale = 1;
+
+    /** Shows the pages at `s` about the viewport point `at`, for one frame of a zoom: while the same zoom goes on (the
+     *  same `at`, not scrolled since), by scaling the pages laid out as they are, and the part in view drawn anew at
+     *  `s` every so often; laid out at `s` once it pauses (and, zooming out, every so often, to bring in the pages it
+     *  shows). A fit of the page is laid out at once, as is a zoom without a point. */
+    #zoomFrame(at: { x: number; y: number } | null, s: number): void {
+        const live = this.#live;
+        const scrolled = live !== null && (live.left !== this.#scroller.scrollLeft || live.top !== this.#scroller.scrollTop);
+        if (at === null || this.#snapTo !== 0 || (live !== null && (live.at.x !== at.x || live.at.y !== at.y || scrolled))) this.#settle();
+        if (at === null || this.#snapTo !== 0) {
+            this.#relayout(at, s);
+            return;
+        }
+        const now = performance.now();
+        if (this.#live === null) {
+            this.#liveDetailScale = this.#scale;
+            const r = this.#column.getBoundingClientRect();
+            this.#column.style.transformOrigin = `${at.x - r.left}px ${at.y - r.top}px`;
+            this.#live = { base: this.#scale, at, since: now, left: this.#scroller.scrollLeft, top: this.#scroller.scrollTop };
+        }
+        const base = this.#live.base;
+        this.#column.style.transform = `scale(${s / base})`;
+        this.#liveScale = s;
+        this.#zoomedAt = now;
+        this.#events.scale(s);
+        clearTimeout(this.#liveTimer);
+        if (s < base && now - this.#live.since > ZOOM_OUT_LAYOUT_MS) this.#settle();
+        else this.#liveTimer = window.setTimeout(() => this.#settle(), ZOOM_PAUSE_MS);
+        this.#scheduleLiveDetail();
+    }
+
+    /** Lays the pages out at the scale the zoom under way shows, if one is. */
+    #settle(): void {
+        const live = this.#live;
+        if (live !== null) this.#relayout(live.at, this.#liveScale);
+    }
+
+    /** Draws, in a moment, the part in view of each page in view at the scale the zoom under way shows, when its
+     *  canvas is less dense than the screen at that scale; again once drawn, while the zoom goes on to another scale. */
+    #scheduleLiveDetail(): void {
+        if (this.#liveDetailTimer !== 0 || this.#liveDetailBusy) return;
+        this.#liveDetailTimer = window.setTimeout(() => {
+            this.#liveDetailTimer = 0;
+            if (this.#live === null) return;
+            const s = this.#liveScale;
+            const port = this.#scroller.getBoundingClientRect();
+            const seen = this.#pages.filter(p => {
+                const r = p.el.getBoundingClientRect();
+                return r.bottom > port.top && r.top < port.bottom;
+            });
+            this.#liveDetailBusy = true;
+            // Zooming in, drawn denser than the screen: it stays sharp for a while as the zoom goes on.
+            const ahead = s > this.#liveDetailScale ? ZOOM_IN_AHEAD : 1;
+            this.#liveDetailScale = s;
+            void Promise.all(seen.map(p => this.#drawDetail(p, s, ahead).catch(() => undefined))).finally(() => {
+                this.#liveDetailBusy = false;
+                if (this.#live !== null && this.#liveScale !== s) this.#scheduleLiveDetail();
+            });
+        }, LIVE_DETAIL_MS);
+    }
+
     /** Lays the pages out at `s` (by default the zoom's scale). What is under the viewport point `at` stays there
      *  across a change of scale; without `at`, what is in the middle of the view, vertically. */
     #relayout(at: { x: number; y: number } | null = null, s = this.#target): void {
+        // Laid out for another reason (a new build, a resize) during a zoom: the zoom's point is held all the same.
+        at ??= this.#live?.at ?? null;
         const before = this.#scale;
         // The page level with `at` (or the nearest), and where in it `at` is, as fractions of its size.
         let held: { page: PageView; fx: number; fy: number } | null = null;
@@ -643,6 +750,10 @@ export class Viewer {
         // The point in the middle of the view, as a fraction of the content, kept in the middle across the change.
         const scrollable = this.#scroller.scrollHeight > this.#scroller.clientHeight + 1;
         const anchor = scrollable ? (this.#scroller.scrollTop + this.#scroller.clientHeight / 2) / this.#scroller.scrollHeight : null;
+        // A zoom under way ends here: the pages are laid out at the scale they showed scaled (`held` was read so).
+        this.#live = null;
+        clearTimeout(this.#liveTimer);
+        this.#column.style.transform = '';
         this.#scale = s;
         for (const p of this.#pages) {
             p.el.style.width = `${p.width * s}px`;
@@ -790,15 +901,15 @@ export class Viewer {
         if (s === this.#scale) await this.#drawDetail(view);
     }
 
-    /** The part of `view` (CSS pixels from its top-left corner at the scale shown) that a detail should cover: what is
-     *  in view and a quarter of the view around it. Null when none is wanted: the page's canvas is as dense as the
-     *  screen, the page is out of view, or the detail drawn covers what is in view at this scale. */
-    #detailWanted(view: PageView): { x: number; y: number; width: number; height: number } | null {
+    /** The part of `view` (CSS pixels from its top-left corner at the scale `s`, by default the one laid out; during a
+     *  zoom, the one it shows) that a detail should cover: what is in view and a quarter of the view around it. Null
+     *  when none is wanted: the page's canvas, shown at `s`, is as dense as the screen, the page is out of view, or the
+     *  detail drawn covers what is in view at `s`. */
+    #detailWanted(view: PageView, s = this.#scale): { x: number; y: number; width: number; height: number } | null {
         const dpr = window.devicePixelRatio || 1;
-        if (view.drawn === 0 || view.density >= dpr * 0.99) return null;
+        if (view.drawn === 0 || (view.density * view.drawn) / s >= dpr * 0.99) return null;
         const page = view.el.getBoundingClientRect();
         const port = this.#scroller.getBoundingClientRect();
-        const s = this.#scale;
         const d = view.detail;
         const seen = {
             left: Math.max(port.left, page.left),
@@ -811,6 +922,8 @@ export class Viewer {
             d !== null &&
             d.proxy === view.proxy &&
             d.scale === s &&
+            // Drawn ahead for a zoom that has stopped: drawn again as dense as the screen.
+            (d.ahead === 1 || this.#live !== null) &&
             d.x * s <= seen.left - page.left + 1 &&
             d.y * s <= seen.top - page.top + 1 &&
             (d.x + d.width) * s >= seen.right - page.left - 1 &&
@@ -824,22 +937,22 @@ export class Viewer {
         return { x, y, width: Math.ceil(Math.min(page.width, seen.right + mx - page.left)) - x, height: Math.ceil(Math.min(page.height, seen.bottom + my - page.top)) - y };
     }
 
-    /** Draws the part of `view` in view at the screen's density over its canvas, when its canvas is drawn less densely
-     *  (a page zoomed far in would need too many pixels whole). The detail is placed in fractions of the page, so it
+    /** Draws the part of `view` in view at the scale `s` (by default the one laid out; during a zoom, the one it shows)
+     *  and the screen's density over its canvas, when its canvas shown at `s` is less dense (a page zoomed far in would
+     *  need too many pixels whole; a zoom under way stretches it). The detail is placed in fractions of the page, so it
      *  stays in place while the page is zoomed further, until it is drawn again. */
-    async #drawDetail(view: PageView): Promise<void> {
-        const want = this.#detailWanted(view);
+    async #drawDetail(view: PageView, s = this.#scale, ahead = 1): Promise<void> {
+        const want = this.#detailWanted(view, s);
         if (want === null) return;
         const proxy = view.proxy;
-        const s = this.#scale;
-        const density = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_PIXELS / (want.width * want.height)));
+        const density = Math.min((window.devicePixelRatio || 1) * ahead, Math.sqrt(MAX_PIXELS / (want.width * want.height)));
         const canvas = document.createElement('canvas');
         canvas.className = 'pv-detail';
         canvas.width = Math.floor(want.width * density);
         canvas.height = Math.floor(want.height * density);
         await proxy.render({ canvas, viewport: proxy.getViewport({ scale: s }), transform: [density, 0, 0, density, -want.x * density, -want.y * density] }).promise;
         if (view.proxy !== proxy || view.drawnOf !== proxy) return;
-        const at = { proxy, scale: s, x: want.x / s, y: want.y / s, width: want.width / s, height: want.height / s };
+        const at = { proxy, scale: s, ahead, x: want.x / s, y: want.y / s, width: want.width / s, height: want.height / s };
         canvas.style.left = `${(at.x / view.width) * 100}%`;
         canvas.style.top = `${(at.y / view.height) * 100}%`;
         canvas.style.width = `${(at.width / view.width) * 100}%`;

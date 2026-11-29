@@ -88,6 +88,8 @@ test.describe('zooming in the preview', () => {
         await page.keyboard.down('Control');
         for (let i = 0; i < 12; i++) await page.mouse.wheel(0, -100);
         await page.keyboard.up('Control');
+        // Once the zoom is laid out (until it pauses, the pages are shown scaled as they were laid out).
+        await expect.poll(async () => (await scale()) - (await percent()) / 100).toBeCloseTo(0, 2);
         const scroll = (): Promise<{ left: number; top: number }> => frame.locator('.pv-scroll').evaluate(el => ({ left: el.scrollLeft, top: el.scrollTop }));
         const was = await scroll();
         await page.mouse.wheel(-40, 60);
