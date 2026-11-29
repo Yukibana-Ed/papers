@@ -59,3 +59,17 @@ export function keepInView(el: HTMLElement): void {
     };
     requestAnimationFrame(fit);
 }
+
+/** An attachment for a popover whose offset parent holds the element `selector` finds: centres it below that element
+ *  (4px under it), once it has a size. Use before `keepInView`. Does nothing when nothing matches. */
+export function under(selector: string): (el: HTMLElement) => void {
+    return el => {
+        const anchor = document.querySelector(selector);
+        const parent = el.offsetParent;
+        if (anchor === null || parent === null) return;
+        const a = anchor.getBoundingClientRect();
+        const p = parent.getBoundingClientRect();
+        el.style.left = `${a.left - p.left + a.width / 2 - el.offsetWidth / 2}px`;
+        el.style.top = `${a.bottom - p.top + 4}px`;
+    };
+}

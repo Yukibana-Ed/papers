@@ -65,6 +65,14 @@ export interface ServiceFailure {
     readonly detail: string;
 }
 
+/** The smallest and the largest scale of the pages: 1 shows a PDF point as a CSS pixel (100%). */
+export const MIN_SCALE = 0.25;
+export const MAX_SCALE = 8;
+
+/** How large the preview's pages are: `page`, each page whole in the pane; `width`, as wide as the pane; or a scale,
+ *  `MIN_SCALE` to `MAX_SCALE`, where 1 shows a PDF point as a CSS pixel (100%). */
+export type Zoom = 'page' | 'width' | number;
+
 /** What the app sends the frame. */
 export type AppMessage =
     /** The whole project, once, and again when the user switches branch: replaces every file the frame holds. */
@@ -80,8 +88,10 @@ export type AppMessage =
     | { readonly type: 'mirror'; readonly lines: SourceLines | null }
     | { readonly type: 'marks'; readonly marks: readonly PreviewMark[] }
     | { readonly type: 'presence'; readonly presence: readonly PreviewPresence[] }
-    /** The zoom on top of fitting the pane's width, 0.5 to 4. */
-    | { readonly type: 'zoom'; readonly zoom: number }
+    /** How large the pages are: fitting the pane, or a scale of its own (see `Zoom`). */
+    | { readonly type: 'zoom'; readonly zoom: Zoom }
+    /** Scroll to the top of page `page` (from 1; past the last, the last). */
+    | { readonly type: 'page'; readonly page: number }
     /** Asks for a `centre` reply: the source line in the middle of the view. */
     | { readonly type: 'centre?' }
     | { readonly type: 'theme'; readonly dark: boolean }
@@ -161,15 +171,17 @@ export type FrameMessage =
     /** Ctrl+click on a web link of the document, or a preview's button for a cited work: open `url` in a new tab. Only
      *  http, https and mailto addresses (`isOpenableUrl`). */
     | { readonly type: 'open'; readonly url: string }
-    /** The person zoomed in the frame (a pinch, Ctrl with the wheel): the zoom on top of fitting the pane's width that
-     *  the frame now shows, 0.5 to 4. */
+    /** The person zoomed in the frame (a pinch, Ctrl with the wheel): the scale the frame now shows, `MIN_SCALE` to
+     *  `MAX_SCALE`. */
     | { readonly type: 'zoomed'; readonly zoom: number }
     /** The answer to `pdf?`: the shown build's PDF, byte for byte, or null when no build is shown. The app only saves
      *  it as a file (a download started inside a cross-origin frame does not work in every browser); it never opens
      *  or reads it. */
     | { readonly type: 'pdf'; readonly pdf: Uint8Array | null }
-    /** The effective scale of the pages (fit times zoom), for the zoom readout. */
+    /** The scale the pages are shown at, for the zoom readout: a fit's too. */
     | { readonly type: 'scale'; readonly scale: number }
+    /** The page that fills most of the view (from 1), sent when that changes. */
+    | { readonly type: 'page'; readonly page: number }
     /** The frame wants the app's keyboard shortcut handled (the frame has focus, so the app does not see the key). */
     | { readonly type: 'key'; readonly key: string; readonly code: string; readonly ctrl: boolean; readonly shift: boolean; readonly alt: boolean }
     /** A JSON-RPC message from `server`: a response, a notification, or a request of its own for the editor. */
@@ -229,6 +241,12 @@ const isString = (x: unknown): x is string => typeof x === 'string';
 const isNumber = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x);
 const isBool = (x: unknown): x is boolean => typeof x === 'boolean';
 const isLine = (x: unknown): x is number => isNumber(x) && Number.isInteger(x) && x >= 0;
+const isPage = (x: unknown): x is number => isLine(x) && x >= 1;
+
+/** Whether `x` is a `Zoom`. */
+export function isZoom(x: unknown): x is Zoom {
+    return x === 'page' || x === 'width' || (isNumber(x) && x >= MIN_SCALE && x <= MAX_SCALE);
+}
 const isBytes = (x: unknown): x is Uint8Array => x instanceof Uint8Array;
 const isContents = (x: unknown): x is FileContents => isString(x) || isBytes(x);
 
@@ -304,7 +322,9 @@ function appFieldsMatch(x: Record<string, unknown>): boolean {
         case 'presence':
             return arrayOf(x['presence'], isPresence);
         case 'zoom':
-            return isNumber(x['zoom']);
+            return isZoom(x['zoom']);
+        case 'page':
+            return isPage(x['page']);
         case 'centre?':
             return true;
         case 'theme':
@@ -372,7 +392,9 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
         case 'scale':
             return isNumber(x['scale']) && x['scale'] > 0;
         case 'zoomed':
-            return isNumber(x['zoom']) && x['zoom'] >= 0.5 && x['zoom'] <= 4;
+            return isNumber(x['zoom']) && x['zoom'] >= MIN_SCALE && x['zoom'] <= MAX_SCALE;
+        case 'page':
+            return isPage(x['page']);
         case 'key':
             return isString(x['key']) && isString(x['code']) && isBool(x['ctrl']) && isBool(x['shift']) && isBool(x['alt']);
         case 'lsp':

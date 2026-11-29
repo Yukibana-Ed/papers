@@ -51,6 +51,7 @@ export class Frame {
         this.#viewer = new Viewer(scroller, {
             scale: scale => this.#bridge.send({ type: 'scale', scale }),
             zoomed: zoom => this.#bridge.send({ type: 'zoomed', zoom }),
+            page: page => this.#bridge.send({ type: 'page', page }),
             jump: (at, word) => this.#bridge.send({ type: 'jump', at, word }),
             marksHover: (ids, rect, x) => this.#bridge.send({ type: 'marks-hover', ids, rect, x }),
             open: url => this.#bridge.send({ type: 'open', url }),
@@ -65,6 +66,7 @@ export class Frame {
             m => this.#handle(m),
             () => {
                 this.#bridge.send({ type: 'scale', scale: this.#viewer.scale });
+                if (this.#viewer.currentPage > 0) this.#bridge.send({ type: 'page', page: this.#viewer.currentPage });
                 this.#bridge.send({ type: 'status', status: 'idle' });
             },
         );
@@ -113,6 +115,9 @@ export class Frame {
                 return;
             case 'zoom':
                 this.#viewer.setZoom(m.zoom);
+                return;
+            case 'page':
+                this.#viewer.goToPage(m.page);
                 return;
             case 'centre?':
                 this.#bridge.send({ type: 'centre', at: this.#viewer.centre() });
