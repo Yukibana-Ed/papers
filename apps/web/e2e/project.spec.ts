@@ -256,6 +256,46 @@ test('the people in a branch are shown at the top right, with their cursor and w
     await expect(page.locator('.monaco-editor .presence-bob')).toHaveCount(0);
 });
 
+test('someone who turns away shows as idle, and someone whose page goes silent, as a sleeping laptop does, leaves and comes back when it wakes', async ({
+    page,
+    browser,
+}, info) => {
+    test.slow();
+    const repo = await repoFor(info.title);
+    await open(page, 'ada', repo);
+    const bob = await another(browser);
+    await open(bob, 'bob', repo);
+    await bob.locator('.monaco-editor .view-line', { hasText: 'Hello from the repository.' }).click();
+    await expect(page.locator('.present-one')).toHaveCount(1);
+    await expect(page.locator('.monaco-editor .presence-caret.presence-bob')).toHaveCount(1);
+
+    // Bob turns to another tab: he shows as idle, and as active again when he comes back.
+    const visibility = (hidden: boolean): Promise<void> =>
+        bob.evaluate(h => {
+            Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (h ? 'hidden' : 'visible') });
+            document.dispatchEvent(new Event('visibilitychange'));
+        }, hidden);
+    await expect(page.locator('.present-one[data-idle]')).toHaveCount(0);
+    await visibility(true);
+    await expect(page.locator('.present-one[data-idle]')).toHaveCount(1);
+    await visibility(false);
+    await expect(page.locator('.present-one[data-idle]')).toHaveCount(0);
+    await expect(page.locator('.present-one')).toHaveCount(1);
+
+    // Bob's page stops in the debugger: no script runs, its socket stays open and says nothing, not even the heartbeat.
+    const cdp = await bob.context().newCDPSession(bob);
+    await cdp.send('Debugger.enable');
+    await cdp.send('Debugger.pause');
+    await expect(page.locator('.present-one')).toHaveCount(0, { timeout: 60_000 });
+    await expect(page.locator('.monaco-editor .presence-bob')).toHaveCount(0);
+
+    // It wakes: its client finds the socket long silent, connects again, and Bob is back where he was.
+    await cdp.send('Debugger.resume');
+    await expect(page.locator('.present-one')).toHaveCount(1, { timeout: 30_000 });
+    await expect(page.locator('.monaco-editor .presence-caret.presence-bob')).toHaveCount(1);
+    await bob.context().close();
+});
+
 test('a room that slept under open pages still carries edits and presence when someone types again', async ({ page, browser }, info) => {
     test.slow();
     const repo = await repoFor(info.title);

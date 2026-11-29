@@ -161,6 +161,9 @@ button {
         0 0 0 3px oklch(55% 0.15 var(--hue));
     margin: 3px;
 }
+.present-one[data-idle] .avatar {
+    opacity: 0.45;
+}
 .present-one:hover {
     z-index: 1;
 }

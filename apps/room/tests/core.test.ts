@@ -6,8 +6,8 @@ import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate } from 'y-protoc
 import { readSyncMessage, writeSyncStep1, writeUpdate } from 'y-protocols/sync';
 import * as Y from 'yjs';
 import { RoomCore, type Peer } from '../src/core.ts';
-import { DEFAULT_LIMITS, MAX_CONNECTION_MS, connectionExpired } from '../src/limits.ts';
-import { DOC_REVIEW, DOC_TEXT, IdSet, MSG_AWARENESS, MSG_SYNC, type Access, type ServerMessage } from '@yukibana/papers-room-protocol';
+import { DEFAULT_LIMITS, MAX_CONNECTION_MS, SWEEP_MS, connectionExpired, nextAlarm, silent } from '../src/limits.ts';
+import { DOC_REVIEW, DOC_TEXT, IdSet, MSG_AWARENESS, SILENT_MS, MSG_SYNC, type Access, type ServerMessage } from '@yukibana/papers-room-protocol';
 import { RoomStore, type Sql, type SqlValue } from '../src/store.ts';
 
 /** node:sqlite behind the Durable Object SQL interface. */
@@ -496,5 +496,24 @@ describe('room', () => {
         for (const [client, clock, len] of IdSet.decode(items)?.ranges() ?? []) kept.add(client, clock + 1, len - 1);
         room.receive(a.peer, JSON.stringify({ type: 'committed', commit: 'c2', files: [{ path: 'a.tex', blob: '', text: 'bc', items: kept.encode() }] }));
         expect(room.authors.deleted).toEqual([]);
+    });
+});
+describe('the heartbeat', () => {
+    it('a connection is gone once it has pinged and then said nothing for SILENT_MS', () => {
+        expect(silent(1000, 0, 1000 + SILENT_MS)).toBe(false);
+        expect(silent(1000, 0, 1001 + SILENT_MS)).toBe(true);
+        // A message counts as much as a ping.
+        expect(silent(1000, 5000, 1001 + SILENT_MS)).toBe(false);
+        // A client from before the heartbeat never pings, and is never silent.
+        expect(silent(null, 0, 10 * SILENT_MS)).toBe(false);
+    });
+
+    it('the alarm sweeps while two or more are connected, and otherwise waits for the tick', () => {
+        expect(nextAlarm(null, 0, 0)).toBeNull();
+        expect(nextAlarm(null, 1, 0)).toBeNull();
+        expect(nextAlarm(300_000, 1, 0)).toBe(300_000);
+        expect(nextAlarm(300_000, 2, 0)).toBe(SWEEP_MS);
+        expect(nextAlarm(null, 3, 0)).toBe(SWEEP_MS);
+        expect(nextAlarm(5, 2, 0)).toBe(5);
     });
 });

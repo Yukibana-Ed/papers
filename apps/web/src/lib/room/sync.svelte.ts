@@ -2,10 +2,12 @@ import type * as Y from 'yjs';
 import type { Presence, Thread } from '#lib/model/types.ts';
 import { githubUser } from '#lib/model/user.ts';
 import type { Session } from '#lib/session.svelte.ts';
+import { watchActivity } from './activity.ts';
 import type { RoomClient } from './client.ts';
 import { parseRoomThread } from './thread-shape.ts';
 
-/** Keeps a session's threads and presence and the room's review document the same, both ways. Threads are JSON values
+/** Keeps a session's threads and presence and the room's review document the same, both ways, and the room told
+ *  whether this page's person is idle or away (`watchActivity`). Threads are JSON values
  *  of the `threads` map, keyed by id: a thread changed by two people at once keeps the later write, and every change
  *  to a thread rewrites it whole (threads are small). Drafts stay local until posted. Entries that are not threads
  *  (`parseRoomThread`) are left out of the session, and left alone in the room. */
@@ -34,6 +36,9 @@ export function syncReview(session: Session, room: RoomClient): () => void {
     map.observe(pull);
     if (map.size) pull();
 
+    let idle = $state(false);
+    const stopActivity = typeof window === 'undefined' ? () => {} : watchActivity(window, { idle: i => (idle = i), away: a => room.away(a) });
+
     const stopPush = $effect.root(() => {
         $effect(() => {
             // After a pull this writes nothing: every thread is already the JSON the map has.
@@ -49,7 +54,7 @@ export function syncReview(session: Session, room: RoomClient): () => void {
             });
         });
 
-        // My presence: who I am, where my cursor is and what I have selected, as one awareness change (the client
+        // My presence: who I am, whether I am idle, where my cursor is and what I have selected, as one awareness change (the client
         // throttles what it sends).
         $effect(() => {
             const c = session.cursor;
@@ -58,6 +63,7 @@ export function syncReview(session: Session, room: RoomClient): () => void {
             const next = {
                 user,
                 name: session.users[user]?.name ?? user,
+                ...(idle ? { idle: true } : {}),
                 cursor: { file: c.file, line: c.line, column: c.col },
                 selection:
                     s === null || s.startColumn === undefined || s.endColumn === undefined ? null : { file: s.file, range: [s.startLine, s.startColumn, s.endLine, s.endColumn] },
@@ -85,6 +91,7 @@ export function syncReview(session: Session, room: RoomClient): () => void {
     return () => {
         map.unobserve(pull);
         room.awareness.off('change', onAwareness);
+        stopActivity();
         stopPush();
     };
 }
@@ -107,6 +114,7 @@ export function presenceOf(state: Readonly<Record<string, unknown>>): Presence |
         user,
         file,
         line,
+        ...(state['idle'] === true ? { idle: true as const } : {}),
         ...(at(column) ? { column } : {}),
         ...(at(startLineNumber) && at(startColumn) && at(endLineNumber) && at(endColumn) ? { selection: { startLineNumber, startColumn, endLineNumber, endColumn } } : {}),
     };

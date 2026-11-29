@@ -79,12 +79,16 @@
     {#if s.present.length > 0}
         <span class="present" role="group" aria-label="Here now">
             {#each s.present as u (u)}
-                {@const at = s.presence.find((p) => p.user === u)}
+                {@const theirs = s.presence.filter((p) => p.user === u)}
+                {@const at = theirs.find((p) => !p.idle) ?? theirs[0]}
+                {@const idle = theirs.every((p) => p.idle)}
+                {@const where = `${idle ? 'idle · ' : ''}${at?.file ?? ''}:${at?.line ?? ''}`}
                 <button
                     type="button"
                     class="present-one"
+                    data-idle={idle ? '' : undefined}
                     onclick={() => at && onGoTo(at.file, at.line, at.column ?? 1)}
-                    {...tip(u === s.me ? `${s.users[u]?.name ?? u} (you)` : (s.users[u]?.name ?? u), null, u === s.me ? `another window · ${at?.file ?? ''}:${at?.line ?? ''}` : `${at?.file ?? ''}:${at?.line ?? ''}`)}
+                    {...tip(u === s.me ? `${s.users[u]?.name ?? u} (you)` : (s.users[u]?.name ?? u), null, u === s.me ? `another window · ${where}` : where)}
                 >
                     <Avatar user={s.users[u]} size={22} />
                 </button>
