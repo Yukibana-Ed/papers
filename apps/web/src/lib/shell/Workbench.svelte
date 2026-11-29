@@ -3,7 +3,8 @@
     import { commandFor } from './commands.ts';
     import { keepInView, under } from '#lib/ui/place.ts';
     import { chooseTheme, readTheme } from '@yukibana/design/theme';
-    import type { FrameMessage, SelectionAction, SourceLines, SourcePoint, Zoom } from '@yukibana/papers-frame-protocol';
+    import type { FrameMessage, SourceLines, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
+    import { anchorOf } from '#lib/comments/lines-anchor.ts';
     import { onDestroy, onMount, untrack } from 'svelte';
     import { SvelteSet } from 'svelte/reactivity';
     import { allFolders, foldersOf, treeRows } from '#lib/model/filetree.ts';
@@ -407,19 +408,23 @@
         }, 0);
     }
 
-    /** The preview selection's toolbar. */
-    function onAction(action: SelectionAction, lines: SourceLines, text: string): void {
-        if (!Object.hasOwn(s.files, lines.file)) return;
-        s.openFile(lines.file);
-        setTimeout(() => {
-            editor?.selectLines(lines);
-            if (action === 'comment') {
-                const sel = editor?.selection();
-                if (sel) s.startThread(sel.file, text || sel.quote, sel.range);
-            } else if (action === 'suggest') {
-                s.suggestMode = true;
-            }
-        }, 0);
+    /** Where the preview's selection is, for the comment box under it, and the source lines it was on. */
+    let selectionBox = $state<ViewportRect | null>(null);
+    let selectionLines: SourceLines | null = null;
+    let previewBox = $state<{ type(text: string): void } | null>(null);
+
+    function onSelectionBox(rect: ViewportRect | null): void {
+        selectionBox = rect;
+        if (rect !== null && s.mirror !== null) selectionLines = s.mirror;
+    }
+
+    /** Posts a team thread with `body` on the text last selected in the preview, at its source. */
+    function postFromPreview(body: string): void {
+        const lines = selectionLines;
+        const text = lines && Object.hasOwn(s.files, lines.file) ? s.files[lines.file] : undefined;
+        const at = lines && text !== undefined ? anchorOf(text, lines) : null;
+        if (!lines || !at) return s.flash('Select text first');
+        s.comment(lines.file, at.quote, at.range, body);
     }
 
     // --- commands and shortcuts --------------------------------------------------------------------------------------
@@ -758,7 +763,8 @@
             session={s}
             {contentOrigin}
             {onJump}
-            {onAction}
+            {onSelectionBox}
+            onType={(text) => previewBox?.type(text)}
             onKey={onFrameKey}
             onMarksHover={(ids, rect, x) => {
                 // The frame's ids are only looked up: those that are not shown threads are dropped.
@@ -900,6 +906,11 @@
     <div class="dock" bind:this={dockEl}></div>
 
     {#if s.palette}<Palette {commands} onClose={() => (s.palette = false)} />{/if}
+    {#if selectionBox !== null || previewBox !== null}
+        {#await import('#lib/comments/PreviewCommentBox.svelte') then { default: PreviewCommentBox }}
+            <PreviewCommentBox bind:this={previewBox} anchor={selectionBox} onPost={postFromPreview} />
+        {/await}
+    {/if}
     {#if hover.open}
         {#await import('#lib/comments/CommentHoverCard.svelte') then { default: CommentHoverCard }}
             <CommentHoverCard {hover} {ops} />

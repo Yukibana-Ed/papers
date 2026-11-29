@@ -26,6 +26,10 @@ describe('guards', () => {
         expect(isFrameMessage({ type: 'built', ok: true, pages: 2, ms: 10, diagnostics: [{ file: 'a.tex', line: 3, severity: 'error', message: 'x' }] })).toBe(true);
         expect(isFrameMessage({ type: 'jump', at: { file: 'a.tex', line: 1 }, word: null })).toBe(true);
         expect(isFrameMessage({ type: 'selection', lines: null, text: '' })).toBe(true);
+        expect(isFrameMessage({ type: 'selection-box', rect: { left: 1, top: 2, right: 3, bottom: 4 } })).toBe(true);
+        expect(isFrameMessage({ type: 'selection-box', rect: null })).toBe(true);
+        expect(isFrameMessage({ type: 'type', text: 'a' })).toBe(true);
+        expect(isFrameMessage({ type: 'type', text: '' })).toBe(true);
         expect(isFrameMessage({ type: 'marks-hover', ids: ['t1', 't2'], rect: { left: 1, top: 2, right: 3, bottom: 4 }, x: 2 })).toBe(true);
         expect(isFrameMessage({ type: 'marks-hover', ids: [], rect: null, x: 0 })).toBe(true);
         expect(isFrameMessage({ type: 'marks-hover', ids: [], rect: null })).toBe(false);
@@ -48,6 +52,9 @@ describe('guards', () => {
         expect(isFrameMessage({ type: 'jump', at: { file: 'a.tex' }, word: null })).toBe(false);
         expect(isFrameMessage({ type: 'selection', lines: { file: 'a', startLine: 5, endLine: 2 }, text: '' })).toBe(false);
         expect(isFrameMessage({ type: 'scale', scale: Number.NaN })).toBe(false);
+        expect(isFrameMessage({ type: 'selection-box', rect: { left: 1 } })).toBe(false);
+        expect(isFrameMessage({ type: 'type', text: 'a long pasted text' })).toBe(false);
+        expect(isFrameMessage({ type: 'action', action: 'comment', lines: { file: 'a', startLine: 1, endLine: 1 }, text: '' })).toBe(false);
         expect(isFrameMessage({ type: 'marks-hover', ids: [1], rect: null, x: 0 })).toBe(false);
         expect(isFrameMessage({ type: 'marks-hover', ids: ['a'], rect: { left: 1, top: 2, right: 3 }, x: 0 })).toBe(false);
         expect(isFrameMessage({ type: 'marks-hover', ids: Array.from({ length: 65 }, (_, i) => `t${i}`), rect: null, x: 0 })).toBe(false);

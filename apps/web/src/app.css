@@ -2130,3 +2130,18 @@ button {
 .react-opt[aria-checked='true'] {
     background: var(--yk-accent-bg);
 }
+
+/* --- the comment box under text selected in the preview ------------------------------------------------------------ */
+.pv-comment {
+    position: fixed;
+    z-index: 70;
+    width: 280px;
+    padding: 6px;
+    background: var(--yk-surface);
+    border: 1px solid var(--yk-line);
+    border-radius: var(--yk-radius-md);
+    box-shadow: 0 16px 40px -20px oklch(0% 0 0 / 0.45);
+}
+.pv-comment .composer button.yk-btn--ghost {
+    display: none;
+}

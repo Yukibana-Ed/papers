@@ -47,9 +47,9 @@ test.describe('three clicks in the preview', () => {
             const run = first.locator('.textLayer span[data-run]').nth(i);
             const text = ((await run.textContent()) ?? '').trim();
             if (text.length < 3) continue;
-            // The selection before goes, and its toolbar with it, which may lie over this run.
+            // The selection before goes, and its comment box with it, which may lie over this run.
             await frame.locator('body').evaluate(() => window.getSelection()?.removeAllRanges());
-            await expect(frame.locator('.pv-toolbar')).toBeHidden();
+            await expect(page.locator('.pv-comment')).toBeHidden();
             await run.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
             const box = await run.evaluate(el => {
                 const r = el.getBoundingClientRect();
