@@ -1,5 +1,5 @@
 import type { PageBox } from '@yukibana/papers-tex';
-import { align, keyOf, latexTokens, typstTokens, type SourceToken } from '#lib/align.ts';
+import { alignment, keyOf, latexTokens, typstTokens, type SourceToken } from '#lib/align.ts';
 import type { PageText, SourceMap } from '#lib/sourcemap.ts';
 
 /** A word the document shows, from the PDF's text: its key, its text as shown, and its boxes in PDF points from the
@@ -14,7 +14,30 @@ export interface DocWord {
      *  of a width are not. */
     readonly chars?: readonly PageBox[];
     /** Where its first part's characters are in the text layer: the page, the run (its span) and the offset there. */
-    readonly at?: { readonly page: number; readonly run: number; readonly offset: number };
+    readonly at?: TextPlace;
+    /** Where its last character is in the text layer (in its second part's run, for a hyphenated word). */
+    readonly last?: TextPlace;
+}
+
+/** A character's place in the text layer: its page (from 1), its run (the index of its span among the page's text
+ *  spans) and its offset in that run's text. The text layer's order of runs is the order a selection runs in. */
+export interface TextPlace {
+    readonly page: number;
+    readonly run: number;
+    readonly offset: number;
+}
+
+/** A character of the text layer with the middle of its glyph, in PDF points from the page's top-left. */
+export interface TextChar extends TextPlace {
+    readonly x: number;
+    readonly y: number;
+}
+
+/** A stretch of a source file, from `start` to `end` (exclusive): 1-based lines, 0-based columns. */
+export interface SourceRange {
+    readonly file: string;
+    readonly start: { readonly line: number; readonly column: number };
+    readonly end: { readonly line: number; readonly column: number };
 }
 
 /** A source position, 1-based line, 0-based column. */
@@ -53,9 +76,24 @@ export interface PreciseMap {
     /** The source of character `offset` of text run `run` on `page` (a text-layer span and an offset in its text):
      *  exact where geometry is not, since a run's glyphs are not all the same width. */
     charToSource(page: number, run: number, offset: number): SourceHit | null;
+    /** The source of the text selected from `first` to `last` (its first and last characters that are not blank, in
+     *  the text layer's order): from the first to the last of its words whose source is known, of the longest run of
+     *  them whose sources follow one another in one file (a word paired against that order is left out), cut to the
+     *  characters selected where the source spells those words as shown. An end in text that no source word spells (a
+     *  citation, a reference, a macro's output) takes the commands that made it, when they stand alone between the
+     *  source words the document shows on either side. Null when no word of it has a source and it is not inside such
+     *  commands. Promises: it holds the source of no word outside the selection. */
+    selection(first: TextChar, last: TextChar): SourceRange | null;
 }
 
-const WORD = /[\p{L}\p{N}]+/gu;
+/** Whether `p` comes before `q` in the text layer (-1), after it (1), or is the same place (0). */
+export function comparePlaces(p: TextPlace, q: TextPlace): number {
+    return Math.sign(p.page - q.page || p.run - q.run || p.offset - q.offset);
+}
+
+/** A word of the text layer: letters and digits, with the spacing accents a font without accented letters (LaTeX's
+ *  default OT1) draws beside a letter inside it ("Erd˝os" for Erdős), which its key leaves out. */
+const WORD = /[\p{L}\p{N}]+(?:\p{Sk}+[\p{L}\p{N}]+)*/gu;
 
 /** The smallest box around `boxes`, between `top` and `top + height`. Precondition: `boxes` is not empty. */
 function around(boxes: readonly PageBox[], top: number, height: number): PageBox {
@@ -65,9 +103,21 @@ function around(boxes: readonly PageBox[], top: number, height: number): PageBox
 
 /** The document's words in reading order, from the text layer's runs: each word's box is around its glyphs where the
  *  run has them (`PageText.chars`), else its share of the run's width by its characters.
- *  A word that ends its run with a hyphen and goes on at the start of the next line is joined to that next word. */
+ *  A word that ends its run with a hyphen and goes on at the start of the next line is joined to that next word, and so
+ *  is one that ends its run where the next run goes on with letters, level with it and with no space between. */
 export function docWords(texts: readonly PageText[]): DocWord[] {
-    const out: { key: string; text: string; parts: PageBox[]; chars: PageBox[] | null; hyphen: boolean; y: number; at?: { page: number; run: number; offset: number } }[] = [];
+    const out: {
+        key: string;
+        text: string;
+        parts: PageBox[];
+        chars: PageBox[] | null;
+        hyphen: boolean;
+        y: number;
+        /** Where it ends its run with nothing after it but spacing accents: the run's end, baseline and height. */
+        open: { x: number; base: number; height: number } | null;
+        at?: TextPlace;
+        last?: TextPlace;
+    }[] = [];
     for (const t of texts) {
         if (!t.str || t.width <= 0) continue;
         const per = t.width / t.str.length;
@@ -79,23 +129,39 @@ export function docWords(texts: readonly PageText[]): DocWord[] {
             const chars = glyphs.length === m[0].length ? glyphs : null;
             const box: PageBox = chars !== null ? around(chars, top, t.height * 1.1) : { page: t.page, x: t.x + i * per, y: top, width: m[0].length * per, height: t.height * 1.1 };
             const prev = out.at(-1);
-            if (k === 0 && prev !== undefined && prev.hyphen && (box.page !== prev.parts[0]?.page || box.y > prev.y + t.height * 0.5)) {
+            // A run that starts where the one before ended, on its baseline in its size and with no space between,
+            // goes on with the same word: a font without the accented letter draws its accent as a run of its own.
+            const goesOn =
+                prev?.open !== null &&
+                prev?.open !== undefined &&
+                i === 0 &&
+                prev.parts.at(-1)?.page === t.page &&
+                Math.abs(prev.open.base - t.y) < t.height * 0.2 &&
+                Math.abs(prev.open.height - t.height) < t.height * 0.1 &&
+                // An accent is drawn over the letter after it: the next run may start back under it.
+                t.x - prev.open.x > -t.height * 0.8 &&
+                t.x - prev.open.x < t.height * 0.15;
+            if (k === 0 && prev !== undefined && ((prev.hyphen && (box.page !== prev.parts[0]?.page || box.y > prev.y + t.height * 0.5)) || goesOn)) {
                 prev.key += keyOf(m[0]);
                 prev.text += m[0];
                 prev.parts.push(box);
+                prev.open = k === matches.length - 1 && /^\p{Sk}*$/u.test(t.str.slice(i + m[0].length)) ? { x: t.x + t.width, base: t.y, height: t.height } : null;
                 prev.chars = prev.chars !== null && chars !== null ? [...prev.chars, ...chars] : null;
                 prev.hyphen = false;
+                if (t.run === undefined) delete prev.last;
+                else prev.last = { page: t.page, run: t.run, offset: i + m[0].length - 1 };
                 return;
             }
             const after = t.str.slice(i + m[0].length);
             const hyphen = k === matches.length - 1 && /^[-‐‑]\s*$/.test(after);
-            const at = t.run === undefined ? undefined : { page: t.page, run: t.run, offset: i };
-            out.push({ key: keyOf(m[0]), text: m[0], parts: [box], chars, hyphen, y: top, ...(at === undefined ? {} : { at }) });
+            const open = k === matches.length - 1 && /^\p{Sk}*$/u.test(after) ? { x: t.x + t.width, base: t.y, height: t.height } : null;
+            const places = t.run === undefined ? {} : { at: { page: t.page, run: t.run, offset: i }, last: { page: t.page, run: t.run, offset: i + m[0].length - 1 } };
+            out.push({ key: keyOf(m[0]), text: m[0], parts: [box], chars, hyphen, y: top, open, ...places });
         });
     }
-    return out.map(({ key, text, parts, chars, at }): DocWord => {
+    return out.map(({ key, text, parts, chars, at, last }): DocWord => {
         const word = { key, text, parts };
-        return Object.assign(word, chars === null ? {} : { chars }, at === undefined ? {} : { at });
+        return Object.assign(word, chars === null ? {} : { chars }, at === undefined || last === undefined ? {} : { at, last });
     });
 }
 
@@ -113,6 +179,11 @@ export function refineWords(words: readonly DocWord[], page: number, boxOf: (run
 /** How many lines either side of the one in question take part in its alignment: a paragraph's source lines and
  *  typeset lines rarely break at the same places. */
 const CONTEXT = 3;
+
+/** The share of the words on one side of an alignment (the side with fewer, counted as at least `EVIDENCE`) that the
+ *  two sides must have in common for any pair to stand. */
+const AGREEING = 0.6;
+const EVIDENCE = 5;
 
 /** How many lines after one the coarse map does not know are looked at for the line that typeset it. */
 const READ_AHEAD = 200;
@@ -137,6 +208,12 @@ export function closingLine(source: string, line: number, known: (line: number) 
 /** Bands of typeset lines closer sideways than this (PDF points) are of one column: less than the space between two. */
 const COLUMN_GAP = 4;
 
+/** A LaTeX command with its arguments, for the markup between two source words. */
+const COMMAND = /~?\\[A-Za-z@]+\*?(?:\s*(?:\[[^\]]*\]|\{(?:[^{}]|\{[^{}]*\})*\}))*/g;
+
+/** How many words beside a selection, or inside it from either end, are looked at for one whose source is known. */
+const NEIGHBOURS = 60;
+
 /** How many words in a row a search over the whole document needs to agree on. */
 const FAR_RUN = 3;
 
@@ -147,6 +224,17 @@ function runsOf(sorted: readonly number[]): number[][] {
         const run = out.at(-1);
         if (run !== undefined && run.at(-1) === i - 1) run.push(i);
         else out.push([i]);
+    }
+    return out;
+}
+
+/** `run` cut before each element `starts` holds for (but the first). */
+function splitWhere(run: readonly number[], starts: (i: number) => boolean): number[][] {
+    const out: number[][] = [];
+    for (const i of run) {
+        const last = out.at(-1);
+        if (last === undefined || starts(i)) out.push([i]);
+        else last.push(i);
     }
     return out;
 }
@@ -195,6 +283,36 @@ function soleRuns(
     };
     search(0, keys.length);
     return out.toSorted((x, y) => x[0] - y[0]);
+}
+
+/** The longest run of `known` (in document order) whose tokens are of one file and increase. */
+function longestRun<T extends { readonly file: string; readonly ti: number }>(known: readonly T[]): T[] {
+    let best: T[] = [];
+    for (const file of new Set(known.map(k => k.file))) {
+        const of = known.filter(k => k.file === file);
+        // Longest strictly increasing subsequence by `ti`, by patience sorting.
+        const tails: number[] = [];
+        const prev: number[] = [];
+        of.forEach((k, i) => {
+            let lo = 0;
+            let hi = tails.length;
+            while (lo < hi) {
+                const mid = (lo + hi) >> 1;
+                if ((of[tails[mid] ?? 0]?.ti ?? 0) < k.ti) lo = mid + 1;
+                else hi = mid;
+            }
+            prev[i] = lo > 0 ? (tails[lo - 1] ?? -1) : -1;
+            tails[lo] = i;
+        });
+        const run: T[] = [];
+        for (let i = tails.at(-1) ?? -1; i >= 0; i = prev[i] ?? -1) {
+            const k = of[i];
+            if (k !== undefined) run.push(k);
+        }
+        run.reverse();
+        if (run.length > best.length) best = run;
+    }
+    return best;
 }
 
 /** A `PreciseMap` over `coarse`, for a build whose document shows `words` and whose sources are `sources` (path →
@@ -288,13 +406,18 @@ export function preciseMap(coarse: SourceMap, words: readonly DocWord[], sources
         });
         const doc = wordsShowing(file, from, to);
         const pairs = new Map<number, number>();
-        for (const [a, b] of align(
+        const aligned = alignment(
             src.map(i => all[i] ?? { key: '' }),
             doc.map(i => words[i] ?? { key: '' }),
-        )) {
-            const s = src[a];
-            const d = doc[b];
-            if (s !== undefined && d !== undefined) pairs.set(s, d);
+        );
+        // Words the coarse map puts here that have only a few words in common with these lines' text are another
+        // text's: the map is wrong here (a file's lines reported as another's), and none of its pairs stands.
+        if (aligned.common >= AGREEING * Math.max(EVIDENCE, Math.min(src.length, doc.length))) {
+            for (const [a, b] of aligned.pairs) {
+                const s = src[a];
+                const d = doc[b];
+                if (s !== undefined && d !== undefined) pairs.set(s, d);
+            }
         }
         // The unpaired tokens around `line` (a footnote's text sits in its paragraph's source but at the foot of
         // the page) are looked for in the whole document, where a word alone proves nothing: only three or more
@@ -302,7 +425,8 @@ export function preciseMap(coarse: SourceMap, words: readonly DocWord[], sources
         const lone = src.filter(i => !pairs.has(i));
         if (lone.some(i => all[i]?.line === line)) {
             const used = new Set(pairs.values());
-            for (const run of runsOf(lone)) {
+            // Tokens in a row only where the document shows them in a row: not across a command that shows words.
+            for (const run of runsOf(lone).flatMap(r => splitWhere(r, i => all[i]?.joined !== true))) {
                 if (run.length < FAR_RUN) continue;
                 for (const [a, d] of soleRuns(
                     run.map(i => all[i]?.key ?? ''),
@@ -316,7 +440,14 @@ export function preciseMap(coarse: SourceMap, words: readonly DocWord[], sources
             }
         }
         cache.set(id, pairs);
+        byDoc.set(id, new Map([...pairs].map(([t, d]) => [d, t])));
         return pairs;
+    };
+    /** Document word index → source token index, for the tokens of lines around `line` (`pairsAround`, turned). */
+    const byDoc = new Map<string, Map<number, number>>();
+    const tokenAround = (file: string, line: number, word: number): number | undefined => {
+        pairsAround(file, line);
+        return byDoc.get(`${file}\n${line}`)?.get(word);
     };
 
     /** The token at or after `column` on `line` (else the last before it), as an index into `tokens(file)`. */
@@ -385,33 +516,155 @@ export function preciseMap(coarse: SourceMap, words: readonly DocWord[], sources
         return { token, word, index: di };
     };
 
-    /** The source of document word `hit` (under (`x`, `y`) on `page`) if the alignment around `file`'s `line` pairs it. */
-    function pairedAt(file: string, line: number, hit: number, word: DocWord, k: number | null): SourceHit | null {
-        const pairs = pairsAround(file, line);
-        for (const [ti, di] of pairs) {
-            if (di !== hit) continue;
-            const token = tokens(file)[ti];
-            if (token === undefined) return null;
-            let column = token.start;
-            const exact = sameSpelling(token, word) && word.parts.length === 1;
-            if (exact && k !== null) column += Math.min(word.text.length - 1, Math.max(0, k));
-            return { file, line: token.line, column, start: token.start, length: token.end - token.start, exact };
+    /** The lines of each file that hold a token of each key, for the words the line the coarse map gives does not
+     *  pair. */
+    let linesByKey: Map<string, { file: string; line: number }[]> | null = null;
+    const linesOfKey = (key: string): readonly { file: string; line: number }[] => {
+        if (linesByKey === null) {
+            linesByKey = new Map();
+            for (const [file] of sources) {
+                for (const t of tokens(file)) {
+                    const list = linesByKey.get(t.key) ?? [];
+                    if (list.at(-1)?.file !== file || list.at(-1)?.line !== t.line) list.push({ file, line: t.line });
+                    linesByKey.set(t.key, list);
+                }
+            }
+        }
+        return linesByKey.get(key) ?? [];
+    };
+
+    /** Document word `hit`'s token as the alignment around a line pairs it, as (file, index into `tokens(file)`): first
+     *  through the line the coarse map gives at (`x`, `y`) on `page`, then through every line with a token of the
+     *  word's key. */
+    const pairedToken = (hit: number, page: number, x: number, y: number): { file: string; ti: number } | null => {
+        const word = words[hit];
+        if (word === undefined) return null;
+        const near = coarse.backward(page, x, y);
+        const candidates = near === null ? linesOfKey(word.key) : [near, ...linesOfKey(word.key)];
+        for (const c of candidates) {
+            const ti = tokenAround(c.file, c.line, hit);
+            if (ti !== undefined) return { file: c.file, ti };
         }
         return null;
+    };
+
+    const neighbourCache = new Map<number, { file: string; ti: number } | null>();
+    /** `pairedToken` of document word `i`, by the middle of its first part. */
+    const pairedOfIndex = (i: number): { file: string; ti: number } | null => {
+        let t = neighbourCache.get(i);
+        if (t === undefined) {
+            const box = words[i]?.parts[0];
+            t = box === undefined ? null : pairedToken(i, box.page, box.x + box.width / 2, box.y + box.height / 2);
+            neighbourCache.set(i, t);
+        }
+        return t;
+    };
+
+    /** The nearest document word before (`step` -1) or after (1) word `i`, within `NEIGHBOURS` words, that is paired. */
+    const pairedNeighbour = (i: number, step: 1 | -1): { file: string; ti: number } | null => {
+        for (let k = i + step, n = 0; k >= 0 && k < words.length && n < NEIGHBOURS; k += step, n++) {
+            const t = pairedOfIndex(k);
+            if (t !== null) return t;
+        }
+        return null;
+    };
+
+    /** `pairedToken`, where the words around agree: its token is in order with those of the nearest paired words on
+     *  either side where they are of its file, and of their file where those two agree with each other. A word paired
+     *  against its neighbours is paired with another place's word of the same spelling, and has no source here. */
+    const tokenOfWord = (hit: number, page: number, x: number, y: number): { file: string; ti: number } | null => {
+        const t = pairedToken(hit, page, x, y);
+        if (t === null) return null;
+        const before = pairedNeighbour(hit, -1);
+        const after = pairedNeighbour(hit, 1);
+        if (before !== null && before.file === t.file && before.ti >= t.ti) return null;
+        if (after !== null && after.file === t.file && after.ti <= t.ti) return null;
+        if (before !== null && after !== null && before.file === after.file && before.ti < after.ti && t.file !== before.file) return null;
+        return t;
+    };
+
+    /** The source of document word `hit` whose box holds (`x`, `y`) on `page`, and of its character `k` if known. */
+    function sourceOf(hit: number, word: DocWord, k: number | null, page: number, x: number, y: number): SourceHit | null {
+        const found = tokenOfWord(hit, page, x, y);
+        const token = found === null ? undefined : tokens(found.file)[found.ti];
+        if (found === null || token === undefined) return null;
+        let column = token.start;
+        const exact = sameSpelling(token, word) && word.parts.length === 1;
+        if (exact && k !== null) column += Math.min(word.text.length - 1, Math.max(0, k));
+        return { file: found.file, line: token.line, column, start: token.start, length: token.end - token.start, exact };
     }
 
-    /** The source of document word `hit` (whose box holds (`x`, `y`) on `page`), and of its character `k` if known:
-     *  first through the line the coarse map points at, then through every line with a word of the same key. */
-    function sourceOf(hit: number, word: DocWord, k: number | null, page: number, x: number, y: number): SourceHit | null {
-        const near = coarse.backward(page, x, y);
-        const candidates: { file: string; line: number }[] = near === null ? [] : [{ file: near.file, line: near.line }];
-        for (const [file] of sources) for (const t of tokens(file)) if (t.key === word.key) candidates.push({ file, line: t.line });
-        for (const c of candidates) {
-            const found = pairedAt(c.file, c.line, hit, word, k);
-            if (found !== null) return found;
+    const tokenCache = new Map<number, { file: string; ti: number } | null>();
+    /** The token of document word `i`, by the middle of its first part. */
+    const tokenOfIndex = (i: number): { file: string; ti: number } | null => {
+        let t = tokenCache.get(i);
+        if (t === undefined) {
+            const box = words[i]?.parts[0];
+            t = box === undefined ? null : tokenOfWord(i, box.page, box.x + box.width / 2, box.y + box.height / 2);
+            tokenCache.set(i, t);
+        }
+        return t;
+    };
+
+    /** The source position `offset` characters into `file`'s text, as a line and a column. */
+    const positionOf = (file: string, offset: number): { line: number; column: number } => {
+        const text = sources.get(file) ?? '';
+        let line = 1;
+        let from = 0;
+        for (let i = text.indexOf('\n'); i >= 0 && i < offset; i = text.indexOf('\n', i + 1)) {
+            line++;
+            from = i + 1;
+        }
+        return { line, column: offset - from };
+    };
+    const offsetOf = (file: string, line: number, column: number): number => {
+        const text = sources.get(file) ?? '';
+        let from = 0;
+        for (let l = 1; l < line; l++) {
+            const i = text.indexOf('\n', from);
+            if (i < 0) break;
+            from = i + 1;
+        }
+        return from + column;
+    };
+
+    /** The commands between tokens `a` and `a + 1` of `file` (offsets into its text, from the first command's
+     *  backslash to the end of the last one's arguments), or null when there are none. Text between two tokens next to
+     *  each other is markup alone: what it shows comes from those commands. */
+    const commandsAfter = (file: string, a: number): { from: number; to: number } | null => {
+        const all = tokens(file);
+        const left = all[a];
+        const right = all[a + 1];
+        if (left === undefined || right === undefined) return null;
+        const text = sources.get(file) ?? '';
+        const start = offsetOf(file, left.line, left.end);
+        const gap = text.slice(start, offsetOf(file, right.line, right.start));
+        let from: number | null = null;
+        let to = 0;
+        for (const m of gap.matchAll(COMMAND)) {
+            const lineStart = gap.lastIndexOf('\n', m.index) + 1;
+            if (/(?<!\\)%/.test(gap.slice(lineStart, m.index))) continue;
+            from ??= m.index;
+            to = m.index + m[0].length;
+        }
+        return from === null ? null : { from: start + from, to: start + to };
+    };
+
+    /** The index of the first document word that ends at or after `p`; the number of words when none does. */
+    const firstAfter = (p: TextPlace): number => {
+        const i = words.findIndex(w => w.last !== undefined && comparePlaces(w.last, p) >= 0);
+        return i < 0 ? words.length : i;
+    };
+
+    /** The first document word (index) at or after `from` in the direction `step` whose token is known, within
+     *  `NEIGHBOURS` words; null when there is none. */
+    const pairedFrom = (from: number, step: 1 | -1): { i: number; file: string; ti: number } | null => {
+        for (let i = from, n = 0; i >= 0 && i < words.length && n < NEIGHBOURS; i += step, n++) {
+            const t = tokenOfIndex(i);
+            if (t !== null) return { i, ...t };
         }
         return null;
-    }
+    };
 
     return {
         locate(at) {
@@ -485,6 +738,64 @@ export function preciseMap(coarse: SourceMap, words: readonly DocWord[], sources
                         )
                       : Math.floor(((x - part.x) / part.width) * word.text.length);
             return sourceOf(hit, word, k, page, x, y);
+        },
+
+        selection(first, last) {
+            if (comparePlaces(first, last) > 0) return null;
+            // The words the selection has any character of, in the text layer's order.
+            const inside: number[] = [];
+            words.forEach((w, i) => {
+                if (w.at !== undefined && w.last !== undefined && comparePlaces(w.at, last) <= 0 && comparePlaces(w.last, first) >= 0) inside.push(i);
+            });
+            // The tokens of its words, from both ends inwards: enough to find the ends and check them against each
+            // other, without asking for every word of a long selection.
+            const look = inside.length <= 2 * NEIGHBOURS ? inside : [...inside.slice(0, NEIGHBOURS), ...inside.slice(-NEIGHBOURS)];
+            const known = look.flatMap(i => {
+                const t = tokenOfIndex(i);
+                return t === null ? [] : [{ i, ...t }];
+            });
+            // The tokens must run in the document's order through one file: the longest such run of them stands, a
+            // word paired against that order is left out.
+            const chain = longestRun(known);
+            if (chain.length === 0) {
+                // No word of its own: the commands between the words on either side, if they are next to each other.
+                const before = pairedFrom((inside[0] ?? firstAfter(first)) - 1, -1);
+                const after = pairedFrom((inside.at(-1) ?? firstAfter(first) - 1) + 1, 1);
+                if (before === null || after === null || before.file !== after.file || after.ti !== before.ti + 1) return null;
+                const gap = commandsAfter(before.file, before.ti);
+                return gap === null ? null : { file: before.file, start: positionOf(before.file, gap.from), end: positionOf(before.file, gap.to) };
+            }
+            const head = chain[0];
+            const tail = chain.at(-1);
+            const all = tokens(head?.file ?? '');
+            const a = head === undefined ? undefined : all[head.ti];
+            const b = tail === undefined ? undefined : all[tail.ti];
+            const wa = head === undefined ? undefined : words[head.i];
+            const wb = tail === undefined ? undefined : words[tail.i];
+            if (head === undefined || tail === undefined || a === undefined || b === undefined || wa === undefined || wb === undefined) return null;
+            const file = head.file;
+            // Cut to the characters selected in its end words, where the source spells them as shown.
+            const startAt = wa.at !== undefined && comparePlaces(first, wa.at) > 0 && sameSpelling(a, wa) && wa.parts.length === 1 ? first.offset - wa.at.offset : 0;
+            const endAt =
+                wb.at !== undefined && wb.last !== undefined && comparePlaces(last, wb.last) < 0 && sameSpelling(b, wb) && wb.parts.length === 1
+                    ? last.offset - wb.at.offset + 1
+                    : b.end - b.start;
+            let start = { line: a.line, column: a.start + startAt };
+            let end = { line: b.line, column: b.start + endAt };
+            // An end in words no source word spells: the commands that made them, when they alone stand between the
+            // word the selection's source ends on and the next one the document shows.
+            const unspelt = (from: number, to: number): boolean => inside.some(i => i > from && i < to && tokenOfIndex(i) === null);
+            if (unspelt(-1, head.i)) {
+                const before = pairedFrom(head.i - 1, -1);
+                const gap = before !== null && before.file === file && before.ti === head.ti - 1 ? commandsAfter(file, before.ti) : null;
+                if (gap !== null && before !== null && before.i < (inside[0] ?? 0)) start = positionOf(file, gap.from);
+            }
+            if (unspelt(tail.i, Infinity)) {
+                const after = pairedFrom(tail.i + 1, 1);
+                const gap = after !== null && after.file === file && after.ti === tail.ti + 1 ? commandsAfter(file, tail.ti) : null;
+                if (gap !== null && after !== null && after.i > (inside.at(-1) ?? Infinity)) end = positionOf(file, gap.to);
+            }
+            return { file, start, end };
         },
 
         charToSource(page, run, offset) {
