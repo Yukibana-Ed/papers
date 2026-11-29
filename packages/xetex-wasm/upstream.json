@@ -1,11 +1,70 @@
 {
-  "version": "0.999998",
-  "build": 1,
-  "time": 1772323200,
-  "source": {
-    "url": "https://ftp.tu-chemnitz.de/pub/tug/historic/systems/texlive/2026/texlive-20260301-source.tar.xz",
-    "sha256": "cb120d314d3ceb23ac608af17ddd2c623afcf02331f400a0f25eead5b8ac1d70",
-    "directory": "texlive-20260301-source"
-  },
-  "emscripten": "4.0.10"
+  "emscripten": "4.0.10",
+  "years": {
+    "2026": {
+      "version": "0.999998",
+      "build": 1,
+      "time": 1772323200,
+      "source": {
+        "url": "https://ftp.tu-chemnitz.de/pub/tug/historic/systems/texlive/2026/texlive-20260301-source.tar.xz",
+        "sha256": "cb120d314d3ceb23ac608af17ddd2c623afcf02331f400a0f25eead5b8ac1d70",
+        "directory": "texlive-20260301-source"
+      }
+    },
+    "2025": {
+      "version": "0.999997",
+      "build": 1,
+      "time": 1747500713,
+      "source": {
+        "git": "https://github.com/TeX-Live/texlive-source.git",
+        "commit": "143f1723353b20202645f241db429b080a8adcdf"
+      }
+    },
+    "2024": {
+      "version": "0.999996",
+      "build": 1,
+      "time": 1712674205,
+      "source": {
+        "git": "https://github.com/TeX-Live/texlive-source.git",
+        "commit": "2c40b6f3e424a6592255cf7826f09878a626bcb2"
+      }
+    },
+    "2023": {
+      "version": "0.999995",
+      "build": 1,
+      "time": 1683041203,
+      "source": {
+        "git": "https://github.com/TeX-Live/texlive-source.git",
+        "commit": "871c7a2856d70e1a9703d1f72f0587b9995dba5f"
+      }
+    },
+    "2022": {
+      "version": "0.999994",
+      "build": 1,
+      "time": 1649003499,
+      "source": {
+        "git": "https://github.com/TeX-Live/texlive-source.git",
+        "commit": "30719dc0faf5d151485730b30018770050459cfc"
+      }
+    },
+    "2021": {
+      "version": "0.999993",
+      "build": 1,
+      "time": 1624917425,
+      "source": {
+        "git": "https://github.com/TeX-Live/texlive-source.git",
+        "commit": "5c6acc9f0bc9e6f4c3c7d750b439170b3254d588"
+      }
+    },
+    "2020": {
+      "version": "0.999992",
+      "build": 1,
+      "time": 1586131200,
+      "source": {
+        "url": "https://ftp.tu-chemnitz.de/pub/tug/historic/systems/texlive/2020/texlive-20200406-source.tar.xz",
+        "sha256": "e32f3d08cbbbcf21d8d3f96f2143b64a1f5e4cb01b06b761d6249c8785249078",
+        "directory": "texlive-20200406-source"
+      }
+    }
+  }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { furthest, Latex, Machine, Run, Session, type JobSettings, type LatexResult, type Project } from '../src/index.ts';
-import { bibtex, edited, emptyTree, ENGINE_TIMEOUT, outputs, project, text, tree, xdvipdfmx, xetex } from './support.ts';
+import { bibtex, built, edited, emptyTree, ENGINE_TIMEOUT, outputs, project, text, tree, xdvipdfmx, xetex } from './support.ts';
 
 /** XeTeX's IniTeX on `main.tex` in `/project`, writing XDV, at a fixed time. */
 const job: JobSettings = {
@@ -63,6 +63,11 @@ const three = project({
 });
 
 describe.runIf(xetex !== null)('a run of XeTeX', { timeout: ENGINE_TIMEOUT }, () => {
+    it.runIf(built('XETEX_WASM') !== null)('is of the version and the TeX Live year the build was of', () => {
+        const banner = text(plain(three).get('main.log')).split('\n')[0];
+        expect(banner).toContain(`-${built('XETEX_WASM')?.version} (TeX Live ${built('XETEX_WASM')?.year})`);
+    });
+
     it('makes an XDV file with the pages shipped out', () => {
         const out = plain(three);
         expect(out.get('main.xdv')?.length).toBeGreaterThan(0);

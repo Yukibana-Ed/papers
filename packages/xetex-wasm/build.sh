@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Builds XeTeX as a WebAssembly module whose run can pause and go on, and xdvipdfmx, which makes the PDF of what XeTeX
-# wrote, from TeX Live's sources (the archive upstream.json pins) with patches/ and the kpathsea patch of ../pdftex-wasm
+# wrote, from TeX Live's sources of one year (the ones upstream.json pins for it) with patches/ and the kpathsea patch of ../pdftex-wasm
 # applied, and packs them as an npm package.
 #
-#   build.sh <work> <out>
+#   build.sh <year> <work> <out>
 #
-# <work> is a directory for the sources, the tools and the build (kept between runs: a step whose result is there is
-# not repeated); <out> receives xetex-wasm-<version>-yb.<build>.tgz and BUILDINFO.json. Needs a C and C++ compiler
+# <work> is a directory for one year's sources, tools and build, kept between runs (a step whose result is there is
+# not repeated); the paths in it are in the modules, so they are the same for every year. <out> receives xetex-wasm-<version>-yb.<build>.tgz and BUILDINFO.json. Needs a C and C++ compiler
 # and make (TeX Live's own build makes its tools natively), git, node, python3 (emsdk), curl, patch and xz. Linux only.
 # Run by .github/workflows/xetex-wasm.yml.
 #
@@ -17,9 +17,11 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 shared="$here/../pdftex-wasm"
-work="$(mkdir -p "$1" && cd "$1" && pwd)"
-out="$(mkdir -p "$2" && cd "$2" && pwd)"
-field() { node -e 'const u = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(process.argv[2].split(".").reduce((o, k) => o[k], u))' "$here/upstream.json" "$1"; }
+year="$1"
+work="$(mkdir -p "$2" && cd "$2" && pwd)"
+out="$(mkdir -p "$3" && cd "$3" && pwd)"
+# shellcheck source=../pdftex-wasm/sources.sh
+. "$shared/sources.sh"
 
 version="$(field version)"
 build="$(field build)"
@@ -27,19 +29,12 @@ export SOURCE_DATE_EPOCH="$(field time)"
 name="xetex-wasm-$version-yb.$build"
 jobs="$(nproc)"
 
-# The sources: TeX Live's release archive, checked, with the patches and inc.h.
-patches=("$shared/patches/0002-kpathsea-asks-the-host.patch" "$here"/patches/0*.patch)
+# The sources: TeX Live's of the year, with the patches and inc.h.
+mapfile -t own < <(patches_of "$here")
+patches=("$shared/patches/0002-kpathsea-asks-the-host.patch" "${own[@]}")
 stamp() { cat "${patches[@]}" "$shared/src/inc.h" | sha256sum; }
-archive="$work/$(basename "$(field source.url)")"
-if [ ! -f "$archive" ]; then
-    curl -fsSL --retry 3 -o "$archive.part" "$(field source.url)"
-    mv "$archive.part" "$archive"
-fi
-echo "$(field source.sha256)  $archive" | sha256sum -c -
-S="$work/$(field source.directory)"
+S="$(sources "$work")"
 if [ ! -f "$S/.patched" ]; then
-    rm -rf "$S"
-    tar -xJf "$archive" -C "$work"
     for p in "${patches[@]}"; do
         patch -d "$S" -p1 --no-backup-if-mismatch <"$p"
     done
@@ -91,7 +86,11 @@ fi
 source "$emsdk/emsdk_env.sh" >/dev/null 2>&1
 export PATH="$tools:$PATH"
 
-flags="-O2 -w -sSUPPORT_LONGJMP=wasm -DINC_HOST -ffile-prefix-map=$work=."
+# Older years' configure scripts test for functions by calling them undeclared, and their C has implicit ints and
+# conversions that today's Clang makes errors of: these stay warnings (which -w silences), as for the compilers of
+# their time. Warnings do not change the code.
+legacy="-Wno-error=implicit-function-declaration -Wno-error=implicit-int -Wno-error=int-conversion -Wno-error=incompatible-function-pointer-types"
+flags="-O2 -w $legacy -sSUPPORT_LONGJMP=wasm -DINC_HOST -ffile-prefix-map=$work=."
 
 # Fontconfig as XeTeX sees it: src/fontconfig, as a library where TeX Live's configure looks for one.
 F="$work/fontconfig"
@@ -116,7 +115,9 @@ if [ ! -f "$W/texk/web2c/libxetex.a" ] || [ ! -f "$W/texk/dvipdfm-x/xdvipdfmx.do
                 >configure.log 2>&1 &&
             # As in LuaTeX's recipe: only the directories XeTeX and xdvipdfmx are made of are configured, with the
             # command TeX Live's make would use, and built, each after the ones it looks for.
-            for d in libs/zlib libs/libpng libs/libpaper libs/freetype2 libs/graphite2 libs/harfbuzz libs/teckit libs/pplib libs/icu texk/kpathsea texk/web2c texk/dvipdfm-x; do
+            # XeTeX reads PDF images with pplib from TeX Live 2021, with Poppler before.
+            for d in libs/zlib libs/libpng libs/libpaper libs/freetype2 libs/graphite2 libs/harfbuzz libs/teckit libs/pplib libs/poppler libs/icu texk/kpathsea texk/web2c texk/dvipdfm-x; do
+                [ -d "$S/$d" ] || continue
                 mkdir -p "$d" && (cd "$d" && eval "emmake $SHELL $(sed "s,auxdir/auxsub,$d,g" "$W/subsubdir-conf.cmd") --silent") >>configure.log 2>&1 || exit 1
                 case "$d" in
                 # ICU: its tools natively (icu-native), then its common library for the target; its data is linked
@@ -191,16 +192,18 @@ link() { # link <name> <objects and libraries...>
         -sMAXIMUM_MEMORY=1GB -sSTACK_SIZE=8MB -sEXPORTED_FUNCTIONS=_emscripten_stack_get_current,__emscripten_stack_restore -Wl,--export=inc_dirty
     node "$shared/src/dirty.mjs" "$O/$name.untracked.wasm" "$O/$name.wasm"
 }
+pdf="$W/libs/pplib/libpplib.a"
+[ -d "$S/libs/pplib" ] || pdf="$W/libs/poppler/libpoppler.a"
 link xetex "$L/xetexdir/xetex-xetexextra.o" "$L/synctexdir/xetex-synctex.o" "$L/xetex-xetexini.o" "$L/xetex-xetex0.o" "$L/xetex-xetex-pool.o" "$O/inc.o" "$O/facts.o" "$O/host.o" "$L/libxetex.a" \
     "$W/libs/harfbuzz/libharfbuzz.a" "$W/libs/graphite2/libgraphite2.a" "$W/libs/icu/icu-build/lib/libicuuc.a" "$D/icudata.o" "$W/libs/teckit/libTECkit.a" \
-    "$W/libs/libpng/libpng.a" "$W/libs/freetype2/libfreetype.a" "$W/libs/pplib/libpplib.a" "$W/libs/zlib/libz.a" "$L/libmd5.a" "$F/lib/libfontconfig.a" "$L/lib/lib.a" \
+    "$W/libs/libpng/libpng.a" "$W/libs/freetype2/libfreetype.a" "$pdf" "$W/libs/zlib/libz.a" "$L/libmd5.a" "$F/lib/libfontconfig.a" "$L/lib/lib.a" \
     "$W/texk/kpathsea/.libs/libkpathsea.a"
 X="$W/texk/dvipdfm-x"
 mapfile -t dpx < <(dpx_objects "$X")
 link xdvipdfmx "${dpx[@]/#/$X/}" "$O/drive.o" "$O/host.o" "$W/libs/libpaper/libpaper.a" "$W/libs/libpng/libpng.a" "$W/libs/zlib/libz.a" "$W/texk/kpathsea/.libs/libkpathsea.a"
 
-# The check: the host library's tests on what was built.
-XETEX_WASM="$O/xetex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
+# The check: the host library's tests on what was built. Its banner must name the version and the year.
+ENGINE_VERSION="$version" ENGINE_YEAR="$year" XETEX_WASM="$O/xetex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
 
 # The package.
 stage="$work/package"
@@ -226,8 +229,8 @@ find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner --transform 's,^\./,package/,' -cf - -C "$stage" . | gzip -n -9 >"$out/$name.tgz"
 node -e '
 const fs = require("fs"), crypto = require("crypto"), path = require("path");
-const [here, stage, tgz, to] = process.argv.slice(1);
+const [upstream, stage, tgz, to] = process.argv.slice(1);
 const sha = f => crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
-fs.writeFileSync(to, JSON.stringify({ upstream: JSON.parse(fs.readFileSync(path.join(here, "upstream.json"), "utf8")), archive: { name: path.basename(tgz), sha256: sha(tgz) }, files: { "xetex.wasm": sha(path.join(stage, "xetex.wasm")), "xdvipdfmx.wasm": sha(path.join(stage, "xdvipdfmx.wasm")) } }, null, 2) + "\n");
-' "$here" "$stage" "$out/$name.tgz" "$out/BUILDINFO.json"
+fs.writeFileSync(to, JSON.stringify({ upstream: JSON.parse(upstream), archive: { name: path.basename(tgz), sha256: sha(tgz) }, files: { "xetex.wasm": sha(path.join(stage, "xetex.wasm")), "xdvipdfmx.wasm": sha(path.join(stage, "xdvipdfmx.wasm")) } }, null, 2) + "\n");
+' "$(entry)" "$stage" "$out/$name.tgz" "$out/BUILDINFO.json"
 cat "$out/BUILDINFO.json"

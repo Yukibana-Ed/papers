@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Latex, Machine, Run, type LatexResult, type Project } from '../src/index.ts';
-import { bibtex, edited, engine, job, pdfPages, PREAMBLE, project, text, tree } from './support.ts';
+import { bibtex, edited, engine, ENGINE_TIMEOUT, job, pdfPages, PREAMBLE, project, text, tree } from './support.ts';
 
 /** A format of the tests' set-up, made by the engine. */
 function format(): Uint8Array {
@@ -31,7 +31,7 @@ function settle(latex: Latex): LatexResult {
     return latex.result;
 }
 
-describe.runIf(engine !== null)('a format', () => {
+describe.runIf(engine !== null)('a format', { timeout: ENGINE_TIMEOUT }, () => {
     it('is loaded as it was dumped', () => {
         if (engine === null) throw new Error('no engine');
         const fmt = format();
@@ -48,7 +48,7 @@ describe.runIf(engine !== null)('a format', () => {
     });
 });
 
-describe.runIf(engine !== null && bibtex !== null)('a LaTeX document', () => {
+describe.runIf(engine !== null && bibtex !== null)('a LaTeX document', { timeout: ENGINE_TIMEOUT }, () => {
     const latex = (): Latex => {
         if (engine === null) throw new Error('no engine');
         return new Latex({ engine, bibtex, tree: tree({ '/fmt/test.fmt': format() }), program: '/bin/pdftex', format: 'test', time: job.time, zone: 0 });

@@ -2,8 +2,9 @@
 # on with, and xdvipdfmx, with the patches of packages/xetex-wasm and what it shares with packages/pdftex-wasm (the host
 # interface, the kpathsea patch, write tracking). See packages/xetex-wasm/README.md.
 #
-# On a pull request that touches the recipe: two builds, which must give the same archive, and nothing is published.
-# By hand on main with `release`: the same, and then the archive becomes the release
+# For every TeX Live year of upstream.json. On a pull request that touches the recipe: two builds of each year, which
+# must give the same archive, and nothing is published.
+# By hand on main with `release`: the same, and then each year's archive becomes the release
 # `xetex-wasm-<XeTeX version>-yb.<build>` (engine-wasm.yml).
 name: XeTeX engine
 
@@ -12,6 +13,7 @@ on:
     paths:
       - packages/xetex-wasm/**
       - packages/pdftex-wasm/patches/0002-kpathsea-asks-the-host.patch
+      - packages/pdftex-wasm/sources.sh
       - packages/pdftex-wasm/src/host.c
       - packages/pdftex-wasm/src/inc.h
       - packages/pdftex-wasm/src/dirty.mjs
@@ -19,8 +21,12 @@ on:
       - .github/workflows/engine-wasm.yml
   workflow_dispatch:
     inputs:
+      years:
+        description: The TeX Live years to build, separated by spaces (all of upstream.json's when empty)
+        type: string
+        default: ''
       release:
-        description: Publish the archive as a release (main only)
+        description: Publish the archives as releases (main only)
         type: boolean
         default: false
 
@@ -40,4 +46,5 @@ jobs:
     with:
       package: xetex-wasm
       programs: XeTeX and xdvipdfmx
+      years: ${{ github.event_name == 'workflow_dispatch' && inputs.years || '' }}
       release: ${{ github.event_name == 'workflow_dispatch' && inputs.release }}
