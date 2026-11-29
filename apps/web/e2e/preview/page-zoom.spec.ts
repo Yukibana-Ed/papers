@@ -143,3 +143,70 @@ test('zoomed far in, the part of the page in view is drawn at the screen density
     expect(density.detail).toBeCloseTo(density.dpr, 1);
     expect(density.base).toBeLessThan(density.dpr * 0.99);
 });
+
+test('a steady stream of steps over the zoom readout only ever zooms one way', async ({ page }) => {
+    test.setTimeout(240_000);
+    const frame = await preview(page);
+    const readout = page.locator('button.zoom-n');
+    const percent = async (): Promise<number> => Number(((await readout.textContent()) ?? '').replace('%', ''));
+    const inFrame = page.frames().find(f => f.url().endsWith('/frame'));
+    if (inFrame === undefined) throw new Error('no preview frame');
+    /** Records the pages' scale at every animation frame, until `stop`. */
+    const record = (): Promise<void> =>
+        inFrame.evaluate(() => {
+            const w = window as unknown as { scales: number[]; stop: boolean };
+            w.scales = [];
+            w.stop = false;
+            const tick = (): void => {
+                const el = document.querySelector<HTMLElement>('.pv-page');
+                if (el !== null) w.scales.push(Number(el.style.getPropertyValue('--scale-factor')));
+                if (!w.stop) requestAnimationFrame(tick);
+            };
+            requestAnimationFrame(tick);
+        });
+    const recorded = (): Promise<number[]> =>
+        inFrame.evaluate(() => {
+            const w = window as unknown as { scales: number[]; stop: boolean };
+            w.stop = true;
+            return w.scales;
+        });
+    /** The largest step against `up` between two frames. */
+    const backwards = (scales: number[], up: boolean): number => Math.max(0, ...scales.slice(1).map((s, i) => (up ? (scales[i] ?? s) - s : s - (scales[i] ?? s))));
+
+    // As in a browser with a screen: a frame's time is when the frame began, before the input handled in it (headless
+    // Chromium gives the time of the call).
+    await inFrame.evaluate(() => {
+        const raf = window.requestAnimationFrame.bind(window);
+        window.requestAnimationFrame = cb => raf(t => cb(t - 16));
+    });
+    const box = await readout.boundingBox();
+    if (box === null) throw new Error('no readout');
+    const mid = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    await page.mouse.move(mid.x, mid.y);
+    const start = await percent();
+    await record();
+    for (let i = 0; i < 30; i++) {
+        await page.mouse.wheel(0, -100);
+        await page.waitForTimeout(4);
+    }
+    await expect.poll(percent).toBe(start + 30);
+    await page.waitForTimeout(300);
+    let scales = await recorded();
+    expect(backwards(scales, true)).toBeLessThan(0.002);
+    expect(scales.at(-1)).toBeCloseTo((start + 30) / 100, 3);
+
+    // A steady drag down: smaller all the way.
+    const from = await percent();
+    await record();
+    await page.mouse.down();
+    for (let i = 1; i <= 40; i++) {
+        await page.mouse.move(mid.x, mid.y + i * 2);
+        await page.waitForTimeout(4);
+    }
+    await page.mouse.up();
+    await expect.poll(percent).toBe(from - 40);
+    await page.waitForTimeout(300);
+    scales = await recorded();
+    expect(backwards(scales, false)).toBeLessThan(0.002);
+    await expect.poll(() => scaleOf(frame)).toBeCloseTo((from - 40) / 100, 3);
+});
