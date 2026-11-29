@@ -3,7 +3,7 @@ import * as encoding from 'lib0/encoding';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { writeSyncStep1, writeSyncStep2 } from 'y-protocols/sync';
 import * as Y from 'yjs';
-import { DOC_REVIEW, DOC_TEXT, MSG_AWARENESS, MSG_SYNC, type ServerMessage } from '@yukibana/papers-room-protocol';
+import { DOC_REVIEW, DOC_TEXT, HEARTBEAT_MS, MSG_AWARENESS, MSG_SYNC, PING, PONG, SILENT_MS, type ServerMessage } from '@yukibana/papers-room-protocol';
 import { PRESENCE_MS, RoomClient, TicketRefused, type RoomEvents } from '#lib/room/client.ts';
 
 /** A binary message the client sent, decoded far enough to tell them apart. */
@@ -13,7 +13,8 @@ interface Sent {
     readonly payload: Uint8Array;
 }
 
-/** A WebSocket that records what is sent and opens, speaks and closes when the test says. */
+/** A WebSocket that records what is sent and opens, speaks and closes when the test says. It answers each `PING` with
+ *  `PONG`, as the room does, while `answers` is set. */
 class FakeSocket extends EventTarget {
     static readonly CONNECTING = 0;
     static readonly OPEN = 1;
@@ -23,6 +24,7 @@ class FakeSocket extends EventTarget {
     readyState = FakeSocket.CONNECTING;
     binaryType = 'blob';
     readonly sent: (string | Uint8Array)[] = [];
+    answers = true;
 
     constructor(readonly url: string) {
         super();
@@ -32,6 +34,7 @@ class FakeSocket extends EventTarget {
     send(data: string | Uint8Array): void {
         if (this.readyState !== FakeSocket.OPEN) throw new Error('not open');
         this.sent.push(data);
+        if (data === PING && this.answers) queueMicrotask(() => this.receive(PONG));
     }
 
     close(): void {
@@ -225,9 +228,52 @@ describe('RoomClient', () => {
         await vi.advanceTimersByTimeAsync(PRESENCE_MS);
         const sent = ws.sent.length;
         await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
-        expect(ws.sent).toHaveLength(sent);
+        // Only the heartbeat, which the room answers without waking.
+        expect(ws.sent.slice(sent).every(d => d === PING)).toBe(true);
+        expect(ws.sent.length - sent).toBe(Math.floor((10 * 60 * 1000) / HEARTBEAT_MS));
         expect(client.awareness.getStates().get(other.clientID)).toEqual({ user: 'lena' });
+        expect(vi.getTimerCount()).toBe(1);
+        expect(FakeSocket.all).toHaveLength(1);
+        client.close();
         expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('takes a socket that hears nothing for SILENT_MS for gone, and connects again', async () => {
+        const { client, ws, on } = await connected();
+        ws.answers = false;
+        await vi.advanceTimersByTimeAsync(SILENT_MS);
+        expect(FakeSocket.all).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(HEARTBEAT_MS);
+        expect(on.log).toContain('connection:closed');
+        expect(ws.readyState).toBe(FakeSocket.CLOSED);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(FakeSocket.all).toHaveLength(2);
+        client.close();
+    });
+
+    it('leaves the room while away, sending what it held first, and comes back with a fresh sync', async () => {
+        const { client, ws } = await connected();
+        ws.control({ type: 'sync', sync: { mode: 'batched', intervalMs: 2000 } });
+        client.files.set('a.tex', new Y.Text('held back'));
+        const before = ws.binaries().length;
+        client.away(true);
+        expect(ws.binaries().filter(b => b.kind === 'update')).toHaveLength(
+            ws
+                .binaries()
+                .slice(0, before)
+                .filter(b => b.kind === 'update').length + 1,
+        );
+        expect(ws.readyState).toBe(FakeSocket.CLOSED);
+        await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+        expect(FakeSocket.all).toHaveLength(1);
+        expect(vi.getTimerCount()).toBe(0);
+        client.away(false);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(FakeSocket.all).toHaveLength(2);
+        const again = FakeSocket.all[1];
+        if (!again) throw new Error('no socket');
+        again.open();
+        expect(again.binaries().filter(b => b.kind === 'step1')).toHaveLength(2);
         client.close();
     });
 
@@ -254,6 +300,29 @@ describe('RoomClient', () => {
         const room = new Y.Doc();
         if (reply) Y.applyUpdate(room, reply.payload);
         expect(room.getMap<Y.Text>('files').get('offline.tex')?.toJSON()).toBe('kept');
+        client.close();
+    });
+
+    it('is seen again after a reconnection by those who dropped its presence when the last connection went', async () => {
+        const { Awareness, applyAwarenessUpdate, removeAwarenessStates } = await import('y-protocols/awareness');
+        const { client, ws } = await connected();
+        const room = new Awareness(new Y.Doc());
+        const take = (socket: FakeSocket): void => {
+            for (const b of socket.binaries().filter(x => x.kind === 'awareness')) applyAwarenessUpdate(room, b.payload, 'client');
+        };
+        client.awareness.setLocalState({ user: 'me', cursor: { file: 'a.tex', line: 2 } });
+        await vi.advanceTimersByTimeAsync(PRESENCE_MS);
+        take(ws);
+        expect(room.getStates().get(client.awareness.clientID)).toBeDefined();
+        ws.close();
+        removeAwarenessStates(room, [client.awareness.clientID], 'room');
+        await vi.advanceTimersByTimeAsync(500);
+        const next = FakeSocket.all[1];
+        if (!next) throw new Error('no second socket');
+        next.open();
+        take(next);
+        expect(room.getStates().get(client.awareness.clientID)).toEqual({ user: 'me', cursor: { file: 'a.tex', line: 2 } });
+        room.destroy();
         client.close();
     });
 

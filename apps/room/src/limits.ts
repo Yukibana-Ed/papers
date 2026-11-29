@@ -1,4 +1,4 @@
-import type { SyncMode } from '@yukibana/papers-room-protocol';
+import { SILENT_MS, type SyncMode } from '@yukibana/papers-room-protocol';
 
 /** A room's usage budget. Rooms are cheap while people type at human speed; these limits are for the rest: a script
  *  hammering a room, or a huge file pasted again and again. */
@@ -146,4 +146,23 @@ export class PersonMeter {
         this.today.bytes += bytes;
         return 'ok';
     }
+}
+
+/** How often, at most, the room looks for silent connections while two or more are open: someone may be looking at
+ *  a silent one's presence. Alone, nobody is, and the room sleeps until the next tick. */
+export const SWEEP_MS = 20_000;
+
+/** Whether a connection is gone at `now` (epoch ms): it has pinged at least once, `pinged` being its last auto-answered
+ *  ping, and has neither pinged nor sent anything (`said`, epoch ms, 0 when unknown) for longer than SILENT_MS. A
+ *  connection that never pinged (`pinged` null) is a client from before the heartbeat, and is never silent. */
+export function silent(pinged: number | null, said: number, now: number): boolean {
+    return pinged !== null && now - Math.max(pinged, said) > SILENT_MS;
+}
+
+/** When the room's alarm fires next (epoch ms), or null for no alarm: at `tickAt` (null when no tick is due), or after
+ *  SWEEP_MS if that is sooner and `open`, the number of open connections, is two or more. */
+export function nextAlarm(tickAt: number | null, open: number, now: number): number | null {
+    const sweep = open >= 2 ? now + SWEEP_MS : null;
+    if (tickAt === null) return sweep;
+    return sweep === null ? tickAt : Math.min(tickAt, sweep);
 }

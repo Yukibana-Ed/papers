@@ -6,8 +6,12 @@ import * as Y from 'yjs';
 import {
     DOC_REVIEW,
     DOC_TEXT,
+    HEARTBEAT_MS,
     MSG_AWARENESS,
     MSG_SYNC,
+    PING,
+    PONG,
+    SILENT_MS,
     type Authors,
     type BaseFile,
     type DocId,
@@ -55,7 +59,10 @@ export interface RoomEvents {
  *  only the latest state is kept, to be sent on resume. Someone else's presence lasts until the room says they left
  *  or this client's connection closes.
  *
- *  A client whose user does nothing sends nothing: the room can sleep under an open tab. */
+ *  A client whose user does nothing sends only the heartbeat (`PING`), which the room answers without waking: the
+ *  room can sleep under an open tab. A connection that has heard nothing for `SILENT_MS` (a laptop that slept, a
+ *  network that went) is closed and made again. While `away`, the client is out of the room, and the others no
+ *  longer see this client's presence. */
 export class RoomClient {
     readonly text = new Y.Doc();
     readonly review = new Y.Doc();
@@ -68,8 +75,12 @@ export class RoomClient {
     private presenceTimer: ReturnType<typeof setTimeout> | undefined;
     private presenceDue = false;
     private presenceAt = Number.NEGATIVE_INFINITY;
+    private heartbeat: ReturnType<typeof setInterval> | undefined;
+    /** When the open socket last brought anything (epoch ms). */
+    private heard = 0;
     private retry = 0;
     private closed = false;
+    private isAway = false;
     /** An update was refused while paused: reconnect (a full resync) once the room takes messages again. */
     private resync = false;
     private readonly syncedDocs = new Set<DocId>();
@@ -135,7 +146,7 @@ export class RoomClient {
     }
 
     private connect(): void {
-        if (this.closed || this.url === null) return;
+        if (this.closed || this.isAway || this.url === null || this.ws !== null) return;
         this.on.connection('connecting');
         this.url().then(
             url => this.openSocket(url),
@@ -153,13 +164,13 @@ export class RoomClient {
     /** Connects again after 0.5 s, doubling up to 30 s, each wait jittered down by up to half, so that the clients a
      *  room restart dropped do not all come back at once. */
     private retryLater(): void {
-        if (this.closed) return;
+        if (this.closed || this.isAway) return;
         const wait = Math.min(30_000, 500 * 2 ** this.retry++) * (0.5 + Math.random() / 2);
         this.retryTimer = setTimeout(() => this.connect(), wait);
     }
 
     private openSocket(url: string): void {
-        if (this.closed) return;
+        if (this.closed || this.isAway || this.ws !== null) return;
         const ws = new WebSocket(url);
         ws.binaryType = 'arraybuffer';
         this.ws = ws;
@@ -167,6 +178,16 @@ export class RoomClient {
             if (this.ws !== ws) return;
             this.retry = 0;
             this.resync = false;
+            this.heard = Date.now();
+            // A first beat at once: from it on, the room knows this connection keeps one.
+            ws.send(PING);
+            clearInterval(this.heartbeat);
+            this.heartbeat = setInterval(() => {
+                if (this.ws !== ws) return;
+                // Also after a sleep of the whole computer: the first beat after it finds the socket long silent.
+                if (Date.now() - this.heard > SILENT_MS) this.lost(ws);
+                else if (ws.readyState === WebSocket.OPEN) ws.send(PING);
+            }, HEARTBEAT_MS);
             this.syncedDocs.clear();
             // The room's step 1 on this connection gets everything it lacks as our step 2, queued updates included.
             this.pending.clear();
@@ -182,28 +203,58 @@ export class RoomClient {
                 writeSyncStep1(e, doc);
                 ws.send(encoding.toUint8Array(e));
             }
-            if (this.awareness.getLocalState() !== null) {
+            const mine = this.awareness.getLocalState();
+            if (mine !== null) {
+                // Set again, so its clock moves on: the room and the others dropped this client's presence when the
+                // last connection went, and keep its clock; the same state under the same clock would be ignored.
+                this.awareness.setLocalState({ ...mine });
                 this.presenceDue = true;
                 this.sendPresence();
             }
         });
         ws.addEventListener('message', (m: MessageEvent) => {
             if (this.ws !== ws) return;
+            this.heard = Date.now();
+            if (m.data === PONG) return;
             if (typeof m.data === 'string') this.control(m.data);
             else if (m.data instanceof ArrayBuffer) this.binary(new Uint8Array(m.data));
         });
-        ws.addEventListener('close', () => {
-            if (this.ws !== ws) return;
-            this.ws = null;
-            this.on.connection('closed');
-            // Others' presence is stale once we cannot hear them.
-            removeAwarenessStates(
-                this.awareness,
-                [...this.awareness.getStates().keys()].filter(id => id !== this.awareness.clientID),
-                this,
-            );
-            this.retryLater();
-        });
+        ws.addEventListener('close', () => this.lost(ws));
+    }
+
+    /** `ws` closed, or is taken for gone: it is let go of, and the client connects again unless closed or away. */
+    private lost(ws: WebSocket): void {
+        if (this.ws !== ws) return;
+        this.ws = null;
+        clearInterval(this.heartbeat);
+        this.heartbeat = undefined;
+        // A close sent on a dead socket may never be answered: its events are no longer listened to.
+        ws.close();
+        this.on.connection('closed');
+        // Others' presence is stale once we cannot hear them.
+        removeAwarenessStates(
+            this.awareness,
+            [...this.awareness.getStates().keys()].filter(id => id !== this.awareness.clientID),
+            this,
+        );
+        this.retryLater();
+    }
+
+    /** Takes the client out of the room (`true`: what it holds back is sent first, its socket closed, so the room
+     *  drops its presence at once) or back in (`false`: it connects again and both documents sync). Edits made
+     *  meanwhile are kept and sent on return. Does nothing for a client of no room, or after `close`. */
+    away(away: boolean): void {
+        if (this.closed || this.url === null || away === this.isAway) return;
+        this.isAway = away;
+        if (away) {
+            clearTimeout(this.retryTimer);
+            this.flush();
+            const ws = this.ws;
+            if (ws) this.lost(ws);
+        } else {
+            this.retry = 0;
+            this.connect();
+        }
     }
 
     private control(data: string): void {
@@ -345,6 +396,7 @@ export class RoomClient {
         clearTimeout(this.flushTimer);
         clearTimeout(this.retryTimer);
         clearTimeout(this.presenceTimer);
+        clearInterval(this.heartbeat);
         this.presenceTimer = undefined;
         this.awareness.destroy();
         for (const [doc, listener] of this.docListeners) doc.off('update', listener);
