@@ -51,8 +51,6 @@ function readerWorker(): PDFWorker {
     return reader;
 }
 
-/** Space left of and right of the pages, in CSS pixels, together: room for the locator bar and the presence dots. */
-const GUTTER = 76;
 /** The space between pages, and above the first, in CSS pixels (as in the frame's styles). */
 const PAGE_GAP = 20;
 /** A canvas has no more pixels than this: zoomed far in on a dense screen, a page is drawn less densely, and the part
@@ -72,6 +70,18 @@ const ZOOM_OUT_LAYOUT_MS = 250;
 const LIVE_DETAIL_MS = 60;
 /** Zooming in, the part in view is drawn this many times denser than the screen. */
 const ZOOM_IN_AHEAD = 1.2;
+
+/** A zoom under way (see `Viewer.#live`). */
+interface LiveZoom {
+    readonly base: number;
+    readonly at: { x: number; y: number };
+    readonly held: { page: PageView; fx: number; fy: number };
+    readonly since: number;
+    readonly left: number;
+    readonly top: number;
+    readonly column: { readonly top: number; readonly bottom: number; readonly gap: number };
+    readonly seen: Set<PageView>;
+}
 
 /** `scale` within `MIN_SCALE` to `MAX_SCALE`. */
 function clampScale(scale: number): number {
@@ -541,9 +551,10 @@ export class Viewer {
         if (typeof zoom === 'number') return zoom;
         const first = this.#pages[0];
         if (first === undefined) return 1;
-        const width = Math.max(100, this.#scroller.clientWidth - GUTTER) / first.width;
+        // Edge to edge: the page as wide as the view (its scroll bar aside), or as tall as well for a fit of the page.
+        const width = Math.max(100, this.#scroller.clientWidth) / first.width;
         if (zoom === 'width') return clampScale(width);
-        return clampScale(Math.min(width, Math.max(100, this.#scroller.clientHeight - PAGE_GAP * 2) / first.height));
+        return clampScale(Math.min(width, Math.max(100, this.#scroller.clientHeight) / first.height));
     }
 
     /** Zooms to `zoom` about the viewport point `at`: what is under it stays under it, as far as the pages can be
@@ -585,6 +596,9 @@ export class Viewer {
             else this.#glide = null;
         }
         this.#zoomFrame(this.#at, s);
+        // A fit is laid out as soon as it is reached: it fills the view to its edges, and shown scaled meanwhile, the
+        // pages would stand out past them (and the view could be scrolled across) until the zoom's pause.
+        if (this.#glide === null && typeof this.#zoom !== 'number') this.#settle();
         if (this.#glide === null && this.#snapTo !== 0) {
             const page = this.#pages[this.#snapTo - 1];
             this.#snapTo = 0;
@@ -644,10 +658,13 @@ export class Viewer {
         this.#zoomAt((this.#touch.scale * apart) / this.#touch.apart, x, y);
     };
 
-    /** A zoom under way, shown by scaling the laid-out pages as one (on the compositor: no layout, no drawing) from
-     *  the scale `base` they are laid out at, about the viewport point `at`; `left` and `top` are where the view was
-     *  scrolled when it began. Null when the pages show the scale they are laid out at. */
-    #live: { readonly base: number; readonly at: { x: number; y: number }; readonly since: number; readonly left: number; readonly top: number } | null = null;
+    /** A zoom under way, shown by moving and scaling each page laid out at the scale `base` (on the compositor: no
+     *  layout, no drawing) to where it will be once laid out at the scale shown, about the viewport point `at`, with
+     *  `held` the point of a page there: the gaps between pages stay as they are, and laying the pages out moves
+     *  nothing. `left` and `top` are where the view was scrolled when it began; `column`, the column's padding at the
+     *  top and bottom and its gap between pages; `seen`, the pages moved. Null when the pages show the scale they are
+     *  laid out at. */
+    #live: LiveZoom | null = null;
     /** The scale a zoom under way shows. */
     #liveScale = 1;
     /** Ends the zoom under way once it has paused this long (see `#settle`). */
@@ -672,13 +689,26 @@ export class Viewer {
         }
         const now = performance.now();
         if (this.#live === null) {
+            const held = this.#heldAt(at);
+            if (held === null) {
+                this.#relayout(at, s);
+                return;
+            }
             this.#liveDetailScale = this.#scale;
-            const r = this.#column.getBoundingClientRect();
-            this.#column.style.transformOrigin = `${at.x - r.left}px ${at.y - r.top}px`;
-            this.#live = { base: this.#scale, at, since: now, left: this.#scroller.scrollLeft, top: this.#scroller.scrollTop };
+            const style = getComputedStyle(this.#column);
+            this.#live = {
+                base: this.#scale,
+                at,
+                held,
+                since: now,
+                left: this.#scroller.scrollLeft,
+                top: this.#scroller.scrollTop,
+                column: { top: parseFloat(style.paddingTop) || 0, bottom: parseFloat(style.paddingBottom) || 0, gap: parseFloat(style.rowGap) || 0 },
+                seen: new Set(),
+            };
         }
         const base = this.#live.base;
-        this.#column.style.transform = `scale(${s / base})`;
+        this.#placeLive(this.#live, s);
         this.#liveScale = s;
         this.#zoomedAt = now;
         this.#events.scale(s);
@@ -686,6 +716,85 @@ export class Viewer {
         if (s < base && now - this.#live.since > ZOOM_OUT_LAYOUT_MS) this.#settle();
         else this.#liveTimer = window.setTimeout(() => this.#settle(), ZOOM_PAUSE_MS);
         this.#scheduleLiveDetail();
+    }
+
+    /** Where the pages are, in the scroller's content, laid out at the scale `s`: each page's left and top edges, and
+     *  the content's width and height. As the frame's styles lay them out: a column at least as wide as the view, each
+     *  page in its middle, `column` the padding above and below and the gap between pages. */
+    #layoutAt(s: number, column: { readonly top: number; readonly bottom: number; readonly gap: number }): { x: number[]; y: number[]; width: number; height: number } {
+        const width = Math.max(this.#scroller.clientWidth, ...this.#pages.map(p => p.width * s));
+        const x: number[] = [];
+        const y: number[] = [];
+        let top = column.top;
+        for (const p of this.#pages) {
+            x.push((width - p.width * s) / 2);
+            y.push(top);
+            top += p.height * s + column.gap;
+        }
+        return { x, y, width, height: top - (this.#pages.length > 0 ? column.gap : 0) + column.bottom };
+    }
+
+    /** Moves and scales each page that is in view, laid out as it is or as it will be, to where laying the pages out at
+     *  `s` puts it, scrolled so as to keep `live.held` under `live.at` as far as the view can be scrolled: what the
+     *  layout at `s` will show, shown now. */
+    #placeLive(live: LiveZoom, s: number): void {
+        const from = this.#layoutAt(live.base, live.column);
+        const to = this.#layoutAt(s, live.column);
+        const i = this.#pages.indexOf(live.held.page);
+        const port = this.#scroller.getBoundingClientRect();
+        // The held point, from the view's top-left corner (inside its border).
+        const ax = live.at.x - port.left - this.#scroller.clientLeft;
+        const ay = live.at.y - port.top - this.#scroller.clientTop;
+        const scrollTo = (want: number, content: number, view: number): number => Math.min(Math.max(0, content - view), Math.max(0, want));
+        const left = scrollTo((to.x[i] ?? 0) + live.held.fx * live.held.page.width * s - ax, to.width, this.#scroller.clientWidth);
+        const top = scrollTo((to.y[i] ?? 0) + live.held.fy * live.held.page.height * s - ay, to.height, this.#scroller.clientHeight);
+        const k = s / live.base;
+        const viewW = this.#scroller.clientWidth;
+        const viewH = this.#scroller.clientHeight;
+        this.#pages.forEach((p, n) => {
+            const bx = (from.x[n] ?? 0) - live.left;
+            const by = (from.y[n] ?? 0) - live.top;
+            const tx = (to.x[n] ?? 0) - left;
+            const ty = (to.y[n] ?? 0) - top;
+            const inView = (x: number, y: number, w: number, h: number): boolean => x < viewW && x + w > 0 && y < viewH && y + h > 0;
+            if (inView(bx, by, p.width * live.base, p.height * live.base) || inView(tx, ty, p.width * s, p.height * s)) {
+                p.el.style.transformOrigin = '0 0';
+                // Its own layer while the zoom goes on: moved and scaled by the compositor, not painted again.
+                p.el.style.willChange = 'transform';
+                p.el.style.transform = `translate(${tx - bx}px, ${ty - by}px) scale(${k})`;
+                live.seen.add(p);
+            } else if (live.seen.delete(p)) {
+                p.el.style.transform = '';
+                p.el.style.willChange = '';
+            }
+        });
+    }
+
+    /** The page level with the viewport point `at` (or the nearest), and where in it `at` is, as fractions of its size:
+     *  the point the last zoom held, while it is the same point and the view has not been scrolled since. Null when no
+     *  page has a size. */
+    #heldAt(at: { x: number; y: number }): { page: PageView; fx: number; fy: number } | null {
+        const last = this.#held;
+        if (
+            last !== null &&
+            last.at.x === at.x &&
+            last.at.y === at.y &&
+            last.left === this.#scroller.scrollLeft &&
+            last.top === this.#scroller.scrollTop &&
+            this.#pages.includes(last.page)
+        )
+            return last;
+        let held: { page: PageView; fx: number; fy: number } | null = null;
+        let away = Infinity;
+        for (const page of this.#pages) {
+            const r = page.el.getBoundingClientRect();
+            const d = at.y < r.top ? r.top - at.y : at.y > r.bottom ? at.y - r.bottom : 0;
+            if (d < away && r.width > 0 && r.height > 0) {
+                away = d;
+                held = { page, fx: (at.x - r.left) / r.width, fy: (at.y - r.top) / r.height };
+            }
+        }
+        return held;
     }
 
     /** Lays the pages out at the scale the zoom under way shows, if one is. */
@@ -724,37 +833,19 @@ export class Viewer {
         // Laid out for another reason (a new build, a resize) during a zoom: the zoom's point is held all the same.
         at ??= this.#live?.at ?? null;
         const before = this.#scale;
-        // The page level with `at` (or the nearest), and where in it `at` is, as fractions of its size.
-        let held: { page: PageView; fx: number; fy: number } | null = null;
-        const last = this.#held;
-        if (
-            at !== null &&
-            last !== null &&
-            last.at.x === at.x &&
-            last.at.y === at.y &&
-            last.left === this.#scroller.scrollLeft &&
-            last.top === this.#scroller.scrollTop &&
-            this.#pages.includes(last.page)
-        )
-            held = last;
-        else if (at !== null) {
-            let away = Infinity;
-            for (const page of this.#pages) {
-                const r = page.el.getBoundingClientRect();
-                const d = at.y < r.top ? r.top - at.y : at.y > r.bottom ? at.y - r.bottom : 0;
-                if (d < away && r.width > 0 && r.height > 0) {
-                    away = d;
-                    held = { page, fx: (at.x - r.left) / r.width, fy: (at.y - r.top) / r.height };
-                }
-            }
-        }
+        // The page level with `at` (or the nearest), and where in it `at` is, as fractions of its size: during a zoom,
+        // the point it holds.
+        const held = at === null ? null : (this.#live?.held ?? this.#heldAt(at));
         // The point in the middle of the view, as a fraction of the content, kept in the middle across the change.
         const scrollable = this.#scroller.scrollHeight > this.#scroller.clientHeight + 1;
         const anchor = scrollable ? (this.#scroller.scrollTop + this.#scroller.clientHeight / 2) / this.#scroller.scrollHeight : null;
         // A zoom under way ends here: the pages are laid out at the scale they showed scaled (`held` was read so).
+        for (const p of this.#live?.seen ?? []) {
+            p.el.style.transform = '';
+            p.el.style.willChange = '';
+        }
         this.#live = null;
         clearTimeout(this.#liveTimer);
-        this.#column.style.transform = '';
         this.#scale = s;
         for (const p of this.#pages) {
             p.el.style.width = `${p.width * s}px`;

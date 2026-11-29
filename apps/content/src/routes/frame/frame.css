@@ -20,6 +20,8 @@ body {
     outline: none;
     scrollbar-width: thin;
     scrollbar-color: var(--yk-line-strong) transparent;
+    /* Room for the scroll bar whether or not the pages need it: a fit of the width stays one when they come to. */
+    scrollbar-gutter: stable;
     /* One finger scrolls; two fingers are the viewer's (they zoom the pages, not the browser the whole app). */
     touch-action: pan-x pan-y;
 }
@@ -115,7 +117,8 @@ body {
 /* The cursor's line: a straight bar in the pane's margin, left of the page. */
 .pv-locator {
     position: absolute;
-    left: -9px;
+    /* In the page's own margin: a page fitted to the view's width has no room beside it. */
+    left: 4px;
     width: 3px;
     background: var(--yk-accent);
     transition:
@@ -125,7 +128,7 @@ body {
 
 .pv-presence {
     position: absolute;
-    left: -30px;
+    left: 12px;
     width: 18px;
     height: 18px;
     translate: 0 -50%;
