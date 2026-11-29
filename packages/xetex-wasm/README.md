@@ -5,8 +5,8 @@ XeLaTeX documents are kept built while they are typed the way pdfLaTeX and LuaLa
 document, and after an edit the next run goes on from the last such place before the edit. XeTeX writes XDV, and
 xdvipdfmx makes the PDF of it, as the `xelatex` command has it do. This folder builds both from TeX Live's sources.
 
-- `upstream.json`: TeX Live's source archive and its SHA-256, XeTeX's version, the Emscripten release, and `build`, the
-  number of our build of that version.
+- `upstream.json`: the Emscripten release, and for each TeX Live year: its sources, XeTeX's version, and `build`, the
+  number of our build of that version (`packages/pdftex-wasm/README.md`, "Every TeX Live year").
 - `patches/0*.patch`: applied to the sources, after the kpathsea patch of `packages/pdftex-wasm`. `MODIFICATIONS.md`
   says what each changes and why.
 - `src/inc.c`: the pause, for XeTeX's main loop; `src/drive.c` the one pause of xdvipdfmx, once it has read its
@@ -17,9 +17,9 @@ xdvipdfmx makes the PDF of it, as the `xelatex` command has it do. This folder b
   of the index, natively, with the machine's fontconfig; `src/facts.cpp` then has XeTeX add what it reads of each font
   itself, so that finding a font by name never opens (or downloads) the fonts it is not.
 - `src/icudata.c`: ICU's data, inside the module, without what XeTeX does not use (`build.sh` says what).
-- `build.sh`: has TeX Live's own build make XeTeX's and xdvipdfmx's libraries for WebAssembly, links `xetex.wasm` and
-  `xdvipdfmx.wasm`, checks them with the tests of `packages/tex-engine`, and packs them as
-  `xetex-wasm-<version>-yb.<build>.tgz` with the patches and `src/` inside.
+- `build.sh <year> <work> <out>`: has TeX Live's own build of the year make XeTeX's and xdvipdfmx's libraries for
+  WebAssembly, links `xetex.wasm` and `xdvipdfmx.wasm`, checks them with the tests of `packages/tex-engine`, and packs
+  them as `xetex-wasm-<version>-yb.<build>.tgz` with the patches and `src/` inside.
 
 `.github/workflows/xetex-wasm.yml` runs it: twice on every pull request that changes this folder or what it shares
 with `packages/pdftex-wasm` (the two archives must be identical), and, by hand on main, into a release.

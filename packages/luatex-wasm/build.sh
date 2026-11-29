@@ -2,7 +2,7 @@
 # Builds LuaHBTeX as a WebAssembly module whose run can pause and go on, from TeX Live's sources (the archive
 # upstream.json pins) with patches/ and the kpathsea patch of ../pdftex-wasm applied, and packs it as an npm package.
 #
-#   build.sh <work> <out>
+#   build.sh <year> <work> <out>
 #
 # <work> is a directory for the sources, the tools and the build (kept between runs: a step whose result is there is
 # not repeated); <out> receives luatex-wasm-<version>-yb.<build>.tgz and BUILDINFO.json. Needs a C and C++ compiler
@@ -15,9 +15,11 @@ set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 shared="$here/../pdftex-wasm"
-work="$(mkdir -p "$1" && cd "$1" && pwd)"
-out="$(mkdir -p "$2" && cd "$2" && pwd)"
-field() { node -e 'const u = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(process.argv[2].split(".").reduce((o, k) => o[k], u))' "$here/upstream.json" "$1"; }
+year="$1"
+work="$(mkdir -p "$2" && cd "$2" && pwd)"
+out="$(mkdir -p "$3" && cd "$3" && pwd)"
+# shellcheck source=../pdftex-wasm/sources.sh
+. "$shared/sources.sh"
 
 version="$(field version)"
 build="$(field build)"
@@ -25,19 +27,12 @@ export SOURCE_DATE_EPOCH="$(field time)"
 name="luatex-wasm-$version-yb.$build"
 jobs="$(nproc)"
 
-# The sources: TeX Live's release archive, checked, with the patches and inc.h.
-patches=("$shared/patches/0002-kpathsea-asks-the-host.patch" "$here"/patches/0*.patch)
+# The sources: TeX Live's of the year, with the patches and inc.h.
+mapfile -t own < <(patches_of "$here")
+patches=("$shared/patches/0002-kpathsea-asks-the-host.patch" "${own[@]}")
 stamp() { cat "${patches[@]}" "$shared/src/inc.h" | sha256sum; }
-archive="$work/$(basename "$(field source.url)")"
-if [ ! -f "$archive" ]; then
-    curl -fsSL --retry 3 -o "$archive.part" "$(field source.url)"
-    mv "$archive.part" "$archive"
-fi
-echo "$(field source.sha256)  $archive" | sha256sum -c -
-S="$work/$(field source.directory)"
+S="$(sources "$work")"
 if [ ! -f "$S/.patched" ]; then
-    rm -rf "$S"
-    tar -xJf "$archive" -C "$work"
     for p in "${patches[@]}"; do
         patch -d "$S" -p1 --no-backup-if-mismatch <"$p"
     done
@@ -52,7 +47,7 @@ fi
 # The tools of TeX Live's build that run during it (ctangle makes MetaPost's C; tangle, tie and otangle are asked
 # for by web2c's configure when cross-compiling, whatever the engines), natively: web2c with none of its engines is its configuration, kpathsea, and those tools.
 others="$(printf -- '--disable-%s ' tex mf mf-nowin pdftex luatex luajittex luajithbtex mfluajit mfluajit-nowin mflua mflua-nowin xetex mp pmp upmp ptex eptex uptex euptex aleph hitex)"
-N="$work/native"
+N="$work/native-$year"
 if [ ! -x "$N/texk/web2c/otangle" ]; then
     mkdir -p "$N"
     # shellcheck disable=SC2086
@@ -67,7 +62,7 @@ if [ ! -x "$N/texk/web2c/otangle" ]; then
         exit 1
     }
 fi
-tools="$work/tools"
+tools="$work/tools-$year"
 mkdir -p "$tools"
 cp "$N/texk/web2c/tangle" "$N/texk/web2c/ctangle" "$N/texk/web2c/tie" "$N/texk/web2c/otangle" "$tools/"
 
@@ -86,7 +81,7 @@ export PATH="$tools:$PATH"
 
 # TeX Live's build for WebAssembly, as far as the libraries LuaHBTeX is linked from. Paths of this machine are kept
 # out of the objects. The programs of the build itself (kpsewhich, luahbtex with Emscripten's JavaScript) are not made.
-W="$work/wasm"
+W="$work/wasm-$year"
 flags="-O2 -w -sSUPPORT_LONGJMP=wasm -DINC_HOST -ffile-prefix-map=$work=."
 if [ ! -f "$W/texk/web2c/libluatex.a" ]; then
     mkdir -p "$W"
@@ -121,7 +116,7 @@ fi
 
 # The module: no JavaScript of its own, the host gives its imports (host.c and inc.c say which). Then write
 # tracking, so that the host copies only the pages a run wrote.
-O="$work/link"
+O="$work/link-$year"
 rm -rf "$O"
 mkdir -p "$O"
 opt="-O2 -w -sSUPPORT_LONGJMP=wasm -ffile-prefix-map=$work=."
@@ -141,7 +136,7 @@ node "$shared/src/dirty.mjs" "$O/luahbtex.untracked.wasm" "$O/luahbtex.wasm"
 LUAHBTEX_WASM="$O/luahbtex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
 
 # The package.
-stage="$work/package"
+stage="$work/package-$year"
 rm -rf "$stage"
 mkdir -p "$stage/patches" "$stage/src"
 cp "$O/luahbtex.wasm" "$stage/"
@@ -160,8 +155,8 @@ find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner --transform 's,^\./,package/,' -cf - -C "$stage" . | gzip -n -9 >"$out/$name.tgz"
 node -e '
 const fs = require("fs"), crypto = require("crypto"), path = require("path");
-const [here, stage, tgz, to] = process.argv.slice(1);
+const [upstream, stage, tgz, to] = process.argv.slice(1);
 const sha = f => crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
-fs.writeFileSync(to, JSON.stringify({ upstream: JSON.parse(fs.readFileSync(path.join(here, "upstream.json"), "utf8")), archive: { name: path.basename(tgz), sha256: sha(tgz) }, files: { "luahbtex.wasm": sha(path.join(stage, "luahbtex.wasm")) } }, null, 2) + "\n");
-' "$here" "$stage" "$out/$name.tgz" "$out/BUILDINFO.json"
+fs.writeFileSync(to, JSON.stringify({ upstream: JSON.parse(upstream), archive: { name: path.basename(tgz), sha256: sha(tgz) }, files: { "luahbtex.wasm": sha(path.join(stage, "luahbtex.wasm")) } }, null, 2) + "\n");
+' "$(entry)" "$stage" "$out/$name.tgz" "$out/BUILDINFO.json"
 cat "$out/BUILDINFO.json"

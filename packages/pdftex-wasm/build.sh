@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Builds pdfTeX as a WebAssembly module whose run can pause and go on, from TeX Live's sources (the archive
-# upstream.json pins) with patches/ applied and src/ added, and packs it as an npm package.
+# Builds pdfTeX as a WebAssembly module whose run can pause and go on, from TeX Live's sources of one year (the ones
+# upstream.json pins for it) with patches/ applied and src/ added, and packs it as an npm package.
 #
-#   build.sh <work> <out>
+#   build.sh <year> <work> <out>
 #
 # <work> is a directory for the sources, the tools and the build (kept between runs: a step whose result is there is
 # not repeated); <out> receives pdftex-wasm-<version>-yb.<build>.tgz and BUILDINFO.json. Needs a C compiler and make
@@ -11,9 +11,11 @@
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
-work="$(mkdir -p "$1" && cd "$1" && pwd)"
-out="$(mkdir -p "$2" && cd "$2" && pwd)"
-field() { node -e 'const u = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")); console.log(process.argv[2].split(".").reduce((o, k) => o[k], u))' "$here/upstream.json" "$1"; }
+year="$1"
+work="$(mkdir -p "$2" && cd "$2" && pwd)"
+out="$(mkdir -p "$3" && cd "$3" && pwd)"
+# shellcheck source=sources.sh
+. "$here/sources.sh"
 
 version="$(field version)"
 build="$(field build)"
@@ -21,31 +23,25 @@ export SOURCE_DATE_EPOCH="$(field time)"
 name="pdftex-wasm-$version-yb.$build"
 jobs="$(nproc)"
 
-# The sources: TeX Live's release archive, checked, with our patches and our two files.
-archive="$work/$(basename "$(field source.url)")"
-if [ ! -f "$archive" ]; then
-    curl -fsSL --retry 3 -o "$archive.part" "$(field source.url)"
-    mv "$archive.part" "$archive"
-fi
-echo "$(field source.sha256)  $archive" | sha256sum -c -
-S="$work/$(field source.directory)"
+# The sources: TeX Live's of the year, with our patches and our two files.
+mapfile -t patches < <(patches_of "$here")
+stamp() { cat "${patches[@]}" "$here/src/inc.h" | sha256sum; }
+S="$(sources "$work")"
 if [ ! -f "$S/.patched" ]; then
-    rm -rf "$S"
-    tar -xJf "$archive" -C "$work"
-    for p in "$here"/patches/0*.patch; do
+    for p in "${patches[@]}"; do
         patch -d "$S" -p1 --no-backup-if-mismatch <"$p"
     done
     cp "$here/src/inc.h" "$S/texk/web2c/pdftexdir/inc.h"
-    cat "$here"/patches/0*.patch "$here/src/inc.h" | sha256sum >"$S/.patched"
+    stamp >"$S/.patched"
 fi
-if [ "$(cat "$here"/patches/0*.patch "$here/src/inc.h" | sha256sum)" != "$(cat "$S/.patched")" ]; then
+if [ "$(stamp)" != "$(cat "$S/.patched")" ]; then
     echo "the patches changed since $S was made: remove it" >&2
     exit 1
 fi
 
 # TeX Live's own build, natively, as far as the C of pdfTeX and the headers its configure writes: tangle and web2c
 # are programs of the build, so they run here, not in WebAssembly.
-B="$work/native"
+B="$work/native-$year"
 if [ ! -f "$B/texk/web2c/pdftex0.c" ]; then
     mkdir -p "$B"
     (
@@ -73,7 +69,7 @@ fi
 source "$emsdk/emsdk_env.sh" >/dev/null 2>&1
 
 # The objects. Paths of this machine are kept out of them.
-O="$work/wasm"
+O="$work/wasm-$year"
 rm -rf "$O"
 mkdir -p "$O/o" "$O/inc/kpathsea"
 W="$B/texk/web2c"
@@ -173,11 +169,11 @@ link bibtex8 k b h
 PDFTEX_WASM="$O/pdftex.wasm" pnpm --dir "$here/../tex-engine" exec vitest run
 
 # The package.
-stage="$work/package"
+stage="$work/package-$year"
 rm -rf "$stage"
 mkdir -p "$stage/patches" "$stage/src"
 cp "$O/pdftex.wasm" "$O/bibtex8.wasm" "$stage/"
-cp "$here"/patches/0*.patch "$stage/patches/"
+cp "${patches[@]}" "$stage/patches/"
 cp "$here"/src/*.c "$here"/src/*.h "$here/src/dirty.mjs" "$stage/src/"
 cp "$here/MODIFICATIONS.md" "$stage/MODIFICATIONS.md"
 cp "$S/texk/web2c/pdftexdir/COPYINGv2" "$stage/LICENSE"
@@ -193,8 +189,8 @@ find "$stage" -exec touch -h -d "@$SOURCE_DATE_EPOCH" {} +
 tar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner --transform 's,^\./,package/,' -cf - -C "$stage" . | gzip -n -9 >"$out/$name.tgz"
 node -e '
 const fs = require("fs"), crypto = require("crypto"), path = require("path");
-const [here, stage, tgz, to] = process.argv.slice(1);
+const [upstream, stage, tgz, to] = process.argv.slice(1);
 const sha = f => crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex");
-fs.writeFileSync(to, JSON.stringify({ upstream: JSON.parse(fs.readFileSync(path.join(here, "upstream.json"), "utf8")), archive: { name: path.basename(tgz), sha256: sha(tgz) }, files: { "pdftex.wasm": sha(path.join(stage, "pdftex.wasm")), "bibtex8.wasm": sha(path.join(stage, "bibtex8.wasm")) } }, null, 2) + "\n");
-' "$here" "$stage" "$out/$name.tgz" "$out/BUILDINFO.json"
+fs.writeFileSync(to, JSON.stringify({ upstream: JSON.parse(upstream), archive: { name: path.basename(tgz), sha256: sha(tgz) }, files: { "pdftex.wasm": sha(path.join(stage, "pdftex.wasm")), "bibtex8.wasm": sha(path.join(stage, "bibtex8.wasm")) } }, null, 2) + "\n");
+' "$(entry)" "$stage" "$out/$name.tgz" "$out/BUILDINFO.json"
 cat "$out/BUILDINFO.json"
