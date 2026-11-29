@@ -49,11 +49,11 @@ if [ "$(stamp)" != "$(cat "$S/.patched")" ]; then
     exit 1
 fi
 
-# The tools of TeX Live's build that run during it (ctangle makes MetaPost's C, tangle and tie are asked for by
-# web2c's configure), natively: web2c with none of its engines is its configuration, kpathsea, and those tools.
+# The tools of TeX Live's build that run during it (ctangle makes MetaPost's C; tangle, tie and otangle are asked
+# for by web2c's configure when cross-compiling, whatever the engines), natively: web2c with none of its engines is its configuration, kpathsea, and those tools.
 others="$(printf -- '--disable-%s ' tex mf mf-nowin pdftex luatex luajittex luajithbtex mfluajit mfluajit-nowin mflua mflua-nowin xetex mp pmp upmp ptex eptex uptex euptex aleph hitex)"
 N="$work/native"
-if [ ! -x "$N/texk/web2c/ctangle" ]; then
+if [ ! -x "$N/texk/web2c/otangle" ]; then
     mkdir -p "$N"
     # shellcheck disable=SC2086
     (
@@ -61,7 +61,7 @@ if [ ! -x "$N/texk/web2c/ctangle" ]; then
             "$S/configure" --disable-all-pkgs --enable-web2c $others --disable-luahbtex --disable-synctex --disable-native-texlive-build --without-x \
                 --disable-shared --enable-static >configure.log 2>&1 &&
             make -j"$jobs" >make.log 2>&1 &&
-            make -C texk/web2c -j"$jobs" tangle ctangle tie >>make.log 2>&1
+            make -C texk/web2c -j"$jobs" tangle ctangle tie otangle >>make.log 2>&1
     ) || {
         tail -n 40 "$N/make.log" >&2
         exit 1
@@ -69,7 +69,7 @@ if [ ! -x "$N/texk/web2c/ctangle" ]; then
 fi
 tools="$work/tools"
 mkdir -p "$tools"
-cp "$N/texk/web2c/tangle" "$N/texk/web2c/ctangle" "$N/texk/web2c/tie" "$tools/"
+cp "$N/texk/web2c/tangle" "$N/texk/web2c/ctangle" "$N/texk/web2c/tie" "$N/texk/web2c/otangle" "$tools/"
 
 # Emscripten, at the pinned version.
 emsdk="$work/emsdk"
