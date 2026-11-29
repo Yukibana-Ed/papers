@@ -329,7 +329,7 @@ body {
     display: flex;
     flex-direction: column;
     background: var(--yk-surface);
-    border: 1px solid var(--yk-line);
+    /* No border: the shadow alone sets it off. */
     border-radius: var(--yk-radius-md);
     box-shadow:
         0 12px 32px -8px oklch(20% 0.02 260 / 0.22),
