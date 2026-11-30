@@ -30,7 +30,7 @@ catalog:
   '@types/node': 24.19.2
   '@types/ws': 8.18.2
   # The design system, pinned to a commit of Yukibana-Ed/Yukibana main.
-  '@yukibana/design': github:Yukibana-Ed/Yukibana#7fcfbdb0268f8750e731c513d508b76e5e8dde2f&path:packages/design
+  '@yukibana/design': github:Yukibana-Ed/Yukibana#9e3a9294b63ef5759cdfd33cac4afeeb1dad096e&path:packages/design
   '@yukibana/papers-compiler': workspace:*
   '@yukibana/papers-frame-protocol': workspace:*
   '@yukibana/papers-room-protocol': workspace:*
