@@ -1,4 +1,4 @@
-import { getDocument, GlobalWorkerOptions, PDFWorker, TextLayer, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy } from 'pdfjs-dist';
+import { getDocument, GlobalWorkerOptions, PDFWorker, TextLayer, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from 'pdfjs-dist';
 // Vite's `?url` import: the worker's own URL, emitted as an asset. The import plugin cannot see Vite's default export.
 // oxlint-disable-next-line import/default
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
@@ -70,6 +70,35 @@ const ZOOM_OUT_LAYOUT_MS = 250;
 const LIVE_DETAIL_MS = 60;
 /** Zooming in, the part in view is drawn this many times denser than the screen. */
 const ZOOM_IN_AHEAD = 1.2;
+/** Once the view has rested this long, in ms, the part in view is drawn this many times denser than the screen, to be
+ *  shown scaled while a zoom in goes on: up to this factor in, it stays sharp from the zoom's first frame. */
+const RESERVE_MS = 400;
+const RESERVE = 2;
+
+/** A part of a page, in page points: where on the page a drawing of that part goes. */
+interface Part {
+    readonly x: number;
+    readonly y: number;
+    readonly width: number;
+    readonly height: number;
+}
+
+/** Whether `drawn` (in page points), at the scale `s`, covers `part` (in CSS pixels from the page's top-left corner
+ *  at that scale), give or take a pixel. */
+function covers(drawn: Part, s: number, part: Part): boolean {
+    return (
+        drawn.x * s <= part.x + 1 && drawn.y * s <= part.y + 1 && (drawn.x + drawn.width) * s >= part.x + part.width - 1 && (drawn.y + drawn.height) * s >= part.y + part.height - 1
+    );
+}
+
+/** Places `canvas` over `part` (in page points) of the page `page` is, in fractions of its size: it stays in place
+ *  as the page is zoomed. */
+function placeIn(canvas: HTMLCanvasElement, part: Part, page: { readonly width: number; readonly height: number }): void {
+    canvas.style.left = `${(part.x / page.width) * 100}%`;
+    canvas.style.top = `${(part.y / page.height) * 100}%`;
+    canvas.style.width = `${(part.width / page.width) * 100}%`;
+    canvas.style.height = `${(part.height / page.height) * 100}%`;
+}
 
 /** A zoom under way (see `Viewer.#live`). */
 interface LiveZoom {
@@ -140,6 +169,9 @@ interface PageView {
         readonly width: number;
         readonly height: number;
     } | null;
+    /** The part that was in view drawn denser than the screen (see `RESERVE`), shown only while a zoom in goes on: the
+     *  page and scale it was drawn at, its pixels per CSS pixel at that scale, and its box in page points. */
+    reserve: (Part & { readonly canvas: HTMLCanvasElement; readonly proxy: PDFPageProxy; readonly scale: number; readonly density: number }) | null;
     /** The drawing under way, and whether the page is to be drawn once more after it. */
     rendering: Promise<void> | null;
     /** The page's links, once read from its annotations. */
@@ -415,6 +447,7 @@ export class Viewer {
                 existing.height = vp.height;
                 existing.drawn = 0;
                 existing.links = [];
+                this.#dropReserve(existing);
                 void this.#readLinks(existing);
                 return;
             }
@@ -520,6 +553,7 @@ export class Viewer {
             density: 1,
             textOf: null,
             detail: null,
+            reserve: null,
             rendering: null,
             again: false,
             links: [],
@@ -533,7 +567,7 @@ export class Viewer {
     setZoom(zoom: Zoom): void {
         const r = this.#scroller.getBoundingClientRect();
         const to = typeof zoom === 'number' ? clampScale(zoom) : zoom;
-        const ratio = this.#scaleFor(to) / this.#scale;
+        const ratio = this.#scaleFor(to) / this.#shown;
         this.#zoomTo(to, { x: r.left + r.width / 2, y: r.top + r.height / 2 }, ratio > 1.04 || ratio < 1 / 1.04);
         if (zoom === 'page') this.#snapTo = this.#current;
     }
@@ -564,7 +598,8 @@ export class Viewer {
         this.#zoom = zoom;
         this.#at = at;
         this.#snapTo = 0;
-        this.#glide = glide ? { from: this.#scale, start: performance.now() } : null;
+        // From the scale shown, which during a zoom is not the one laid out: from that, it would step back first.
+        this.#glide = glide ? { from: this.#shown, start: performance.now() } : null;
         if (this.#layoutFrame === 0) this.#layoutFrame = requestAnimationFrame(this.#onLayoutFrame);
     }
 
@@ -575,6 +610,11 @@ export class Viewer {
         if (to === this.#zoom) return;
         this.#zoomTo(to, { x, y }, glide);
         this.#events.zoomed(to);
+    }
+
+    /** The scale the pages show: during a zoom, the one it reached; else the one they are laid out at. */
+    get #shown(): number {
+        return this.#live === null ? this.#scale : this.#liveScale;
     }
 
     /** The scale the pages are headed to: the zoom's. */
@@ -674,6 +714,9 @@ export class Viewer {
     #liveDetailBusy = false;
     /** The scale the part in view was last drawn at during a zoom. */
     #liveDetailScale = 1;
+    /** The next drawing of the reserves (see `RESERVE`), or 0; and the reserves being drawn. */
+    #reserveTimer = 0;
+    #reserving: RenderTask[] = [];
 
     /** Shows the pages at `s` about the viewport point `at`, for one frame of a zoom: while the same zoom goes on (the
      *  same `at`, not scrolled since), by scaling the pages laid out as they are, and the part in view drawn anew at
@@ -749,6 +792,9 @@ export class Viewer {
         const left = scrollTo((to.x[i] ?? 0) + live.held.fx * live.held.page.width * s - ax, to.width, this.#scroller.clientWidth);
         const top = scrollTo((to.y[i] ?? 0) + live.held.fy * live.held.page.height * s - ay, to.height, this.#scroller.clientHeight);
         const k = s / live.base;
+        // Zooming in, the pages show their reserves: scaled up, they stay sharp. Zooming out, the canvases (a reserve
+        // scaled down by more than half would flicker).
+        this.#column.classList.toggle('is-zooming-in', k > 1);
         const viewW = this.#scroller.clientWidth;
         const viewH = this.#scroller.clientHeight;
         this.#pages.forEach((p, n) => {
@@ -845,6 +891,7 @@ export class Viewer {
             p.el.style.willChange = '';
         }
         this.#live = null;
+        this.#column.classList.remove('is-zooming-in');
         clearTimeout(this.#liveTimer);
         this.#scale = s;
         for (const p of this.#pages) {
@@ -907,6 +954,8 @@ export class Viewer {
     }
 
     async #renderVisible(): Promise<void> {
+        // Drawn for what is in view once that is drawn and the view rests.
+        this.#cancelReserves();
         const s = this.#scale;
         // The pages within one view's height above or below the view; while zooming, only those in it.
         const zooming = this.#layoutFrame !== 0 || this.#touch !== null || performance.now() - this.#zoomedAt < 100;
@@ -917,6 +966,87 @@ export class Viewer {
             p => p.el.offsetTop < bottom && p.el.offsetTop + p.el.offsetHeight > top && (p.drawn !== s || p.textOf !== p.proxy || this.#detailWanted(p) !== null),
         );
         await Promise.all(todo.map(p => this.#render(p)));
+        if (s === this.#scale) this.#scheduleReserve();
+    }
+
+    /** Draws the reserves (see `#drawReserves`) once the view has rested `RESERVE_MS`, unless it is drawn again
+     *  meanwhile. */
+    #scheduleReserve(): void {
+        clearTimeout(this.#reserveTimer);
+        this.#reserveTimer = window.setTimeout(() => {
+            this.#reserveTimer = 0;
+            void this.#drawReserves();
+        }, RESERVE_MS);
+    }
+
+    /** Stops the reserves being drawn, and the next drawing of them. */
+    #cancelReserves(): void {
+        clearTimeout(this.#reserveTimer);
+        this.#reserveTimer = 0;
+        for (const task of this.#reserving) task.cancel();
+        this.#reserving = [];
+    }
+
+    /** Removes `view`'s reserve, if it has one. */
+    #dropReserve(view: PageView): void {
+        if (view.reserve === null) return;
+        view.reserve.canvas.remove();
+        view.reserve.canvas.width = 0;
+        view.reserve = null;
+    }
+
+    /** Draws, for each page in view drawn at the scale laid out, the part in view `RESERVE` times denser than the
+     *  screen (fewer, for a part too large for `MAX_PIXELS`), unless its reserve already covers that part at this
+     *  scale or would be no denser than what the page shows. Not while a zoom goes on: it draws again once laid out. */
+    async #drawReserves(): Promise<void> {
+        if (this.#live !== null || this.#layoutFrame !== 0) return;
+        const s = this.#scale;
+        const dpr = window.devicePixelRatio || 1;
+        const port = this.#scroller.getBoundingClientRect();
+        const tasks: Promise<void>[] = [];
+        const mine: RenderTask[] = [];
+        for (const view of this.#pages) {
+            const page = view.el.getBoundingClientRect();
+            if (page.bottom <= port.top || page.top >= port.bottom || view.drawn !== s || view.drawnOf !== view.proxy) continue;
+            const x = Math.floor(Math.max(0, port.left - page.left));
+            const y = Math.floor(Math.max(0, port.top - page.top));
+            const want = { x, y, width: Math.ceil(Math.min(page.width, port.right - page.left)) - x, height: Math.ceil(Math.min(page.height, port.bottom - page.top)) - y };
+            if (want.width <= 0 || want.height <= 0) continue;
+            const r = view.reserve;
+            if (r !== null && r.proxy === view.proxy && r.scale === s && covers(r, s, want)) continue;
+            const density = Math.min(dpr * RESERVE, Math.sqrt(MAX_PIXELS / (want.width * want.height)));
+            const shown = Math.max(view.density, view.detail !== null && view.detail.proxy === view.proxy ? (dpr * view.detail.ahead * view.detail.scale) / s : 0);
+            if (density <= shown * 1.05) continue;
+            const proxy = view.proxy;
+            const canvas = document.createElement('canvas');
+            canvas.className = 'pv-reserve';
+            canvas.width = Math.floor(want.width * density);
+            canvas.height = Math.floor(want.height * density);
+            const task = proxy.render({ canvas, viewport: proxy.getViewport({ scale: s }), transform: [density, 0, 0, density, -want.x * density, -want.y * density] });
+            this.#reserving.push(task);
+            mine.push(task);
+            tasks.push(
+                task.promise.then(
+                    () => {
+                        if (view.proxy !== proxy || view.drawnOf !== proxy || this.#scale !== s) {
+                            canvas.width = 0;
+                            return;
+                        }
+                        const part = { x: want.x / s, y: want.y / s, width: want.width / s, height: want.height / s };
+                        placeIn(canvas, part, view);
+                        this.#dropReserve(view);
+                        // Over the detail drawn for the view at rest, which it is denser than.
+                        (view.detail?.canvas ?? view.canvas).after(canvas);
+                        view.reserve = { ...part, canvas, proxy, scale: s, density };
+                    },
+                    () => {
+                        canvas.width = 0;
+                    },
+                ),
+            );
+        }
+        await Promise.all(tasks);
+        this.#reserving = this.#reserving.filter(t => !mine.includes(t));
     }
 
     /** Draws `view` at the scale shown when it gets to it. A page already being drawn is drawn once more after that,
@@ -1010,18 +1140,12 @@ export class Viewer {
             bottom: Math.min(port.bottom, page.bottom),
         };
         if (seen.right <= seen.left || seen.bottom <= seen.top) return null;
-        if (
-            d !== null &&
-            d.proxy === view.proxy &&
-            d.scale === s &&
-            // Drawn ahead for a zoom that has stopped: drawn again as dense as the screen.
-            (d.ahead === 1 || this.#live !== null) &&
-            d.x * s <= seen.left - page.left + 1 &&
-            d.y * s <= seen.top - page.top + 1 &&
-            (d.x + d.width) * s >= seen.right - page.left - 1 &&
-            (d.y + d.height) * s >= seen.bottom - page.top - 1
-        )
-            return null;
+        const inView = { x: seen.left - page.left, y: seen.top - page.top, width: seen.right - seen.left, height: seen.bottom - seen.top };
+        // Drawn ahead for a zoom that has stopped: drawn again as dense as the screen.
+        if (d !== null && d.proxy === view.proxy && d.scale === s && (d.ahead === 1 || this.#live !== null) && covers(d, s, inView)) return null;
+        // Zooming in, the reserve shows what is in view densely enough.
+        const r = view.reserve;
+        if (this.#live !== null && s > this.#live.base && r !== null && r.proxy === view.proxy && (r.density * r.scale) / s >= dpr * 0.99 && covers(r, s, inView)) return null;
         const mx = port.width / 4;
         const my = port.height / 4;
         const x = Math.floor(Math.max(0, seen.left - mx - page.left));
@@ -1045,15 +1169,13 @@ export class Viewer {
         await proxy.render({ canvas, viewport: proxy.getViewport({ scale: s }), transform: [density, 0, 0, density, -want.x * density, -want.y * density] }).promise;
         if (view.proxy !== proxy || view.drawnOf !== proxy) return;
         const at = { proxy, scale: s, ahead, x: want.x / s, y: want.y / s, width: want.width / s, height: want.height / s };
-        canvas.style.left = `${(at.x / view.width) * 100}%`;
-        canvas.style.top = `${(at.y / view.height) * 100}%`;
-        canvas.style.width = `${(at.width / view.width) * 100}%`;
-        canvas.style.height = `${(at.height / view.height) * 100}%`;
-        if (view.detail === null) view.canvas.after(canvas);
-        else {
-            view.detail.canvas.replaceWith(canvas);
+        placeIn(canvas, at, view);
+        if (view.detail !== null) {
+            view.detail.canvas.remove();
             view.detail.canvas.width = 0;
         }
+        // During a zoom, over the reserve, which it is drawn because that is not dense enough; at rest, under it.
+        (this.#live !== null ? (view.reserve?.canvas ?? view.canvas) : view.canvas).after(canvas);
         view.detail = { ...at, canvas };
     }
 
