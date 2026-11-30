@@ -99,6 +99,8 @@ export class LinkPreviews {
     #current: PageLink | null = null;
     /** Bumped by every show and hide: a preview drawn for an older one is dropped. */
     #turn = 0;
+    /** The line of the link the shown card belongs to, in the viewport; null while no card shows. */
+    #anchor: DOMRect | null = null;
 
     constructor(host: LinkHost) {
         this.#host = host;
@@ -281,6 +283,18 @@ export class LinkPreviews {
         });
     }
 
+    /** Whether the point (`x`, `y`) of the viewport is on the way from the link to its shown card: in the smallest
+     *  box around both. If so, the card stays (a pending hide is cancelled), so that the pointer can go onto it however
+     *  slowly and from whichever side; the viewer treats such a point as still on the link. */
+    hold(x: number, y: number): boolean {
+        const a = this.#anchor;
+        if (a === null || !this.visible) return false;
+        const c = this.#card.getBoundingClientRect();
+        const inside = x >= Math.min(a.left, c.left) && x <= Math.max(a.right, c.right) && y >= Math.min(a.top, c.top) && y <= Math.max(a.bottom, c.bottom);
+        if (inside) clearTimeout(this.#hideTimer);
+        return inside;
+    }
+
     /** The pointer left the link or the preview: the preview goes after a moment, unless the pointer comes back. */
     leave(): void {
         clearTimeout(this.#hideTimer);
@@ -292,6 +306,7 @@ export class LinkPreviews {
         clearTimeout(this.#hideTimer);
         this.#turn++;
         this.#current = null;
+        this.#anchor = null;
         this.#card.hidden = true;
         this.#card.replaceChildren();
     }
@@ -314,6 +329,7 @@ export class LinkPreviews {
         c.style.left = `${left}px`;
         c.style.top = `${top}px`;
         c.style.visibility = '';
+        this.#anchor = rect;
     }
 
     /** The whole preview of `link`, ready to show; null when there is nothing to show. */

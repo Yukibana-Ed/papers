@@ -1297,6 +1297,8 @@ export class Viewer {
     #linkHover(e: PointerEvent): void {
         this.#scroller.classList.toggle('pv-following', e.ctrlKey || e.metaKey);
         const at = this.#linkUnder(e.clientX, e.clientY);
+        // On the way to the link's card, the link stays hovered: the card stays for the pointer to reach it.
+        if (at === null && this.#previews.hold(e.clientX, e.clientY)) return;
         if (at === null) return this.#offLink();
         if (this.#overLink?.link !== at.link) {
             this.#offLink();
