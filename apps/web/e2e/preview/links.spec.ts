@@ -88,6 +88,24 @@ async function hover(page: Page, frame: FrameLocator, text: string): Promise<voi
     }).toPass({ timeout: 30_000 });
 }
 
+/** Moves the pointer from the link with `text` onto its shown card slowly, as a hand that takes its time does:
+ *  over half a second on the way, longer than the card waits for a pointer that left the link. Passes when the card
+ *  is still open once the pointer rests on it. */
+async function glide(page: Page, frame: FrameLocator, text: string): Promise<void> {
+    const from = await at(page, frame, text);
+    const card = await frame.locator('.pv-link-card').boundingBox();
+    if (card === null) throw new Error('no card');
+    // Into the card near its top left corner: the far side of the card from the link when the card is pushed aside.
+    const to = { x: card.x + Math.min(card.width / 2, 40), y: card.y + 8 };
+    const steps = 30;
+    for (let i = 1; i <= steps; i++) {
+        await page.mouse.move(from.x + ((to.x - from.x) * i) / steps, from.y + ((to.y - from.y) * i) / steps);
+        await page.waitForTimeout(20);
+    }
+    await page.waitForTimeout(500);
+    await expect(frame.locator('.pv-link-card')).toBeVisible();
+}
+
 async function shot(page: Page, frame: FrameLocator, name: string): Promise<void> {
     if (SHOTS === undefined) return;
     const card = await frame.locator('.pv-link-card').boundingBox();
@@ -102,6 +120,7 @@ async function check(page: Page, frame: FrameLocator, prefix: string, refs: { se
     // A reference to a section: the beginning of the section, as large as on the page.
     await hover(page, frame, refs.section);
     await expect(frame.locator('.pv-link-preview .pv-link-pic')).toBeVisible();
+    await glide(page, frame, refs.section);
     await expect(frame.locator('.pv-link-where')).toHaveCount(0);
     await shot(page, frame, `${prefix}-section`);
 
@@ -122,6 +141,9 @@ async function check(page: Page, frame: FrameLocator, prefix: string, refs: { se
     await hover(page, frame, refs.citation);
     await expect(frame.locator('.pv-link-pic')).toHaveCount(0);
     await expect(frame.locator('.pv-entry-title')).toContainText('book');
+    await expect(frame.locator('.pv-entry-open', { hasText: 'DOI 10.5555/1102013' })).toBeVisible();
+    // The pointer can go onto the card, however slowly, and the card stays while it is there.
+    await glide(page, frame, refs.citation);
     await expect(frame.locator('.pv-entry-open', { hasText: 'DOI 10.5555/1102013' })).toBeVisible();
     await shot(page, frame, `${prefix}-citation`);
 
