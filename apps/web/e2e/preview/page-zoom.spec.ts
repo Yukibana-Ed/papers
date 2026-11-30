@@ -177,14 +177,15 @@ test('zoomed far in, the part of the page in view is drawn at the screen density
         .toBeLessThan(0.99);
 });
 
-test('a steady stream of steps over the zoom readout only ever zooms one way', async ({ page }) => {
+test('a steady stream of steps over the zoom readout, a drag of it and Ctrl with + only ever zoom one way', async ({ page }) => {
     test.setTimeout(240_000);
     const frame = await preview(page);
     const readout = page.locator('button.zoom-n');
     const percent = async (): Promise<number> => Number(((await readout.textContent()) ?? '').replace('%', ''));
     const inFrame = page.frames().find(f => f.url().endsWith('/frame'));
     if (inFrame === undefined) throw new Error('no preview frame');
-    /** Records the pages' scale at every animation frame, until `stop`. */
+    /** Records the scale the pages show at every animation frame, until `stop`: laid out, or scaled by a zoom under
+     *  way. */
     const record = (): Promise<void> =>
         inFrame.evaluate(() => {
             const w = window as unknown as { scales: number[]; stop: boolean };
@@ -192,7 +193,7 @@ test('a steady stream of steps over the zoom readout only ever zooms one way', a
             w.stop = false;
             const tick = (): void => {
                 const el = document.querySelector<HTMLElement>('.pv-page');
-                if (el !== null) w.scales.push(Number(el.style.getPropertyValue('--scale-factor')));
+                if (el !== null) w.scales.push((el.getBoundingClientRect().width / el.offsetWidth) * Number(el.style.getPropertyValue('--scale-factor')));
                 if (!w.stop) requestAnimationFrame(tick);
             };
             requestAnimationFrame(tick);
@@ -228,13 +229,13 @@ test('a steady stream of steps over the zoom readout only ever zooms one way', a
     expect(backwards(scales, true)).toBeLessThan(0.002);
     expect(scales.at(-1)).toBeCloseTo((start + 30) / 100, 3);
 
-    // A steady drag down: smaller all the way.
+    // A steady drag down, in moves of 5% (each glides): smaller all the way.
     const from = await percent();
     await record();
     await page.mouse.down();
-    for (let i = 1; i <= 40; i++) {
-        await page.mouse.move(mid.x, mid.y + i * 2);
-        await page.waitForTimeout(4);
+    for (let i = 1; i <= 8; i++) {
+        await page.mouse.move(mid.x, mid.y + i * 10);
+        await page.waitForTimeout(30);
     }
     await page.mouse.up();
     await expect.poll(percent).toBe(from - 40);
@@ -242,6 +243,53 @@ test('a steady stream of steps over the zoom readout only ever zooms one way', a
     scales = await recorded();
     expect(backwards(scales, false)).toBeLessThan(0.002);
     await expect.poll(() => scaleOf(frame)).toBeCloseTo((from - 40) / 100, 3);
+
+    // Ctrl with + three times, each before the last has glided all the way: larger all the way.
+    const keys = await percent();
+    await frame.locator('.pv-scroll').focus();
+    await record();
+    for (let i = 0; i < 3; i++) {
+        await page.keyboard.press('Control+Equal');
+        await page.waitForTimeout(40);
+    }
+    await expect.poll(percent).toBe((Math.floor(keys / 10) + 3) * 10);
+    await page.waitForTimeout(300);
+    scales = await recorded();
+    expect(backwards(scales, true)).toBeLessThan(0.002);
+});
+
+test('once the view rests, a zoom in shows the part in view as sharp as the screen from its first frame', async ({ page }) => {
+    test.setTimeout(240_000);
+    await preview(page);
+    const inFrame = page.frames().find(f => f.url().endsWith('/frame'));
+    if (inFrame === undefined) throw new Error('no preview frame');
+    // The view rests: the part in view is drawn ahead (twice the screen's density, waiting hidden).
+    await expect.poll(() => inFrame.evaluate(() => document.querySelectorAll('.pv-page > canvas.pv-reserve').length)).toBeGreaterThan(0);
+    // A pinch in by half again in one frame; in the next, the canvas shown under the middle of the view (the topmost
+    // there, as the page is scaled) has a pixel for each of the screen's.
+    const density = await inFrame.evaluate(
+        () =>
+            new Promise<number>(done => {
+                const scroller = document.querySelector('.pv-scroll');
+                if (scroller === null) throw new Error('no scroller');
+                const at = scroller.getBoundingClientRect();
+                const x = at.left + at.width / 2;
+                const y = at.top + at.height / 3;
+                scroller.dispatchEvent(new WheelEvent('wheel', { deltaY: -100 * Math.log(1.5), ctrlKey: true, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+                requestAnimationFrame(() =>
+                    requestAnimationFrame(() => {
+                        const shown = [...document.querySelectorAll<HTMLCanvasElement>('.pv-page > canvas')].filter(c => {
+                            const r = c.getBoundingClientRect();
+                            return getComputedStyle(c).visibility !== 'hidden' && r.left <= x && r.right >= x && r.top <= y && r.bottom >= y;
+                        });
+                        const top = shown.at(-1);
+                        if (top === undefined) throw new Error('no canvas under the middle');
+                        done(top.width / (top.getBoundingClientRect().width * devicePixelRatio));
+                    }),
+                );
+            }),
+    );
+    expect(density).toBeGreaterThan(0.99);
 });
 
 test('through a fast pinch and after it, the gap between pages stays the same and nothing moves once it stops', async ({ page }) => {

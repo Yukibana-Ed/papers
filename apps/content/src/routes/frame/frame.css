@@ -336,6 +336,16 @@ body {
     margin-top: 6px;
 }
 /* The part of a page zoomed far in drawn at the screen's density, placed by the viewer in fractions of the page. */
-.pv-page > canvas.pv-detail {
+.pv-page > canvas.pv-detail,
+.pv-page > canvas.pv-reserve {
     inset: auto;
+}
+
+/* Shown only while a zoom in goes on (see the viewer's `RESERVE`). */
+.pv-page > canvas.pv-reserve {
+    visibility: hidden;
+}
+
+.pv-pages.is-zooming-in > .pv-page > canvas.pv-reserve {
+    visibility: visible;
 }
