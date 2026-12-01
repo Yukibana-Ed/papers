@@ -37,7 +37,7 @@ export default {
                     // `report-sample`: a violation's event carries the start of the blocked script, which the root layout logs.
                     'script-src': ['self', 'https://static.cloudflareinsights.com', 'report-sample'],
                     'style-src': ['self', 'unsafe-inline'],
-                    'img-src': ['self', 'data:', 'blob:', 'https://avatars.githubusercontent.com', 'https://raw.githubusercontent.com'],
+                    'img-src': ['self', 'data:', 'blob:', 'https://avatars.githubusercontent.com', 'https://raw.githubusercontent.com', 'https://packages.typst.org'],
                     'font-src': ['self', 'data:'],
                     // GitHub's API, and papers serve on this computer for Build on this computer (paired explicitly).
                     'connect-src': [

@@ -16,6 +16,8 @@ declare global {
                 GITHUB_API?: string;
                 /** The rooms (apps/room), one per branch. */
                 ROOM?: RoomNamespace;
+                /** The assets bucket, for the Typst Universe catalog only (`/universe.json`). */
+                CATALOG?: CatalogBucket;
             };
         }
     }
@@ -24,6 +26,11 @@ declare global {
     interface RoomNamespace {
         idFromName(name: string): unknown;
         get(id: unknown): { fetch(request: Request): Promise<Response> };
+    }
+
+    /** The part of an R2 bucket the app uses: reading one object. */
+    interface CatalogBucket {
+        get(key: string): Promise<{ body: ReadableStream; httpEtag: string } | null>;
     }
 }
 

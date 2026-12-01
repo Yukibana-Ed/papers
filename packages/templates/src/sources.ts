@@ -1,13 +1,13 @@
 import { DEFAULT_LIMITS, unzip, untargz, type ArchiveLimits } from './archive.ts';
 import { detect, asText } from './plan.ts';
 import { safePath } from './paths.ts';
+import { compareVersions, UNIVERSE } from './universe.ts';
 import { parseIndex, parseTemplateToml, TemplateError, type GalleryEntry, type Template, type TemplateInfo } from './template.ts';
 
 /** The curated templates. */
 export const GALLERY_REPO = { owner: 'Yukibana-Ed', repo: 'papers-templates' } as const;
 const API = 'https://api.github.com';
 const RAW = 'https://raw.githubusercontent.com';
-const UNIVERSE = 'https://packages.typst.org/preview';
 
 type Fetch = typeof fetch;
 
@@ -111,16 +111,11 @@ export async function universeTemplate(spec: string, f: Fetch = fetch): Promise<
     let version = s.version;
     if (version === null) {
         const index = (await (await ok(await f(`${UNIVERSE}/index.json`), 'Typst Universe')).json()) as { name: string; version: string; template?: unknown }[];
-        const cmp = (a: string, b: string): number => {
-            const x = a.split('.').map(Number);
-            const y = b.split('.').map(Number);
-            return (x[0] ?? 0) - (y[0] ?? 0) || (x[1] ?? 0) - (y[1] ?? 0) || (x[2] ?? 0) - (y[2] ?? 0);
-        };
         version =
             index
                 .filter(p => p.name === s.name && p.template)
                 .map(p => p.version)
-                .toSorted(cmp)
+                .toSorted(compareVersions)
                 .pop() ?? null;
         if (version === null) throw new TemplateError(`${s.name}: no template in Typst Universe`);
     }
