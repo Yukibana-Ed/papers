@@ -3,15 +3,24 @@
     import {
         galleryTemplate,
         galleryUrl,
+        kindsOf,
         loadGallery,
+        loadUniverseCatalog,
+        parseUniverseSpec,
         planFiles,
         repoTemplate,
         repositoryName,
         safeFolder,
+        searchUniverse,
+        TYPST_VERSION,
+        UNIVERSE_KINDS,
         universeTemplate,
+        universeThumbnail,
         zipTemplate,
         type GalleryEntry,
         type Template,
+        type UniverseCatalog,
+        type UniverseKind,
     } from '@yukibana/papers-templates';
     import { onMount } from 'svelte';
     import { githubToken, session as githubSession, SignInNeeded, type Viewer } from '#lib/github/token.ts';
@@ -35,7 +44,11 @@
     // svelte-ignore state_referenced_locally
     let link = $state(initial && !initial.startsWith('@preview/') ? initial : '');
     // svelte-ignore state_referenced_locally
-    let spec = $state(initial?.startsWith('@preview/') ? initial : '');
+    let spec = $state<string | null>(initial?.startsWith('@preview/') ? initial : null);
+    let universe = $state<UniverseCatalog | null>(null);
+    let universeFailed = $state(false);
+    let kind = $state<UniverseKind | null>(null);
+    let query = $state('');
     let loaded = $state<Template | null>(null);
     let loading = $state(false);
     let failure = $state<string | null>(null);
@@ -54,7 +67,9 @@
 
     const visible = $derived(gallery?.templates.filter((t) => formatFilter === 'all' || t.format === formatFilter) ?? []);
     const selected = $derived(source === 'gallery' ? (gallery?.templates.find((t) => t.id === selectedId) ?? null) : null);
-    const chosen = $derived(source === 'gallery' ? selected : loaded);
+    const found = $derived(universe ? searchUniverse(universe, kind, query) : []);
+    const kindCounts = $derived(new Map(UNIVERSE_KINDS.map((k) => [k, universe?.templates.filter((t) => kindsOf(t).includes(k)).length ?? 0])));
+    const chosen = $derived(source === 'gallery' ? selected : source === 'universe' ? spec : loaded);
     const slug = $derived(repositoryName(title || 'paper').toLowerCase());
     const repo = $derived(repos.find((r) => `${r.owner}/${r.name}` === repoChoice) ?? null);
     const ready = $derived(chosen !== null && title.trim() !== '' && busy === null && (target !== 'folder' || (repo !== null && safeFolder(folder) !== null)));
@@ -82,8 +97,20 @@
                 if (!(e instanceof SignInNeeded)) failure = 'GitHub did not answer';
             },
         );
-        if (initial) void load();
+        if (initial && source === 'repository') void load();
+        // Ahead of the Typst Universe tab, so that it shows at once.
+        void loadUniverseCatalog('/universe.json', TYPST_VERSION).then(
+            (c) => (universe = c),
+            () => (universeFailed = true),
+        );
     });
+
+    /** Enter in the search field: a typed `@preview/name:version` is chosen as it is. */
+    function searchEnter(): void {
+        const s = parseUniverseSpec(query);
+        if (query.trim().startsWith('@preview/') && s) spec = `@preview/${s.name}${s.version ? `:${s.version}` : ''}`;
+        else if (found.length === 1 && found[0]) spec = `@preview/${found[0].name}:${found[0].version}`;
+    }
 
     async function load(file?: File): Promise<void> {
         loading = true;
@@ -91,7 +118,6 @@
         loaded = null;
         try {
             if (source === 'repository') loaded = await repoTemplate(link, me ? await githubToken() : null);
-            else if (source === 'universe') loaded = await universeTemplate(spec);
             else if (source === 'import' && file) loaded = await zipTemplate(new Uint8Array(await file.arrayBuffer()), file.name.replace(/\.zip$/i, ''));
             if (loaded && !title) title = loaded.info.name;
         } catch (e) {
@@ -102,6 +128,10 @@
     }
 
     async function template(): Promise<Template> {
+        if (source === 'universe') {
+            if (!spec) throw new Error('No template');
+            return universeTemplate(spec);
+        }
         if (source !== 'gallery') {
             if (!loaded) throw new Error('No template');
             return loaded;
@@ -158,6 +188,20 @@
     }
 
     const formatName = (f: string): string => (f === 'typst' ? 'Typst' : 'LaTeX');
+    const KIND_NAMES: Record<UniverseKind, string> = {
+        thesis: 'Thesis',
+        paper: 'Paper',
+        report: 'Report',
+        presentation: 'Presentation',
+        poster: 'Poster',
+        cv: 'CV',
+        book: 'Book',
+        office: 'Office',
+        flyer: 'Flyer',
+        fun: 'Fun',
+        other: 'Other',
+    };
+    const kindName = (k: UniverseKind): string => KIND_NAMES[k];
 </script>
 
 <div class="np">
@@ -216,6 +260,67 @@
                     </div>
                 {/if}
             {/if}
+        {:else if source === 'universe'}
+            <div class="np-uni">
+                <nav class="np-kinds" aria-label="Kind">
+                    <button type="button" class="np-kind" aria-pressed={kind === null} onclick={() => (kind = null)}>
+                        <span>All</span><span class="np-count">{universe?.templates.length ?? ''}</span>
+                    </button>
+                    {#each UNIVERSE_KINDS as k (k)}
+                        {#if (kindCounts.get(k) ?? 0) > 0}
+                            <button type="button" class="np-kind" aria-pressed={kind === k} onclick={() => (kind = k)}>
+                                <span>{kindName(k)}</span><span class="np-count">{kindCounts.get(k)}</span>
+                            </button>
+                        {/if}
+                    {/each}
+                </nav>
+                <div class="np-uni-main">
+                    <form
+                        class="np-search"
+                        onsubmit={(e) => {
+                            e.preventDefault();
+                            searchEnter();
+                        }}
+                    >
+                        <!-- svelte-ignore a11y_autofocus -->
+                        <input autofocus class="yk-input" type="search" placeholder="Search" aria-label="Search Typst Universe" bind:value={query} spellcheck="false" {...tip('Search', null, 'or @preview/name:version')} />
+                    </form>
+                    {#if universeFailed}
+                        <div class="np-empty np-failure" role="alert">Typst Universe did not load</div>
+                    {:else if !universe}
+                        <div class="np-empty"><span class="yk-spinner" role="status" aria-label="Loading"></span></div>
+                    {:else}
+                        {#if spec && !universe.templates.some((t) => spec === `@preview/${t.name}:${t.version}`)}
+                            <div class="np-loaded">
+                                <Icon name="doc" size={18} />
+                                <span class="mono">{spec}</span>
+                            </div>
+                        {/if}
+                        <ul class="np-grid" aria-label="Templates">
+                            {#each found as t (t.name)}
+                                {@const s = `@preview/${t.name}:${t.version}`}
+                                <li>
+                                    <button
+                                        type="button"
+                                        class="np-card"
+                                        aria-pressed={spec === s}
+                                        onclick={() => (spec = s)}
+                                        ondblclick={() => void create()}
+                                        {...tip(t.name, null, [t.authors.join(', '), t.license].filter(Boolean).join(' · '))}
+                                    >
+                                        <span class="np-thumb"><img src={universeThumbnail(t)} alt="" crossorigin="anonymous" loading="lazy" /></span>
+                                        <span class="np-card-row">
+                                            <span class="np-card-name">{t.name}</span>
+                                            <span class="mono muted np-version">{t.version}</span>
+                                        </span>
+                                        <span class="np-card-desc">{t.description}</span>
+                                    </button>
+                                </li>
+                            {/each}
+                        </ul>
+                    {/if}
+                </div>
+            </div>
         {:else}
             <form
                 class="np-source"
@@ -228,10 +333,6 @@
                     <!-- svelte-ignore a11y_autofocus -->
                     <input autofocus class="yk-input mono" placeholder="github.com/owner/repository/tree/main/folder" aria-label="Repository" bind:value={link} spellcheck="false" />
                     <button type="submit" class="yk-btn yk-btn--secondary" disabled={loading || !link.trim()} {...tip('Read', 'Enter')}>Read</button>
-                {:else if source === 'universe'}
-                    <!-- svelte-ignore a11y_autofocus -->
-                    <input autofocus class="yk-input mono" placeholder="@preview/charged-ieee:0.1.4" aria-label="Typst package" bind:value={spec} spellcheck="false" />
-                    <button type="submit" class="yk-btn yk-btn--secondary" disabled={loading || !spec.trim()} {...tip('Read', 'Enter')}>Read</button>
                 {:else}
                     <label class="np-drop" {...tip('Choose a .zip', null, 'an Overleaf export or a source archive')}>
                         <Icon name="files" size={18} />
@@ -309,7 +410,7 @@
 <svelte:window
     onkeydown={(e) => {
         if (e.key === 'Escape' && waiting) cancelWait();
-        else if (e.key === 'Enter' && ready && !(e.target instanceof HTMLInputElement && e.target.type === 'file') && source === 'gallery') void create();
+        else if (e.key === 'Enter' && ready && !(e.target instanceof HTMLInputElement && (e.target.type === 'file' || e.target.type === 'search')) && (source === 'gallery' || source === 'universe')) void create();
     }}
 />
 
@@ -410,6 +511,74 @@
         color: var(--yk-soft);
         font-size: var(--yk-font-size-xs);
         line-height: 1.35;
+    }
+    .np-uni {
+        display: grid;
+        grid-template-columns: 160px minmax(0, 1fr);
+        gap: 20px;
+        max-width: 1280px;
+        margin: 0 auto;
+    }
+    .np-kinds {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        position: sticky;
+        top: 0;
+        align-self: start;
+    }
+    .np-kind {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 5px 8px;
+        border: 0;
+        border-radius: var(--yk-radius-sm);
+        background: none;
+        color: var(--yk-soft);
+        font: inherit;
+        font-size: var(--yk-font-size-sm);
+        text-align: left;
+        cursor: pointer;
+    }
+    .np-kind:hover {
+        color: var(--yk-ink);
+        background: var(--yk-sunken);
+    }
+    .np-kind[aria-pressed='true'] {
+        color: var(--yk-ink);
+        background: var(--yk-sunken);
+        font-weight: var(--yk-font-weight-semibold);
+    }
+    .np-count {
+        color: var(--yk-soft);
+        font-variant-numeric: tabular-nums;
+        font-weight: normal;
+    }
+    .np-uni-main {
+        display: grid;
+        gap: 14px;
+        align-content: start;
+    }
+    .np-search .yk-input {
+        width: min(420px, 100%);
+    }
+    .np-uni .np-grid {
+        max-width: none;
+        margin: 0;
+    }
+    .np-uni .np-loaded {
+        margin: 0;
+    }
+    .np-version {
+        font-size: var(--yk-font-size-xs);
+    }
+    .np-uni .np-card-desc {
+        display: -webkit-box;
+        -webkit-line-clamp: 3;
+        line-clamp: 3;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
     }
     .np-see {
         display: flex;
@@ -519,6 +688,14 @@
         box-shadow: 0 16px 40px -20px oklch(0% 0 0 / 0.45);
     }
     @media (max-width: 640px) {
+        .np-uni {
+            grid-template-columns: minmax(0, 1fr);
+        }
+        .np-kinds {
+            position: static;
+            flex-direction: row;
+            flex-wrap: wrap;
+        }
         .np-bar .yk-segmented button {
             padding: 3px 6px;
         }
