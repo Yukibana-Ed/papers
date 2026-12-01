@@ -1,0 +1,106 @@
+# Makes the template catalogs the New paper page lists and puts them in the assets bucket under catalog/, which the app
+# serves (apps/web/src/routes/universe.json, apps/web/src/routes/catalog):
+#   catalog/universe.json      Typst Universe's templates (packages/templates/src/universe.ts): Universe's own index is
+#                              2.5 MB of every version of every package; this is each template's newest version that our
+#                              Typst compiles, about 60 KB compressed, so the list shows at once.
+#   catalog/latex.json         TeX Live's document classes that ship a template (packages/templates/scripts/latex-catalog.ts),
+#   catalog/latex/<pkg>-<hash>.tar.gz   and each template's files. An archive is named by its hash, so only new ones are
+#                              uploaded: the ones the live catalog already names are in the bucket.
+# Daily, and on a push to main that changes how they are made; by hand too (Actions, Templates, Run workflow). Without
+# them the Typst Universe tab makes its list itself, slowly, and the TeX Live tab is empty.
+#
+# Secrets, on the `production` environment (as Deploy): CLOUDFLARE_API_TOKEN (R2 Storage: Edit) and CLOUDFLARE_ACCOUNT_ID.
+name: Templates
+
+on:
+  schedule:
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - packages/templates/src/universe.ts
+      - packages/templates/src/latex.ts
+      - packages/templates/src/plan.ts
+      - packages/templates/scripts/**
+      - .github/workflows/templates.yml
+
+concurrency:
+  group: templates
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  universe:
+    name: Typst Universe
+    if: github.repository == 'Yukibana-Ed/papers' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm and Node.js
+        uses: ./.github/actions/setup
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --fetch-timeout 100000
+
+      - name: Make the catalog
+        working-directory: packages/templates
+        run: node scripts/universe-catalog.ts "$RUNNER_TEMP/universe.json"
+
+      - name: Upload it
+        working-directory: apps/web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          pnpm exec wrangler r2 object put yukibana-papers-assets/catalog/universe.json --remote \
+            --file "$RUNNER_TEMP/universe.json" --content-type application/json
+
+  latex:
+    name: TeX Live classes
+    if: github.repository == 'Yukibana-Ed/papers' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm and Node.js
+        uses: ./.github/actions/setup
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --fetch-timeout 100000
+
+      - name: Make the catalog
+        working-directory: packages/templates
+        run: node scripts/latex-catalog.ts "$RUNNER_TEMP/catalog"
+
+      # The archives first, then the catalog that names them: a page never gets a catalog whose archives are not there.
+      - name: Upload it
+        working-directory: apps/web
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          live=$(curl -fsS https://papers.yukibana.dev/catalog/latex.json | jq -r '.templates[].archive' || true)
+          new=0
+          for archive in $(jq -r '.templates[].archive' "$RUNNER_TEMP/catalog/latex.json"); do
+            if grep -qxF "$archive" <<<"$live"; then continue; fi
+            pnpm exec wrangler r2 object put "yukibana-papers-assets/catalog/$archive" --remote \
+              --file "$RUNNER_TEMP/catalog/$archive" --content-type application/gzip
+            new=$((new + 1))
+          done
+          echo "$new new archives"
+          pnpm exec wrangler r2 object put yukibana-papers-assets/catalog/latex.json --remote \
+            --file "$RUNNER_TEMP/catalog/latex.json" --content-type application/json

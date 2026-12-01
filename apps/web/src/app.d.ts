@@ -16,7 +16,7 @@ declare global {
                 GITHUB_API?: string;
                 /** The rooms (apps/room), one per branch. */
                 ROOM?: RoomNamespace;
-                /** The assets bucket, for the Typst Universe catalog only (`/universe.json`). */
+                /** The assets bucket, for the template catalogs under `catalog/` only (`/universe.json`, `/catalog/…`). */
                 CATALOG?: CatalogBucket;
             };
         }
