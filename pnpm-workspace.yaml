@@ -40,7 +40,7 @@ catalog:
   '@yukibana/papers-runner': workspace:*
   '@yukibana/papers-tex': workspace:*
   '@yukibana/papers-sandbox': workspace:*
-  dockview: 8.6.1
+  dockview: 8.9.1
   esbuild: 0.28.2
   fast-check: 4.10.2
   happy-dom: 21.0.4
