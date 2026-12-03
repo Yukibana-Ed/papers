@@ -18,3 +18,17 @@ export {
     zipTemplate,
 } from './sources.ts';
 export { infoFrom, parseIndex, parseTemplateToml, TemplateError, type Field, type Format, type GalleryEntry, type Template, type TemplateInfo } from './template.ts';
+export {
+    compareVersions,
+    kindsOf,
+    loadUniverseCatalog,
+    parseUniverseCatalog,
+    searchUniverse,
+    UNIVERSE,
+    UNIVERSE_KINDS,
+    universeCatalog,
+    universeThumbnail,
+    type UniverseCatalog,
+    type UniverseKind,
+    type UniverseTemplate,
+} from './universe.ts';
