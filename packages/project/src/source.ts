@@ -8,9 +8,11 @@ export function stripComments(source: string): string {
     return source.replace(/(^|[^\\])%.*$/gm, '$1');
 }
 
-/** Whether `source` is a document of its own: it has a `\documentclass` outside comments. */
+/** Whether `source` is a document of its own: it has a `\documentclass` outside comments and is not a pandoc template
+ *  (one that places the body with `$body$` or `${body}`, which only pandoc fills in). */
 export function isRoot(source: string): boolean {
-    return /^\s*\\documentclass\b/m.test(stripComments(source));
+    const code = stripComments(source);
+    return /^\s*\\documentclass\b/m.test(code) && !/\$body\$|\$\{body\}/.test(code);
 }
 
 /** A file a document reads, as named in the source, and what kind of reference named it. */
