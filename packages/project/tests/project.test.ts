@@ -38,6 +38,11 @@ describe('readProject', () => {
         expect(p.documents[1]?.engine).toBe('xelatex');
     });
 
+    it('leaves out pandoc templates', () => {
+        const template = '\\documentclass{$documentclass$}\n\\begin{document}\n$body$\n\\end{document}\n';
+        expect(readProject(memoryFiles({ ...PAPER, 'templates/lab.tex': template })).documents.map(d => d.root)).toEqual(['paper.tex', 'slides.tex']);
+    });
+
     it('applies the declaration and checks the lock against it', () => {
         const files = { ...PAPER, 'papers.toml': '[environment]\ntexlive = "2025"\n\n[[document]]\nroot = "paper.tex"\nengine = "lualatex"\n' };
         const p = readProject(memoryFiles(files));

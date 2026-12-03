@@ -18,12 +18,19 @@ export function stripComments(source: string): string {
     return source.replace(/(^|[^\\])%.*$/gm, '$1');
 }
 
-/** The files of `files` that compile by themselves, in `order`'s order: `.tex` files with a `\documentclass`, and `.typ`
- *  files that no other Typst file includes or imports (a Typst document has no preamble to tell it by). */
+/** Whether `source` compiles by itself: it has a `\documentclass` outside comments and is not a pandoc template (one
+ *  that places the body with `$body$` or `${body}`, which only pandoc fills in). */
+export function isTexRoot(source: string): boolean {
+    const code = stripComments(source);
+    return /^\s*\\documentclass\b/m.test(code) && !/\$body\$|\$\{body\}/.test(code);
+}
+
+/** The files of `files` that compile by themselves, in `order`'s order: `.tex` files for which `isTexRoot` holds, and
+ *  `.typ` files that no other Typst file includes or imports (a Typst document has no preamble to tell it by). */
 export function findRoots(files: Readonly<Record<string, string>>, order: readonly string[] = Object.keys(files)): string[] {
     const typ = Object.keys(files).filter(f => f.endsWith('.typ'));
     const reached = new Set(typ.flatMap(f => typstReferences(f, files[f] ?? '', files).filter(r => r !== f)));
-    return order.filter(f => (f.endsWith('.tex') && /^\s*\\documentclass\b/m.test(stripComments(files[f] ?? ''))) || (f.endsWith('.typ') && !reached.has(f)));
+    return order.filter(f => (f.endsWith('.tex') && isTexRoot(files[f] ?? '')) || (f.endsWith('.typ') && !reached.has(f)));
 }
 
 /** The project files a Typst source names in `#include "…"`, `#import "…"`, `bibliography("…")` and `image("…")`,
