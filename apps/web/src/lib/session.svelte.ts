@@ -578,7 +578,11 @@ export class Session {
 
     /** Opens `file` in a tab and brings it to the front; a file of the tree not held yet is read (`read`). */
     openFile(file: string): void {
-        if (!(file in this.files)) void this.read(file);
+        if (!(file in this.files)) {
+            // Opened by the user: a read that failed is tried again.
+            this.#unreadWhy.delete(this.otherTree.get(file) ?? '');
+            void this.read(file);
+        }
         if (!this.tabs.includes(file)) this.tabs.push(file);
         this.activeFile = file;
     }
@@ -697,11 +701,20 @@ export class Session {
             try {
                 const bytes = await backend.blob(sha);
                 const text = asText(bytes);
+                const tree = this.tree;
                 if (text === null) this.#bytes.set(sha, bytes);
                 // Only if the file is still there and still this blob: it may have gone or changed while it was read.
-                else if (this.otherTree.get(path) === sha) backend.openText(path, sha, text);
-            } catch {
-                this.#unreadWhy.set(sha, 'GitHub did not give it');
+                else if (this.otherTree.get(path) !== sha) return;
+                // Committed at this path: the room puts it in as committed. Moved or uploaded here: a new text file.
+                else if (this.committedBlobs[path] === sha) backend.openText(path, sha, text);
+                else if (tree && !this.readOnly)
+                    tree.transact(() => {
+                        tree.take(path, undefined);
+                        tree.setText(path, text);
+                    });
+                else this.#bytes.set(sha, bytes);
+            } catch (e) {
+                this.#unreadWhy.set(sha, e instanceof Error && e.message !== '' ? e.message : 'GitHub did not give it');
             } finally {
                 this.#reading.delete(sha);
             }
@@ -710,14 +723,10 @@ export class Session {
         return run;
     }
 
-    /** Whether the tree's file `path` is being read (`read`). */
-    isReading(path: string): boolean {
-        return this.#reading.has(this.otherTree.get(path) ?? '');
-    }
-
     /** Takes `text` as the committed text of `path`, which the session has just come to hold as text (opened by
      *  `read`, here or by someone else). */
     opened(path: string, text: string): void {
+        delete this.committedBlobs[path];
         if (!(path in this.base)) this.base = { ...this.base, [path]: text };
     }
 
@@ -726,19 +735,6 @@ export class Session {
     addText(path: string, text: string): void {
         this.files[path] = text;
         this.opened(path, text);
-    }
-
-    /** Whether the session holds the bytes of blob `sha`. */
-    hasBytes(sha: string): boolean {
-        return this.#bytes.has(sha);
-    }
-
-    /** Reads blob `sha` from the repository into the session (a build input someone else uploaded or moved here), so
-     *  the build gets it. Throws when it cannot be read. */
-    async loadBytes(sha: string): Promise<void> {
-        if (this.#bytes.has(sha)) return;
-        const bytes = await this.#blob(sha);
-        this.#bytes.set(sha, bytes);
     }
 
     /** The contents of the tree's file at `path`, as they are now: a text file's text (uncommitted changes included),

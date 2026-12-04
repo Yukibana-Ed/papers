@@ -8,7 +8,7 @@
     import { onDestroy, onMount, untrack } from 'svelte';
     import type * as Y from 'yjs';
     import { sourceFiles, sourcesName } from '#lib/project/sources.ts';
-    import { FileIndex, neededFiles } from '#lib/model/needed.ts';
+    import { FileIndex, neededFiles, scanText } from '#lib/model/needed.ts';
     import { saveFile } from '#lib/ui/save.ts';
     import type { CommentOps } from '#lib/comments/ops.ts';
     import type { SourceEditor } from '#lib/editor/source-editor.ts';
@@ -282,6 +282,10 @@
 
     // The files the documents need (`neededFiles`): one not held yet is read, as the documents come to name it.
     let needTimer = 0;
+    const asScanned = (p: string): string | null | undefined => {
+        const bytes = s.assets[p];
+        return bytes === undefined ? undefined : scanText(p, bytes);
+    };
     /** The tree's files, indexed once per change of the tree, not per keystroke. */
     const treeIndex = $derived.by(() => {
         const paths = [...Object.keys(s.files), ...s.otherTree.keys()];
@@ -294,7 +298,7 @@
         clearTimeout(needTimer);
         needTimer = window.setTimeout(() => {
             untrack(() => {
-                for (const path of neededFiles(paths, (p) => files[p] ?? (s.assets[p] !== undefined ? null : undefined), index)) {
+                for (const path of neededFiles(paths, (p) => files[p] ?? asScanned(p), index)) {
                     if (other.has(path) && !(path in s.unread)) void s.read(path);
                 }
             });

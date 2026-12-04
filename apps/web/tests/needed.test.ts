@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FileIndex, asText, isText, names, neededFiles, referenced } from '#lib/model/needed.ts';
+import { FileIndex, asText, isText, names, neededFiles, referenced, scanText } from '#lib/model/needed.ts';
 
 const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
 
@@ -32,11 +32,11 @@ describe('referenced', () => {
         'data/a.csv',
         'README.md',
     ]);
-    it('names files relative to the file, the top, or a folder the source names, with any extension', () => {
+    it('names files relative to each base folder, with any extension', () => {
         const src = ['\\documentclass{article}', '\\usepackage{mystyle}', '\\graphicspath{{figures/}}', '\\input intro', '\\includegraphics{plot}', '\\bibliography{../refs}'].join(
             '\n',
         );
-        expect(referenced('paper/main.tex', src, index).toSorted()).toEqual(
+        expect(referenced('paper/main.tex', src, index, [['paper'], [], ['paper', 'figures']]).toSorted()).toEqual(
             ['mystyle.sty', 'paper/figures/plot.pdf', 'paper/figures/plot.py', 'paper/intro.tex', 'refs.bib'].toSorted(),
         );
     });
@@ -45,6 +45,9 @@ describe('referenced', () => {
     });
     it('never names a file above the top', () => {
         expect(referenced('main.tex', '\\input{../README.md}', index)).toEqual([]);
+    });
+    it('takes no environment name for a file', () => {
+        expect(names('\\begin{data}x\\end{data}')).toEqual([]);
     });
     it('splits braces at commas', () => {
         expect(names('\\addbibresource{a.bib, b.bib}')).toEqual(['a.bib', 'b.bib']);
@@ -62,6 +65,19 @@ describe('neededFiles', () => {
         const paths = [...Object.keys(files), 'img/a.png', 'img/b.png', 'tools/build.py', 'README.md'];
         const needed = neededFiles(paths, p => files[p]);
         expect([...needed].toSorted()).toEqual(['chapters/one.tex', 'deep/notes/other.typ', 'deep/notes/part.typ', 'img/a.png', 'main.tex']);
+    });
+    it("looks names up from every source's folder and every folder a text names", () => {
+        const files: Record<string, string> = {
+            'paper/main.tex': '\\graphicspath{{img/}}\\input{sections/intro}',
+            'paper/sections/intro.tex': '\\includegraphics{figs/a}\\includegraphics{b}',
+        };
+        const paths = [...Object.keys(files), 'paper/figs/a.pdf', 'paper/img/b.png', 'paper/main.bbl', 'other.png'];
+        expect([...neededFiles(paths, p => files[p])].toSorted()).toEqual(['paper/figs/a.pdf', 'paper/img/b.png', 'paper/main.bbl', 'paper/main.tex', 'paper/sections/intro.tex']);
+    });
+    it('scans a source held as Latin-1 bytes', () => {
+        const bytes = new Uint8Array([...new TextEncoder().encode('\\includegraphics{fig}% caf'), 0xe9]);
+        expect(isText(bytes)).toBe(false);
+        expect([...neededFiles(['main.tex', 'fig.png'], p => (p === 'main.tex' ? scanText(p, bytes) : undefined))].toSorted()).toEqual(['fig.png', 'main.tex']);
     });
     it('follows a file only once it is held as text', () => {
         const needed = neededFiles(['main.tex', 'body.tex', 'fig.png'], p => (p === 'main.tex' ? '\\input{body}' : undefined));

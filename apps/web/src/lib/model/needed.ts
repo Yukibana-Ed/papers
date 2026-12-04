@@ -35,17 +35,18 @@ function normalize(parts: readonly string[]): string | null {
 }
 
 /** The words of `source` that may name a file: each argument in braces (split at commas), each string in double
- *  quotes, and the word after a brace-less `\input`. Comments are not dropped: a name in one is read too, which costs a
- *  file at most. */
+ *  quotes, and the word after a brace-less `\input`; not an environment's name (`\begin{figure}`). Comments are not
+ *  dropped: a name in one is read too, which costs a file at most. */
 export function names(source: string): string[] {
     const out = new Set<string>();
     const add = (w: string): void => {
         const t = w.trim();
         if (t !== '' && t.length <= 255 && !/[\\{}$%#\n]/.test(t)) out.add(t);
     };
-    for (const m of source.matchAll(/\{([^{}]*)\}/g)) for (const w of (m[1] ?? '').split(',')) add(w);
-    for (const m of source.matchAll(/"([^"\n]*)"/g)) add(m[1] ?? '');
-    for (const m of source.matchAll(/\\input\s+([^\s{}\\%]+)/g)) add(m[1] ?? '');
+    const text = source.replace(/\\(?:begin|end)\s*\{[^{}]*\}/g, '');
+    for (const m of text.matchAll(/\{([^{}]*)\}/g)) for (const w of (m[1] ?? '').split(',')) add(w);
+    for (const m of text.matchAll(/"([^"\n]*)"/g)) add(m[1] ?? '');
+    for (const m of text.matchAll(/\\input\s+([^\s{}\\%]+)/g)) add(m[1] ?? '');
     return [...out];
 }
 
@@ -85,21 +86,17 @@ export class FileIndex {
     }
 }
 
+/** The folders of `file`, `path` split at `/` without its last part. */
+function folderOf(file: string): string[] {
+    return file.split('/').slice(0, -1);
+}
+
 /** The files of `index` that `source`, the text of the file at `file`, names: a word of it (`names`) taken as a path
- *  relative to the file's folder, to the top of the repository, or to a folder the source names (as `\graphicspath`
- *  does), matched as it is or with any extension added (`\includegraphics{plot}` reads `plot.pdf`). Never `file`
- *  itself. */
-export function referenced(file: string, source: string, index: FileIndex): string[] {
-    const dir = file.split('/').slice(0, -1);
-    const words = names(source);
-    const bases: string[][] = [dir, []];
-    for (const w of words) {
-        if (w.startsWith('/')) continue;
-        const folder = normalize([...dir, ...w.split('/')]);
-        if (folder !== null && folder !== '' && index.isFolder(folder)) bases.push(folder.split('/'));
-    }
+ *  relative to each folder of `bases` (an absolute one, from the top), matched as it is or with any extension added
+ *  (`\includegraphics{plot}` reads `plot.pdf`). Never `file` itself. */
+export function referenced(file: string, source: string, index: FileIndex, bases: readonly (readonly string[])[] = [folderOf(file), []]): string[] {
     const out = new Set<string>();
-    for (const w of words) {
+    for (const w of names(source)) {
         const parts = w.split('/');
         const candidates = w.startsWith('/') ? [normalize(parts)] : bases.map(b => normalize([...b, ...parts]));
         for (const c of candidates) if (c !== null && c !== '') for (const f of index.files(c)) if (f !== file) out.add(f);
@@ -107,25 +104,57 @@ export function referenced(file: string, source: string, index: FileIndex): stri
     return [...out];
 }
 
-/** The files a project needs read: every document source (`isSource`) of `paths`, and every file a text among them
- *  names (`referenced`), followed through the texts it reaches. `text(path)` is a file's text when it is held as text,
- *  null when it is held as bytes, undefined when it is not held yet; a file not held is in the result but not followed.
- *  Promises: the same answer for the same files, whatever the repository's size or folders. */
+/** The folders of `index` that `source`, the text of the file at `file`, names (as `\graphicspath` does), relative to
+ *  its folder or the top. */
+function namedFolders(file: string, source: string, index: FileIndex): string[] {
+    const out: string[] = [];
+    for (const w of names(source))
+        for (const base of [folderOf(file), []]) {
+            const folder = normalize([...base, ...w.split('/')]);
+            if (folder !== null && folder !== '' && index.isFolder(folder)) out.push(folder);
+        }
+    return out;
+}
+
+/** The files a project needs read: every document source (`isSource`) of `paths` with its bibliography as last built
+ *  (the `.bbl` of the same name), and every file a text among them names (`referenced`), followed through the texts it
+ *  reaches. A name is looked up from the top, from the folder of every source (TeX reads from the main file's folder,
+ *  whichever file names it), and from every folder a followed text names (`\graphicspath`). `text(path)` is the text
+ *  to scan of a held file (for a source held as bytes, its bytes as Latin-1), null for other files held as bytes,
+ *  undefined for a file not held yet; a file not held is in the result but not followed. Promises: the same answer for
+ *  the same files, whatever the repository's size or folders. */
 export function neededFiles(paths: readonly string[], text: (path: string) => string | null | undefined, index: FileIndex = new FileIndex(paths)): Set<string> {
-    const needed = new Set<string>();
-    const queue: string[] = [];
-    const visit = (p: string): void => {
-        if (needed.has(p)) return;
-        needed.add(p);
-        queue.push(p);
-    };
-    for (const p of paths) if (isSource(p)) visit(p);
-    while (queue.length > 0) {
-        const p = queue.pop() ?? '';
-        const t = text(p);
-        if (typeof t === 'string') for (const r of referenced(p, t, index)) visit(r);
+    const sources = paths.filter(isSource);
+    const folders = new Set(['', ...sources.map(p => folderOf(p).join('/'))]);
+    for (;;) {
+        const bases = [...folders].map(f => (f === '' ? [] : f.split('/')));
+        const needed = new Set<string>();
+        const queue: string[] = [];
+        const visit = (p: string): void => {
+            if (needed.has(p)) return;
+            needed.add(p);
+            queue.push(p);
+        };
+        for (const p of sources) {
+            visit(p);
+            for (const bbl of index.files(p.replace(/\.(tex|typ)$/i, '.bbl'))) if (bbl.endsWith('.bbl')) visit(bbl);
+        }
+        const before = folders.size;
+        while (queue.length > 0) {
+            const p = queue.pop() ?? '';
+            const t = text(p);
+            if (typeof t !== 'string') continue;
+            for (const f of namedFolders(p, t, index)) folders.add(f);
+            for (const r of referenced(p, t, index, bases)) visit(r);
+        }
+        if (folders.size === before) return needed;
     }
-    return needed;
+}
+
+/** The text to scan for names (`neededFiles`) of `bytes`, the file at `path` held as bytes: a source's bytes as
+ *  Latin-1 (older papers are written in it), null for any other file. */
+export function scanText(path: string, bytes: Uint8Array): string | null {
+    return isSource(path) ? new TextDecoder('latin1').decode(bytes) : null;
 }
 
 /** The largest text file held as text (a shared text in the room); a larger one is held as bytes. */

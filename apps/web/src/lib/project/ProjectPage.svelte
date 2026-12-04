@@ -165,11 +165,12 @@
             },
             openText(path, sha, text) {
                 if (p.access !== 'write') return s.addText(path, text);
-                s.opened(path, text);
-                // The room puts the file in for everyone at the commit it stands on; without the room it is put in here,
+                // The room puts the file in for everyone at the commit it stands on, and says so (`opened`), which makes
+                // it committed here; until then the session holds nothing of it. Without the room it is put in here,
                 // and reaches the room with the rest of the work done away from it.
-                if (r === live && s.sync !== 'offline') r.open(path, sha, text, head);
-                else r.text.transact(() => r.files.set(path, new Y.Text(text)));
+                if (r === live) return r.open(path, sha, text, head);
+                s.opened(path, text);
+                r.text.transact(() => r.files.set(path, new Y.Text(text)));
             },
         };
         stopSync = syncReview(s, r);
@@ -359,6 +360,8 @@
                         welcome = { base, files, authors };
                         if (room !== r) return;
                         reviewSource?.setBase(files);
+                        // Files opened in the room while this page was away from it: committed here too.
+                        for (const f of files) if (f.text !== '' && session && !(f.path in session.base)) session.opened(f.path, f.text);
                         reviewSource?.addAuthors(authors);
                         // After a reconnection: what was committed while this page was away is the head now.
                         if (session && base !== null && base !== head && !mine.has(base)) {

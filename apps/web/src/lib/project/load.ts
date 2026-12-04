@@ -1,7 +1,7 @@
 import { GitHubError, blob, branchNames, repoInfo, tree, treeAt, type TreeEntry } from '#lib/github/api.ts';
 import { SignInNeeded, dropToken, githubToken } from '#lib/github/token.ts';
 import { sortPaths } from '#lib/model/filetree.ts';
-import { FileIndex, asText, neededFiles } from '#lib/model/needed.ts';
+import { FileIndex, asText, neededFiles, scanText } from '#lib/model/needed.ts';
 import { findRoots, includedFiles } from '#lib/model/tex.ts';
 
 export { sortPaths };
@@ -26,6 +26,9 @@ export interface LoadedProject {
     /** The files of the tree that could not be read, each with why, as a clause to show. */
     readonly unread: ReadonlyMap<string, string>;
 }
+
+/** The largest file read up front because a document seems to name it. */
+const MAX_GUESS = 16 * 1024 * 1024;
 
 /** Why a project did not open: `signin` (the user must sign in again), `missing` (no such repository or branch, or
  *  no access to it), or `failed` (anything else); the message is fit to show. */
@@ -106,14 +109,21 @@ async function readNeeded(
     const texts = new Map<string, { text: string; blob: string }>();
     const assets = new Map<string, Uint8Array>();
     const unread = new Map<string, string>();
-    const held = (p: string): string | null | undefined => texts.get(p)?.text ?? (assets.has(p) ? null : undefined);
+    const held = (p: string): string | null | undefined => {
+        const bytes = assets.get(p);
+        return texts.get(p)?.text ?? (bytes === undefined ? undefined : scanText(p, bytes));
+    };
     const tried = new Set<string>();
     let done = 0;
     let total = 0;
     onProgress(0, 0);
     for (;;) {
         const wanted = new Set([...neededFiles(paths, held, index), ...also.filter(p => byPath.has(p))]);
-        const round = [...wanted].filter(p => !tried.has(p)).flatMap(p => byPath.get(p) ?? []);
+        // A guess is not worth a large download: a file over `MAX_GUESS` is read when it is opened or a build asks for it.
+        const round = [...wanted]
+            .filter(p => !tried.has(p))
+            .flatMap(p => byPath.get(p) ?? [])
+            .filter(f => f.size <= MAX_GUESS || also.includes(f.path));
         if (round.length === 0) break;
         for (const f of round) tried.add(f.path);
         total += round.length;

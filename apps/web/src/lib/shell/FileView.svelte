@@ -31,7 +31,10 @@
         else if (m.type === 'open') window.open(m.url, '_blank', 'noopener,noreferrer');
     }
 
+    /** Whether the frame has connected: until then nothing is sent, and on each connection everything is. */
+    let connected = false;
     function send(): void {
+        connected = true;
         client?.send({ type: 'theme', dark: s.dark });
         if (bytes !== undefined) client?.send({ type: 'view', bytes });
     }
@@ -44,12 +47,13 @@
 
     $effect(() => {
         const b = bytes;
-        if (b === undefined) return;
+        if (b === undefined || !connected) return;
         kind = 'pending';
         client?.send({ type: 'view', bytes: b });
     });
     $effect(() => {
-        client?.send({ type: 'theme', dark: s.dark });
+        const dark = s.dark;
+        if (connected) client?.send({ type: 'theme', dark });
     });
 </script>
 
