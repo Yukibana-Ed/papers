@@ -4,7 +4,7 @@
     import { tip } from '#lib/ui/tooltip.ts';
     import type { Session } from '#lib/session.svelte.ts';
     import type { MergeFile, MergePlan } from './model.svelte.ts';
-    import { kindOf, resolved, type Change, type Side } from './state.ts';
+    import { kindOf, resolveSimple, resolved, type Change, type Side } from './state.ts';
     import type { Pane, Place, ThreeWay } from './three-way.ts';
 
     /** The merge window: the files the branch's new head changed on the left, each to take from one side or to open,
@@ -15,7 +15,11 @@
     const SIDE = 300;
     const SIDE_MIN = 220;
     const SIDE_MAX = 560;
-    const GAP = 34;
+    /** The gap between two panes: the column of a change's buttons, beside the side's text, then the band's slope. */
+    const GAP = 60;
+    const ICONS = 34;
+    /** How far a band's corners are rounded. */
+    const ROUND = 3;
     let side = $state(clampSide(Number(readPref('papers.merge.side')) || SIDE));
     let hosts = $state<Partial<Record<Pane, HTMLElement>>>({});
     let editor = $state.raw<ThreeWay | null>(null);
@@ -141,13 +145,64 @@
 
     // --- the bands between the panes ---------------------------------------------------------------------------------
 
-    /** The band joining a change's lines in two panes, across the gap between them. */
-    function band(a: { top: number; bottom: number }, b: { top: number; bottom: number }): string {
-        const m = GAP / 2;
-        return `M0 ${a.top} C${m} ${a.top} ${m} ${b.top} ${GAP} ${b.top} L${GAP} ${b.bottom} C${m} ${b.bottom} ${m} ${a.bottom} 0 ${a.bottom} Z`;
+    /** The band joining a change's lines in two panes across the gap between them (`a` in the left pane, `b` in the
+     *  right one): level beside the buttons on the `at` side, then a straight slope, its corners rounded. A place
+     *  between two lines is drawn two pixels thick. */
+    function band(a: { top: number; bottom: number }, b: { top: number; bottom: number }, at: 'left' | 'right'): string {
+        const thick = (r: { top: number; bottom: number }): { top: number; bottom: number } => (r.bottom - r.top < 2 ? { top: r.top - 1, bottom: r.top + 1 } : r);
+        const l = thick(a);
+        const r = thick(b);
+        // Where the slope starts and ends: after the buttons, and short of the far edge so that the corner there rounds.
+        const x0 = at === 'left' ? ICONS : ROUND;
+        const x1 = at === 'left' ? GAP - ROUND : GAP - ICONS;
+        const top = rounded([
+            [0, l.top],
+            [x0, l.top],
+            [x1, r.top],
+            [GAP, r.top],
+        ]);
+        const bottom = rounded([
+            [GAP, r.bottom],
+            [x1, r.bottom],
+            [x0, l.bottom],
+            [0, l.bottom],
+        ]);
+        return `${top} ${bottom.replace(/^M/, 'L')} Z`;
+    }
+
+    /** A path through `points` whose inner corners are rounded by `ROUND` pixels (less where a segment is shorter). */
+    function rounded(points: readonly (readonly [number, number])[]): string {
+        const first = points[0];
+        if (!first) return '';
+        let d = `M${first[0]} ${first[1]}`;
+        for (let i = 1; i < points.length; i++) {
+            const p = points[i];
+            const prev = points[i - 1];
+            const next = points[i + 1];
+            if (!p || !prev) continue;
+            if (!next) {
+                d += ` L${p[0]} ${p[1]}`;
+                continue;
+            }
+            const toward = (q: readonly [number, number]): [number, number] => {
+                const dx = q[0] - p[0];
+                const dy = q[1] - p[1];
+                const len = Math.hypot(dx, dy);
+                const k = len === 0 ? 0 : Math.min(ROUND, len / 2) / len;
+                return [p[0] + dx * k, p[1] + dy * k];
+            };
+            const [ax, ay] = toward(prev);
+            const [bx, by] = toward(next);
+            d += ` L${ax} ${ay} Q${p[0]} ${p[1]} ${bx} ${by}`;
+        }
+        return d;
     }
     const visible = (y: number): boolean => y >= -4 && y <= panesHeight - 16;
     const changeAt = (i: number): Change | undefined => file?.changes[i];
+    /** Whether the file has a non-conflicting change waiting (on `from`, or on either side for null). */
+    const waiting = (from: Side | null): boolean => file?.changes.some((c) => !c.conflict && !resolved(c) && (from === null || c.sides[from] === 'pending')) ?? false;
+    /** Whether the file has a conflict "Resolve simple conflicts" resolves. */
+    const simple = $derived(file ? resolveSimple(file.changes, file.lines).edits.length > 0 : false);
 
     const letter = (k: ReturnType<MergeFile['kind']>): string => (k === 'added' ? 'A' : k === 'deleted' ? 'D' : k === 'modified' ? 'M' : '');
     const kindName = (k: ReturnType<MergeFile['kind']>): string => (k === 'added' ? 'added' : k === 'deleted' ? 'deleted' : 'modified');
@@ -160,11 +215,11 @@
 
 {#snippet sideActions(f: MergeFile, cls: string)}
     <span class={cls}>
-        <button type="button" class="yk-icon-btn mini" onclick={(e) => (e.stopPropagation(), takeFile(f, 'incoming'))} {...tip('Accept incoming', null, f.incoming === null ? 'delete the file' : `the file as ${s.branch} has it`)}
-            ><Icon name="takeRight" size={15} /></button
+        <button type="button" class="yk-btn yk-btn--ghost btn-xs" onclick={(e) => (e.stopPropagation(), takeFile(f, 'incoming'))} {...tip('Accept incoming', null, f.incoming === null ? 'delete the file' : `the whole file as ${s.branch} has it`)}
+            >Accept incoming</button
         >
-        <button type="button" class="yk-icon-btn mini" onclick={(e) => (e.stopPropagation(), takeFile(f, 'mine'))} {...tip('Accept mine', null, f.mine === null ? 'leave the file out' : 'the file as the session has it')}
-            ><Icon name="takeLeft" size={15} /></button
+        <button type="button" class="yk-btn yk-btn--ghost btn-xs" onclick={(e) => (e.stopPropagation(), takeFile(f, 'mine'))} {...tip('Accept mine', null, f.mine === null ? 'leave the file out' : 'the whole file as the session has it')}
+            >Accept mine</button
         >
     </span>
 {/snippet}
@@ -246,7 +301,17 @@
             <span class="grow"></span>
             <button type="button" class="yk-icon-btn mini" onclick={() => editor?.go(-1)} {...tip('Previous change', 'Shift+F7')}><Icon name="up" size={15} /></button>
             <button type="button" class="yk-icon-btn mini" onclick={() => editor?.go(1)} {...tip('Next change', 'F7')}><Icon name="down" size={15} /></button>
-            <button type="button" class="yk-icon-btn mini" disabled={!file || file.changes.every((c) => c.conflict || resolved(c))} onclick={() => editor?.takeNonConflicting()} {...tip('Apply non-conflicting changes', null, 'from both sides')}
+            <span class="sep"></span>
+            <button type="button" class="yk-icon-btn mini" disabled={!waiting('incoming')} onclick={() => editor?.takeNonConflicting('incoming')} {...tip('Accept non-conflicting changes from incoming', null, s.branch)}
+                ><Icon name="takeRight" size={15} /></button
+            >
+            <button type="button" class="yk-icon-btn mini" disabled={!waiting(null)} onclick={() => editor?.takeNonConflicting()} {...tip('Accept all non-conflicting changes', null, 'from both sides')}
+                ><Icon name="takeBoth" size={15} /></button
+            >
+            <button type="button" class="yk-icon-btn mini" disabled={!waiting('mine')} onclick={() => editor?.takeNonConflicting('mine')} {...tip('Accept non-conflicting changes from mine', null, 'the session')}
+                ><Icon name="takeLeft" size={15} /></button
+            >
+            <button type="button" class="yk-icon-btn mini" disabled={!simple} onclick={() => editor?.resolveSimple()} {...tip('Resolve simple conflicts', null, 'where both sides changed different words of the lines')}
                 ><Icon name="wand" size={15} /></button
             >
             <span class="sep"></span>
@@ -266,7 +331,7 @@
                     {#each places as p (p.index)}
                         {@const c = changeAt(p.index)}
                         {#if c && c.sides.incoming !== 'none'}
-                            <path d={band(p.incoming, p.result)} class="band mg-{kindOf(c, 'incoming')}" class:done={c.sides.incoming !== 'pending' || c.edited} />
+                            <path d={band(p.incoming, p.result, 'left')} class="band mg-{kindOf(c, 'incoming')}" class:done={c.sides.incoming !== 'pending' || c.edited} />
                         {/if}
                     {/each}
                 </svg>
@@ -274,10 +339,10 @@
                     {@const c = changeAt(p.index)}
                     {#if c && c.sides.incoming === 'pending' && !c.edited && visible(p.incoming.top)}
                         <span class="acts-in" style:top="{p.incoming.top}px">
+                            <button type="button" class="take" onclick={() => editor?.ignore(p.index, 'incoming')} {...tip('Ignore', null, 'leave the incoming lines out')}><Icon name="x" size={12} /></button>
                             <button type="button" class="take" onclick={() => editor?.take(p.index, 'incoming')} {...tip('Accept', null, c.sides.mine === 'applied' ? 'add the incoming lines after mine' : 'take the incoming lines')}
                                 ><Icon name="takeRight" size={13} /></button
                             >
-                            <button type="button" class="take" onclick={() => editor?.ignore(p.index, 'incoming')} {...tip('Ignore', null, 'leave the incoming lines out')}><Icon name="x" size={12} /></button>
                         </span>
                     {/if}
                 {/each}
@@ -288,7 +353,7 @@
                     {#each places as p (p.index)}
                         {@const c = changeAt(p.index)}
                         {#if c && c.sides.mine !== 'none'}
-                            <path d={band(p.result, p.mine)} class="band mg-{kindOf(c, 'mine')}" class:done={c.sides.mine !== 'pending' || c.edited} />
+                            <path d={band(p.result, p.mine, 'right')} class="band mg-{kindOf(c, 'mine')}" class:done={c.sides.mine !== 'pending' || c.edited} />
                         {/if}
                     {/each}
                 </svg>
@@ -296,10 +361,10 @@
                     {@const c = changeAt(p.index)}
                     {#if c && c.sides.mine === 'pending' && !c.edited && visible(p.mine.top)}
                         <span class="acts-mine" style:top="{p.mine.top}px">
-                            <button type="button" class="take" onclick={() => editor?.ignore(p.index, 'mine')} {...tip('Ignore', null, 'leave my lines out')}><Icon name="x" size={12} /></button>
                             <button type="button" class="take" onclick={() => editor?.take(p.index, 'mine')} {...tip('Accept', null, c.sides.incoming === 'applied' ? 'add my lines after the incoming ones' : 'take my lines')}
                                 ><Icon name="takeLeft" size={13} /></button
                             >
+                            <button type="button" class="take" onclick={() => editor?.ignore(p.index, 'mine')} {...tip('Ignore', null, 'leave my lines out')}><Icon name="x" size={12} /></button>
                         </span>
                     {/if}
                 {/each}
@@ -436,7 +501,9 @@
     .acts {
         position: absolute;
         right: 2px;
-        top: 3px;
+        top: 0;
+        bottom: 0;
+        align-items: center;
         display: none;
         gap: 2px;
         padding-left: 18px;
@@ -448,10 +515,6 @@
     .mini {
         width: 24px;
         height: 24px;
-    }
-    .acts .mini {
-        width: 22px;
-        height: 22px;
     }
     .foot {
         display: flex;
@@ -539,7 +602,7 @@
         padding: 0 12px;
     }
     .heads .gap {
-        width: 34px;
+        width: 60px;
         flex: none;
     }
     .panes {
@@ -554,39 +617,30 @@
         position: relative;
     }
     .gutter {
-        width: 34px;
+        width: 60px;
         flex: none;
         position: relative;
         overflow: hidden;
-        border-inline: 1px solid var(--yk-line);
-        box-sizing: border-box;
     }
     .gutter svg {
         position: absolute;
         inset: 0;
     }
-    .band {
-        stroke-width: 1;
-    }
+    /* A little stronger than the colour behind the text, which the band joins. */
     .band.mg-modified {
-        fill: oklch(from var(--yk-info) l c h / 0.16);
-        stroke: oklch(from var(--yk-info) l c h / 0.5);
+        fill: oklch(from var(--yk-info) l c h / 0.24);
     }
     .band.mg-added {
-        fill: oklch(from var(--yk-ok) l c h / 0.16);
-        stroke: oklch(from var(--yk-ok) l c h / 0.5);
+        fill: oklch(from var(--yk-ok) l c h / 0.24);
     }
     .band.mg-deleted {
-        fill: oklch(from var(--yk-soft) l c h / 0.16);
-        stroke: oklch(from var(--yk-soft) l c h / 0.5);
+        fill: oklch(from var(--yk-soft) l c h / 0.24);
     }
     .band.mg-conflict {
-        fill: oklch(from var(--yk-danger) l c h / 0.16);
-        stroke: oklch(from var(--yk-danger) l c h / 0.5);
+        fill: oklch(from var(--yk-danger) l c h / 0.22);
     }
     .band.done {
-        fill: transparent;
-        stroke: var(--yk-line);
+        fill: oklch(from var(--yk-soft) l c h / 0.1);
     }
     .acts-in,
     .acts-mine {
@@ -600,6 +654,11 @@
     }
     .acts-mine {
         right: 1px;
+    }
+    .acts-in,
+    .acts-mine {
+        width: 32px;
+        justify-content: center;
     }
     .take {
         width: 16px;
@@ -636,6 +695,22 @@
     }
     :global(.mg.mg-done) {
         background: oklch(from var(--yk-soft) l c h / 0.05);
+    }
+    /* The characters a change differs in from the base, inside its lines. */
+    :global(.mg-in.mg-in-modified) {
+        background: oklch(from var(--yk-info) l c h / 0.3);
+    }
+    :global(.mg-in.mg-in-added) {
+        background: oklch(from var(--yk-ok) l c h / 0.3);
+    }
+    :global(.mg-in.mg-in-deleted) {
+        background: oklch(from var(--yk-soft) l c h / 0.3);
+    }
+    :global(.mg-in.mg-in-conflict) {
+        background: oklch(from var(--yk-danger) l c h / 0.28);
+    }
+    :global(.mg-in.mg-done) {
+        background: oklch(from var(--yk-soft) l c h / 0.14);
     }
     :global(.mg.mg-gap-above) {
         background: none;

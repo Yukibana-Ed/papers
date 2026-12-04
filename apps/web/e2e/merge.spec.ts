@@ -67,9 +67,9 @@ test('a push from a clone shows the update button and merges nothing until the m
     await expect(merge(page).getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
 
     // Both sides' changes to main.tex are apart: one click takes them; notes.tex is taken whole from the branch.
-    await merge(page).getByRole('button', { name: 'Apply non-conflicting changes' }).click();
+    await merge(page).getByRole('button', { name: 'Accept all non-conflicting changes' }).click();
     await expect(pane(page, 1)).toContainText('a4paper');
-    await expect(pane(page, 1)).toContainText('Typed in');
+    await expect(pane(page, 1)).toContainText('Typed');
     await rows.nth(1).hover();
     await rows.nth(1).getByRole('button', { name: 'Accept incoming' }).click();
     await expect(pane(page, 1)).toContainText('A new file.');
@@ -97,7 +97,7 @@ test('a conflict takes either side or both, and undo works from any of the three
     await focusWindow(page);
     await page.getByRole('button', { name: 'Update' }).click();
     await expect(merge(page)).toBeVisible();
-    await expect(merge(page).getByRole('button', { name: 'Apply non-conflicting changes' })).toBeDisabled();
+    await expect(merge(page).getByRole('button', { name: 'Accept all non-conflicting changes' })).toBeDisabled();
 
     await merge(page).locator('.acts-in').getByRole('button', { name: 'Accept' }).click();
     await expect(pane(page, 1)).toContainText('Hello from a clone.');
@@ -118,6 +118,27 @@ test('a conflict takes either side or both, and undo works from any of the three
     await expect(source(page)).toContainText('Hello from the repository. Mine.');
 });
 
+test('Resolve simple conflicts merges a conflict whose sides changed different words of the line', async ({ page }, info) => {
+    const repo = await repoFor(info.title);
+    await open(page, repo);
+    await typeAfter(page, 'Hello from the repository.', ' Mine.');
+    await pushTo(repo, { 'main.tex': MAIN.replace('Hello from the repository.', 'Hello from a clone.') });
+    await focusWindow(page);
+    await page.getByRole('button', { name: 'Update' }).click();
+    await expect(merge(page)).toBeVisible();
+    // The changed words are marked inside the lines.
+    await expect(merge(page).locator('.pane').nth(0).locator('.mg-in')).toHaveText(['a clone']);
+    await expect(merge(page).locator('.pane').nth(2).locator('.mg-in')).toHaveText([' Mine.']);
+    await page.screenshot({ path: info.outputPath('merge-conflict.png') });
+
+    await merge(page).getByRole('button', { name: 'Resolve simple conflicts' }).click();
+    await expect(pane(page, 1)).toContainText('Hello from a clone. Mine.');
+    await expect(merge(page).getByRole('button', { name: 'Resolve simple conflicts' })).toBeDisabled();
+    await merge(page).getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect(merge(page)).toBeHidden();
+    await expect(source(page)).toContainText('Hello from a clone. Mine.');
+});
+
 test('a force push that rewrote the branch is merged from the commit both histories share', async ({ page }, info) => {
     const repo = await repoFor(info.title);
     await open(page, repo);
@@ -134,7 +155,7 @@ test('a force push that rewrote the branch is merged from the commit both histor
     await expect(merge(page).getByLabel('Rewritten')).toBeVisible();
     await expect(pane(page, 0)).toContainText('{report}');
     await expect(pane(page, 2)).toContainText('Committed here.');
-    await merge(page).getByRole('button', { name: 'Apply non-conflicting changes' }).click();
+    await merge(page).getByRole('button', { name: 'Accept all non-conflicting changes' }).click();
     await merge(page).getByRole('button', { name: 'Apply', exact: true }).click();
     await expect(merge(page)).toBeHidden();
 

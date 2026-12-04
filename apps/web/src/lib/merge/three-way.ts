@@ -1,6 +1,7 @@
 import { languageOf, monaco } from '#lib/editor/monaco.ts';
 import type { MergeFile } from './model.svelte.ts';
-import { ignore, kindOf, mapLine, resolved, shifted, take, takeAll, takeNonConflicting, type Change, type LineEdit, type Side } from './state.ts';
+import { inlineDiff, type Span } from './inline.ts';
+import { ignore, kindOf, mapLine, resolveSimple, resolved, shifted, take, takeAll, takeNonConflicting, type Change, type LineEdit, type Side } from './state.ts';
 
 type Editor = ReturnType<typeof monaco.editor.create>;
 type Model = ReturnType<typeof monaco.editor.createModel>;
@@ -225,11 +226,20 @@ export class ThreeWay {
         this.decorate();
     }
 
-    /** Takes every change that is not a conflict, as one step. */
-    takeNonConflicting(): void {
+    /** Takes every change that is not a conflict (only `from`'s, with `from`), as one step. */
+    takeNonConflicting(from?: Side): void {
         const f = this.file;
         if (!f) return;
-        const t = takeNonConflicting(f.changes, f.lines);
+        const t = takeNonConflicting(f.changes, f.lines, from);
+        if (t.edits.length) this.apply(t.edits, { changes: t.changes, whole: null });
+    }
+
+    /** Resolves every conflict whose sides changed different parts of its lines, by taking both (`resolveSimple`), as
+     *  one step. */
+    resolveSimple(): void {
+        const f = this.file;
+        if (!f) return;
+        const t = resolveSimple(f.changes, f.lines);
         if (t.edits.length) this.apply(t.edits, { changes: t.changes, whole: null });
     }
 
@@ -308,21 +318,58 @@ export class ThreeWay {
         const lines = (pane: Pane): number => this.editors[pane].getModel()?.getLineCount() ?? 1;
         const out: Record<Pane, Parameters<ReturnType<Editor['createDecorationsCollection']>['set']>[0][number][]> = { incoming: [], result: [], mine: [] };
         const mark = (pane: Pane, start: number, end: number, cls: string): void => {
+            // The margin too, so that the colour runs from the band to the text without a gap.
             if (end > start) {
-                out[pane].push({ range: new monaco.Range(start + 1, 1, end, 1), options: { isWholeLine: true, className: cls } });
+                out[pane].push({ range: new monaco.Range(start + 1, 1, end, 1), options: { isWholeLine: true, className: cls, marginClassName: cls } });
                 return;
             }
             // An empty place: a line between two lines.
             const n = lines(pane);
-            if (start < n) out[pane].push({ range: new monaco.Range(start + 1, 1, start + 1, 1), options: { isWholeLine: true, className: `${cls} mg-gap-above` } });
-            else out[pane].push({ range: new monaco.Range(n, 1, n, 1), options: { isWholeLine: true, className: `${cls} mg-gap-below` } });
+            const gap = start < n ? { line: start + 1, cls: `${cls} mg-gap-above` } : { line: n, cls: `${cls} mg-gap-below` };
+            out[pane].push({ range: new monaco.Range(gap.line, 1, gap.line, 1), options: { isWholeLine: true, className: gap.cls, marginClassName: gap.cls } });
         };
+        // The characters a change's lines differ in, against the base's lines there.
+        const inline = (pane: Pane, start: number, spans: readonly Span[], cls: string): void => {
+            const m = this.editors[pane].getModel();
+            if (!m) return;
+            const offset = m.getOffsetAt({ lineNumber: start + 1, column: 1 });
+            for (const sp of spans) {
+                const a = m.getPositionAt(offset + sp.start);
+                const b = m.getPositionAt(offset + sp.end);
+                out[pane].push({ range: new monaco.Range(a.lineNumber, a.column, b.lineNumber, b.column), options: { inlineClassName: cls } });
+            }
+        };
+        const part = (text: readonly string[], r: { start: number; end: number }): string => text.slice(r.start, r.end).join('\n');
+        const resultLines = f.result.split('\n');
         for (const c of f.changes) {
+            const base = part(f.lines.base, c.base);
+            const comparable = c.base.end > c.base.start;
             for (const side of ['incoming', 'mine'] as const) {
                 if (c.sides[side] === 'none') continue;
-                mark(side, c[side].start, c[side].end, `mg mg-${kindOf(c, side)}${c.sides[side] === 'pending' && !c.edited ? '' : ' mg-done'}`);
+                const open = c.sides[side] === 'pending' && !c.edited;
+                const cls = `mg mg-${kindOf(c, side)}${open ? '' : ' mg-done'}`;
+                mark(side, c[side].start, c[side].end, cls);
+                if (comparable && c[side].end > c[side].start) {
+                    const d = inlineDiff(base, part(f.lines[side], c[side]));
+                    if (d) inline(side, c[side].start, d.added, `mg-in mg-in-${kindOf(c, side)}${open ? '' : ' mg-done'}`);
+                }
             }
-            mark('result', c.result.start, c.result.end, `mg mg-${kindOf(c, 'result')}${resolved(c) ? ' mg-done' : ''}`);
+            const done = resolved(c);
+            mark('result', c.result.start, c.result.end, `mg mg-${kindOf(c, 'result')}${done ? ' mg-done' : ''}`);
+            if (!comparable || c.result.end <= c.result.start) continue;
+            const now = part(resultLines, c.result);
+            const cls = `mg-in mg-in-${kindOf(c, 'result')}${done ? ' mg-done' : ''}`;
+            if (now === base) {
+                // Still the base's lines: what either side changes in them.
+                for (const side of ['incoming', 'mine'] as const) {
+                    if (c.sides[side] !== 'pending' || c[side].end <= c[side].start) continue;
+                    const d = inlineDiff(base, part(f.lines[side], c[side]));
+                    if (d) inline('result', c.result.start, d.removed, cls);
+                }
+            } else {
+                const d = inlineDiff(base, now);
+                if (d) inline('result', c.result.start, d.added, cls);
+            }
         }
         for (const pane of ['incoming', 'result', 'mine'] as const) this.decorations[pane].set(out[pane]);
         this.schedule();

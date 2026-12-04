@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { changesOf, ignore, mapLine, resolved, shifted, take, takeAll, takeNonConflicting, type Change, type LineEdit } from '#lib/merge/state.ts';
+import { changesOf, ignore, mapLine, resolveSimple, resolved, shifted, take, takeAll, takeNonConflicting, type Change, type LineEdit } from '#lib/merge/state.ts';
 
 const L = (s: string): string[] => s.split('\n');
 
@@ -91,6 +91,25 @@ describe('ignore, takeNonConflicting, takeAll', () => {
         const r = takeNonConflicting(cs, { incoming: inc, mine: my });
         expect(apply(b, r.edits)).toEqual(['one', 'TWO', '3', '4', '5']);
         expect(r.changes.filter(c => !resolved(c))).toHaveLength(1);
+    });
+
+    it('takes only one side’s changes when asked for that side', () => {
+        const b = L('1\n2\n3');
+        const inc = L('ONE\n2\n3');
+        const my = L('1\n2\nthree');
+        const r = takeNonConflicting(changesOf(b, inc, my), { incoming: inc, mine: my }, 'mine');
+        expect(apply(b, r.edits)).toEqual(['1', '2', 'three']);
+        expect(r.changes.map(resolved)).toEqual([false, true]);
+    });
+
+    it('resolves a conflict whose sides changed different words, and leaves a real one', () => {
+        const b = L('x = 1 + y;\nkeep\nz = 1;');
+        const inc = L('x = 2 + y;\nkeep\nz = 2;');
+        const my = L('x = 1 + w;\nkeep\nz = 3;');
+        const cs = changesOf(b, inc, my);
+        const r = resolveSimple(cs, { base: b, incoming: inc, mine: my });
+        expect(apply(b, r.edits)).toEqual(['x = 2 + w;', 'keep', 'z = 1;']);
+        expect(r.changes.map(resolved)).toEqual([true, false]);
     });
 
     it('makes every change take one side when the whole file does', () => {

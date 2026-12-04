@@ -6,8 +6,9 @@ export interface Merged {
     readonly conflicts: number;
 }
 
-/** For each line of `a`, the index of the line of `b` it is matched with in a longest common subsequence, or -1. */
-function matches(a: readonly string[], b: readonly string[]): Int32Array {
+/** For each line of `a`, the index of the line of `b` it is matched with in a longest common subsequence, or -1.
+ *  Quadratic in the lines that differ once the common prefix and suffix are left out. */
+export function matches(a: readonly string[], b: readonly string[]): Int32Array {
     const out = new Int32Array(a.length).fill(-1);
     let start = 0;
     while (start < a.length && start < b.length && a[start] === b[start]) {
