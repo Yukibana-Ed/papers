@@ -2,6 +2,8 @@
     import { goto } from '$app/navigation';
     import { asText } from '@yukibana/papers-templates';
     import { takePending, type PendingPaper } from '#lib/newpaper/pending.ts';
+    import * as Y from 'yjs';
+    import { ReviewSource } from '#lib/review/source.svelte.ts';
     import { Session } from '#lib/session.svelte.ts';
     import Workbench from '#lib/shell/Workbench.svelte';
     import type { PageProps } from './$types';
@@ -33,6 +35,12 @@
             presence: [],
             assets,
         });
+        // A document of its own, as the demo has: files are made, moved and deleted in it.
+        const doc = new Y.Doc();
+        doc.transact(() => {
+            for (const [path, text] of Object.entries(files)) doc.getMap<Y.Text>('files').set(path, new Y.Text(text));
+        });
+        s.source = new ReviewSource(doc, new Y.Doc(), me.id);
         s.openFile(p.root);
         return s;
     }

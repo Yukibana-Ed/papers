@@ -1,6 +1,7 @@
 import type { BaseFile } from '@yukibana/papers-room-protocol';
 import * as Y from 'yjs';
 import { regions } from '#lib/model/merge.ts';
+import { GONE, PATHS, displayPaths } from '#lib/room/tree.svelte.ts';
 
 /** Makes `text` read `to`, as one change spanning where they differ. */
 export function setText(text: Y.Text, to: string): void {
@@ -60,24 +61,49 @@ export interface Resolved {
 }
 
 /** The Yjs update that makes the session document `state` (an encoded state of the session's text document, as it was
- *  when the merge began) hold `files` (its `files` map: path → text): changed files keep their unchanged lines' characters,
- *  new files join, and files with a null text leave. Made on a copy of `state`, so that applied to the session now it
- *  keeps whatever was typed since. */
+ *  when the merge began) hold `files` (by path, found as `sessionTexts` finds them): changed files keep their unchanged
+ *  lines' characters, new files join, and files with a null text leave. Made on a copy of `state`, so that applied to the
+ *  session now it keeps whatever was typed since. */
 export function mergedUpdate(state: Uint8Array, files: readonly Resolved[]): Uint8Array {
     const copy = new Y.Doc();
     Y.applyUpdate(copy, state);
     const before = Y.encodeStateVector(copy);
     const map = copy.getMap<Y.Text>('files');
     copy.transact(() => {
+        // A file is found at the path it is shown at; one renamed in the session also by its key, its committed path.
+        const paths = copy.getMap<string>(PATHS);
+        const keys = new Map([...displayPaths(map, paths)].map(([key, path]) => [path, key]));
+        const keyOf = (path: string): string | undefined => keys.get(path) ?? (map.has(path) ? path : undefined);
         for (const f of files) {
-            const now = map.get(f.path);
+            const key = keyOf(f.path);
+            const now = key === undefined ? undefined : map.get(key);
             if (f.text === null) {
-                if (now) map.delete(f.path);
+                if (key !== undefined && now) {
+                    map.delete(key);
+                    paths.delete(key);
+                }
             } else if (now) setLines(now, f.text);
-            else map.set(f.path, new Y.Text(f.text));
+            else {
+                let fresh = f.path;
+                for (let n = 2; map.has(fresh); n++) fresh = `${f.path}#${n}`;
+                map.set(fresh, new Y.Text(f.text));
+                if (fresh !== f.path) paths.set(fresh, f.path);
+                copy.getMap<string>(GONE).delete(f.path);
+            }
         }
     });
     return Y.encodeStateAsUpdate(copy, before);
+}
+
+/** The texts of the session document `doc` by path, as a merge reads them: each file at the path it is shown at, and a
+ *  file renamed in the session also at its committed path (its key), where nothing else is shown, so that the branch's
+ *  changes to that path land in it. */
+export function sessionTexts(doc: Y.Doc): Map<string, string> {
+    const map = doc.getMap<Y.Text>('files');
+    const shown = displayPaths(map, doc.getMap<string>(PATHS));
+    const out = new Map([...shown].map(([key, path]) => [path, map.get(key)?.toJSON() ?? '']));
+    for (const [key, text] of map) if (!out.has(key)) out.set(key, text.toJSON());
+    return out;
 }
 
 /** A file the branch's new head changed since the commit a merge starts from: its text there (`base`, null when it was

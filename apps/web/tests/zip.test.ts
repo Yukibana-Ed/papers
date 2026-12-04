@@ -68,16 +68,18 @@ describe('sourceFiles', () => {
         branch: 'feature/x',
         files: { 'main.tex': 'edited' },
         assets: { 'fig.png': new Uint8Array([1, 2]) },
-        order: ['main.tex', 'gone.tex'],
-        unread: { 'big.pdf': 'larger than 10 MB' },
-        otherFiles: ['fig.png', 'README.rst'],
+        otherTree: new Map([
+            ['big.pdf', 'b1'],
+            ['fig.png', 'f1'],
+            ['README.rst', 'r1'],
+        ]),
     };
 
     it('names the archive after the repository and branch', () => {
         expect(sourcesName(s)).toBe('paper-feature-x');
     });
 
-    it('takes held files from the session, reads the rest, and leaves out deleted text files', async () => {
+    it('takes held files from the session and reads the rest by blob', async () => {
         const asked: string[] = [];
         const files = sourceFiles(s, 'f', async p => {
             asked.push(p);
@@ -86,7 +88,7 @@ describe('sourceFiles', () => {
         expect(files.map(f => f.path)).toEqual(['f/big.pdf', 'f/fig.png', 'f/main.tex', 'f/README.rst']);
         const bytes = await Promise.all(files.map(async f => f.bytes()));
         expect(new TextDecoder().decode(bytes[2])).toBe('edited');
-        expect(asked.toSorted()).toEqual(['README.rst', 'big.pdf']);
+        expect(asked.toSorted()).toEqual(['b1', 'r1']);
     });
 
     it('without a repository, holds only what the session has', () => {

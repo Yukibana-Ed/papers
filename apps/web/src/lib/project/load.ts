@@ -1,6 +1,9 @@
 import { GitHubError, blob, branchNames, repoInfo, tree } from '#lib/github/api.ts';
 import { SignInNeeded, dropToken, githubToken } from '#lib/github/token.ts';
+import { sortPaths } from '#lib/model/filetree.ts';
 import { findRoots, includedFiles } from '#lib/model/tex.ts';
+
+export { sortPaths };
 
 /** A repository's branch, read for editing: the files the editor and the compiler need, and nothing else. */
 export interface LoadedProject {
@@ -24,7 +27,8 @@ export interface LoadedProject {
 }
 
 const TEXT = /\.(tex|ltx|sty|cls|bib|bst|bbx|cbx|dtx|ins|def|cfg|clo|typ|txt|md|csv|dat|tikz|pgf|latexmkrc|lua)$|(^|\/)(latexmkrc|\.latexmkrc|Makefile|papers\.toml)$/i;
-const ASSET = /\.(png|jpe?g|pdf|eps|svg|gif|ttf|otf|woff2?)$/i;
+/** Build inputs that are not text: images and fonts. */
+export const ASSET = /\.(png|jpe?g|pdf|eps|svg|gif|ttf|otf|woff2?)$/i;
 const MAX_TEXT = 2 * 1024 * 1024;
 const MAX_ASSET = 10 * 1024 * 1024;
 const MAX_TOTAL = 64 * 1024 * 1024;
@@ -131,23 +135,6 @@ export async function loadProject(owner: string, repo: string, branch: string | 
     const order = t.files.map(f => f.path).toSorted(sortPaths);
     const blobs = new Map(t.files.map(f => [f.path, f.sha]));
     return { owner, repo, branch: b, defaultBranch: info.defaultBranch, access: info.access, commit: t.commit, texts, assets, order, blobs, unread };
-}
-
-/** Folders before files at each level, each by name: the order of the file list. */
-export function sortPaths(a: string, b: string): number {
-    const pa = a.split('/');
-    const pb = b.split('/');
-    for (let i = 0; ; i++) {
-        const x = pa[i];
-        const y = pb[i];
-        if (x === undefined || y === undefined) return pa.length - pb.length;
-        if (x !== y) {
-            const xFile = i === pa.length - 1;
-            const yFile = i === pb.length - 1;
-            if (xFile !== yFile) return xFile ? 1 : -1;
-            return x.localeCompare(y);
-        }
-    }
 }
 
 /** The documents of a loaded project, and the files the first one reads, for the tabs to open with. */

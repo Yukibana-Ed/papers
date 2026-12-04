@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import { committedAt, filesToMerge, mergedUpdate, setLines } from '#lib/project/pull.ts';
+import { committedAt, filesToMerge, mergedUpdate, sessionTexts, setLines } from '#lib/project/pull.ts';
+import { GONE, PATHS } from '#lib/room/tree.svelte.ts';
 
 /** A session document with `files` (path → text). */
 function session(files: Record<string, string>): Y.Doc {
@@ -55,6 +56,27 @@ describe('mergedUpdate', () => {
         expect(read(doc, 'a.tex')).toBe('A\n');
         expect(read(doc, 'new.tex')).toBe('new\n');
         expect(read(doc, 'gone.tex')).toBeUndefined();
+    });
+
+    it('changes a file renamed in the session through its committed path, and brings back one deleted there', () => {
+        const doc = session({ 'a.tex': 'a\n' });
+        doc.getMap<string>(PATHS).set('a.tex', 'b.tex');
+        doc.getMap<string>(GONE).set('c.tex', '');
+        expect([...sessionTexts(doc)]).toEqual([
+            ['b.tex', 'a\n'],
+            ['a.tex', 'a\n'],
+        ]);
+        Y.applyUpdate(
+            doc,
+            mergedUpdate(Y.encodeStateAsUpdate(doc), [
+                { path: 'a.tex', text: 'A\n' },
+                { path: 'c.tex', text: 'c\n' },
+            ]),
+        );
+        expect(read(doc, 'a.tex')).toBe('A\n');
+        expect(doc.getMap<string>(PATHS).get('a.tex')).toBe('b.tex');
+        expect(read(doc, 'c.tex')).toBe('c\n');
+        expect(doc.getMap<string>(GONE).has('c.tex')).toBe(false);
     });
 });
 

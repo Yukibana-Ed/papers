@@ -3,10 +3,11 @@
     import { onDestroy, onMount } from 'svelte';
     import * as Y from 'yjs';
     import type { Authors, BaseFile } from '@yukibana/papers-room-protocol';
-    import { GitHubError, blob, branchHead, coAuthorTrailer, commit, compare, comparison, headIfChanged, treeAt, wipBackup } from '#lib/github/api.ts';
+    import { GitHubError, blob, branchHead, coAuthorTrailer, commit, compare, comparison, headIfChanged, treeAt, unpinBlobs, uploadBlob, wipBackup } from '#lib/github/api.ts';
     import { MergePlan } from '#lib/merge/model.svelte.ts';
+    import { GONE, PATHS, displayPaths } from '#lib/room/tree.svelte.ts';
     import { ReviewSource } from '#lib/review/source.svelte.ts';
-    import { committedAt, filesToMerge, mergedUpdate } from './pull.ts';
+    import { committedAt, filesToMerge, mergedUpdate, sessionTexts } from './pull.ts';
     import { watchBranch } from './upstream.ts';
     import { githubToken, session as githubSession, type Viewer } from '#lib/github/token.ts';
     import type { User } from '#lib/model/types.ts';
@@ -89,12 +90,16 @@
      *  what the room would say of documents just made from `at`). */
     function start(p: LoadedProject, at: Stand, me: Viewer, r: RoomClient, base: string | null, baseFiles: readonly BaseFile[], authors: Authors): void {
         const files: Record<string, string> = {};
-        for (const [path, text] of r.files) files[path] = text.toJSON();
+        for (const [key, path] of displayPaths(r.files, r.text.getMap<string>(PATHS))) files[path] = r.files.get(key)?.toJSON() ?? '';
         // With read access the room's files cannot be made from here: until someone who can write opens the branch,
         // the committed files are shown as they are.
         if (p.access !== 'write') for (const [path, v] of at.texts) files[path] ??= v.text;
         const committed: Record<string, string> = Object.fromEntries([...at.texts].map(([path, v]) => [path, v.text]));
-        for (const f of baseFiles) committed[f.path] = f.text;
+        // The room keeps a file deleted by a commit as committed empty (`committedBase`).
+        for (const f of baseFiles) {
+            if (f.text === '' && !(f.path in files)) delete committed[f.path];
+            else committed[f.path] = f.text;
+        }
         const users: Record<string, User> = { [me.login]: githubUser(me.login, me.name) };
         const s = new Session({
             repo: { owner: p.owner, name: p.repo },
@@ -111,7 +116,8 @@
             assets: Object.fromEntries(p.assets),
             access: p.access,
             unread: Object.fromEntries(p.unread),
-            otherFiles: p.order.filter((path) => !(path in files) && !p.unread.has(path)),
+            otherFiles: p.order.filter((path) => !(path in files) && !p.unread.has(path) && !p.assets.has(path) && !at.texts.has(path)),
+            blobs: Object.fromEntries([...p.blobs].filter(([path]) => !(path in files) && !at.texts.has(path))),
         });
         const source = new ReviewSource(r.text, r.review, me.login);
         source.setBase(baseFiles);
@@ -127,7 +133,7 @@
                     const token = await githubToken();
                     const trailers = await Promise.all(coAuthors.map((login) => coAuthorTrailer(token, login, s.users[login]?.name ?? login)));
                     const full = trailers.length ? `${message}\n\n${trailers.join('\n')}` : message;
-                    oid = await commit(token, p.owner, p.repo, p.branch, head, full, commitFiles.map((f) => ({ path: f.path, text: f.text })));
+                    oid = await commit(token, p.owner, p.repo, p.branch, head, full, commitFiles.map((f) => ({ path: f.path, text: f.gone ? null : f.text, ...(f.bytes ? { bytes: f.bytes } : {}) })));
                 } catch (e) {
                     if (e instanceof GitHubError && e.status === 409) {
                         // Someone pushed from outside the room. Nothing is merged without the person: the update
@@ -142,7 +148,8 @@
                 mine.add(oid);
                 madeHere.add(oid);
                 setHead(oid);
-                r.committed(oid, commitFiles.map((f) => ({ path: f.path, blob: '', text: f.text, items: f.items })));
+                // The room keeps texts: a file that is not text is not its business, and a deleted one is committed empty.
+                r.committed(oid, commitFiles.filter((f) => !f.bytes).map((f) => ({ path: f.path, blob: '', text: f.text, items: f.items })));
                 return oid;
             },
             async prepareMerge() {
@@ -159,7 +166,7 @@
                 // else the newest commit both histories have.
                 const started =
                     status === 'ahead' ? new Map(Object.entries(s.base)) : await textsAt(p.owner, p.repo, mergeBase, [...new Set([...theirs.keys(), ...Object.keys(s.base), ...Object.keys(s.files)])], fresh);
-                const toMerge = filesToMerge(started, theirs, (path) => !fresh.blobs.has(path), new Map(Object.entries(s.files)), sortPaths);
+                const toMerge = filesToMerge(started, theirs, (path) => !fresh.blobs.has(path), sessionTexts(r.text), sortPaths);
                 incoming = fresh;
                 return new MergePlan(from, fresh.commit, status, toMerge, Y.encodeStateAsUpdate(r.text));
             },
@@ -170,17 +177,25 @@
                 if (head !== plan.from) throw new Error('Someone else merged the branch');
                 const update = mergedUpdate(plan.state, plan.resolved());
                 const newBase = committedAt(fresh.texts, (path) => !fresh.blobs.has(path), s.base);
-                s.setAssets(Object.fromEntries(fresh.assets));
                 if (r === live) r.pulled(plan.from, plan.to, update, newBase);
                 else {
                     Y.applyUpdate(r.text, update);
                     s.committedElsewhere(plan.to, newBase);
                     setHead(plan.to);
+                    s.setCommittedBlobs(Object.fromEntries([...fresh.blobs].filter(([path]) => !fresh.texts.has(path))));
                 }
             },
-            async read(path) {
-                const sha = p.blobs.get(path);
-                if (sha === undefined) throw new Error(`${path} is not in ${p.branch}`);
+            async upload(bytes) {
+                try {
+                    return await uploadBlob(await githubToken(), p.owner, p.repo, p.branch, bytes);
+                } catch (e) {
+                    throw new Error(e instanceof GitHubError ? refusal(e) : 'GitHub did not answer', { cause: e });
+                }
+            },
+            settled(shas) {
+                void githubToken().then((token) => unpinBlobs(token, p.owner, p.repo, p.branch, shas));
+            },
+            async blob(sha) {
                 const res = await gh((token) => blob(token, p.owner, p.repo, sha));
                 return new Uint8Array(await res.arrayBuffer());
             },
@@ -198,6 +213,20 @@
         saveCopy = kept.save;
         kept.save();
         setHead(base ?? at.commit);
+    }
+
+    /** After someone else's commit `sha`: reads which files that are not text the branch has now (the room keeps only
+     *  texts). Until GitHub answers, the session goes on with what it had. */
+    function refreshBlobs(s: Session, sha: string): void {
+        void githubToken()
+            .then((token) => treeAt(token, owner, repo, sha))
+            .then((t) => {
+                if (session !== s || head !== sha) return;
+                s.setCommittedBlobs(Object.fromEntries(t.files.filter((f) => !(f.path in s.base)).map((f) => [f.path, f.sha])));
+            })
+            .catch(() => {
+                // The next commit reads it again.
+            });
     }
 
     /** Makes `sha` the head the page knows, and tells the session whether the branch on GitHub is still there. */
@@ -370,8 +399,10 @@
                     // The room's session started at another commit: the session stands where the room does, and the
                     // update button offers the merge of the branch.
                     const roomStand: Stand | null = w.base !== null && w.base !== at.commit ? { commit: w.base, texts: new Map(w.files.map((f) => [f.path, { text: f.text, blob: f.blob }])) } : null;
+                    // Text files deleted or moved in the room's session are not opened again.
+                    const gone = r.text.getMap<string>(GONE);
                     if (roomStand === null && p.access === 'write') {
-                        for (const [path, v] of at.texts) if (!r.files.has(path)) r.open(path, v.blob, v.text, at.commit);
+                        for (const [path, v] of at.texts) if (!r.files.has(path) && !gone.has(path)) r.open(path, v.blob, v.text, at.commit);
                     }
                     // What both the work and the room's text started from, per file: the work's committed texts, or
                     // the room's where the work stands on later commits than the room does.
@@ -384,7 +415,7 @@
                     }
                     if (cancelled) return;
                     // The files appear once the room has created them.
-                    const ready = (): boolean => [...at.texts.keys()].every(path => r.files.has(path)) || p.access !== 'write' || (w.base !== null && w.base !== at.commit);
+                    const ready = (): boolean => [...at.texts.keys()].every(path => r.files.has(path) || gone.has(path)) || p.access !== 'write' || (w.base !== null && w.base !== at.commit);
                     const go = (): void => {
                         if (room === r || !ready()) return;
                         r.files.unobserve(go);
@@ -425,6 +456,7 @@
                         if (session && base !== null && base !== head && !mine.has(base)) {
                             session.committedElsewhere(base, files);
                             setHead(base);
+                            refreshBlobs(session, base);
                         }
                     },
                     opened: (file) => {
@@ -443,6 +475,7 @@
                         // Someone committed, or merged the branch: later commits from here go on top of it.
                         session?.committedElsewhere(base, files);
                         setHead(base);
+                        if (session) refreshBlobs(session, base);
                     },
                     sync: m => {
                         mode = m.mode;

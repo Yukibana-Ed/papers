@@ -87,7 +87,7 @@
         return [...set].toSorted((a, b) => (a === s.me ? -1 : b === s.me ? 1 : name(a).localeCompare(name(b))));
     });
     const coAuthors = $derived(authors.filter((a) => a !== s.me));
-    const selectedFiles = $derived(files.filter((c) => (s.included.get(c.file) ?? []).some(Boolean)).length);
+    const selectedFiles = $derived(files.filter((c) => (s.included.get(c.file) ?? []).some(Boolean)).length + s.treeChanges.length);
 
     function counts(f: string): { add: number; del: number; on: number; total: number } {
         const r = reviewOf(f);
@@ -347,7 +347,7 @@
         {@render check(allTri, 'Include all', (on) => s.setAllIncluded(on))}
         <span>Changes</span>
         <span class="grow"></span>
-        <span class="mono">{files.length}</span>
+        <span class="mono">{files.length + s.treeChanges.length}</span>
     </div>
     {#if team}
         <div class="people">
@@ -391,6 +391,21 @@
                 </span>
             </li>
         {/each}
+        {#each s.treeChanges as c (c.path)}
+            <li class="row" class:deleted={c.kind === 'deleted'} role="option" tabindex="-1" aria-selected="false" {...tip(c.path, null, 'whole file')}>
+                <input type="checkbox" class="yk-check" checked disabled aria-label="In this commit" />
+                {@render status(c.kind)}
+                <span class="path">{@render path(c.path)}</span>
+                <span class="acts">
+                    <button
+                        type="button"
+                        class="yk-icon-btn mini"
+                        onclick={(e) => (e.stopPropagation(), s.revertTree(c))}
+                        {...c.kind === 'deleted' ? tip('Restore file', null, 'undo the deletion') : tip('Undo', null, 'take the file away')}><Icon name="undo" size={15} /></button
+                    >
+                </span>
+            </li>
+        {/each}
     </ul>
 {/snippet}
 
@@ -401,7 +416,7 @@
             <span class="coauth" {...tip('Authors', null, coAuthors.length ? `Co-authored-by ${coAuthors.map(name).join(', ')}` : 'only you')}>{@render stackAv(authors)}</span>
         {/if}
         <span class="grow"></span>
-        <button type="button" class="yk-btn yk-btn--primary btn-sm" disabled={!s.selectedLines || s.committing} onclick={() => void s.commit()} {...tip('Commit', 'Enter', `${selectedFiles} file${selectedFiles === 1 ? '' : 's'} to ${s.branch}`)}>Commit</button>
+        <button type="button" class="yk-btn yk-btn--primary btn-sm" disabled={(!s.selectedLines && !s.treeChanges.length) || s.committing} onclick={() => void s.commit()} {...tip('Commit', 'Enter', `${selectedFiles} file${selectedFiles === 1 ? '' : 's'} to ${s.branch}`)}>Commit</button>
     </div>
 {/snippet}
 

@@ -48,7 +48,7 @@ describe('Session.commit', () => {
         s.edit(MAIN, `${s.files[MAIN]}More.\n`);
         expect(s.uncommitted).toBeGreaterThan(0);
         const commit = vi.fn(async () => 'abcdef1234567890');
-        s.backend = { commit, read: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn() };
         s.commitMessage = '  Say more  ';
         await s.commit();
         expect(commit).toHaveBeenCalledWith('Say more', [{ path: MAIN, text: s.files[MAIN], items: '' }], []);
@@ -64,7 +64,7 @@ describe('Session.commit', () => {
         const commit = vi.fn(async (_message: string): Promise<string> => {
             throw new Error('Pull first');
         });
-        s.backend = { commit, read: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn() };
         await s.commit();
         expect(commit.mock.calls[0]?.[0]).toBe(`Update ${MAIN}`);
         expect(s.uncommitted).toBeGreaterThan(0);
@@ -76,7 +76,7 @@ describe('Session.commit', () => {
         vi.useFakeTimers();
         const s = new Session(seed());
         const commit = vi.fn(async () => '1111111');
-        s.backend = { commit, read: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn() };
         await s.commit();
         expect(commit).not.toHaveBeenCalled();
         s.edit(MAIN, 'one\n');
@@ -100,7 +100,7 @@ describe('the commit selection', () => {
         expect(s.included.get(MAIN)).toEqual([true, true]);
         s.setIncluded(MAIN, [1], false);
         const commit = vi.fn(async (_m: string, _f: readonly CommittedFile[], _c: readonly string[]) => '2222222');
-        s.backend = { commit, read: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn() };
         await s.commit();
         expect(commit.mock.calls[0]?.[1]).toEqual([{ path: MAIN, text: `FIRST\n${base}`, items: '' }]);
         expect(s.base[MAIN]).toBe(`FIRST\n${base}`);
@@ -215,7 +215,7 @@ describe('the merge of a moved branch', () => {
     it('reads the merge through the backend once, and keeps it while its window is closed', async () => {
         const s = new Session(seed());
         const prepareMerge = vi.fn(async () => plan());
-        s.backend = { commit: vi.fn(), read: vi.fn(), prepareMerge, applyMerge: vi.fn() };
+        s.backend = { commit: vi.fn(), blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge, applyMerge: vi.fn() };
         await s.openMerge();
         expect(prepareMerge).not.toHaveBeenCalled();
         s.setUpstream({ commit: 'h2', status: 'ahead' }, 'h1');
@@ -230,7 +230,7 @@ describe('the merge of a moved branch', () => {
     it('applies only once every file is decided', async () => {
         const s = new Session(seed());
         const applyMerge = vi.fn(async () => {});
-        s.backend = { commit: vi.fn(), read: vi.fn(), prepareMerge: vi.fn(async () => plan()), applyMerge };
+        s.backend = { commit: vi.fn(), blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(async () => plan()), applyMerge };
         s.setUpstream({ commit: 'h2', status: 'ahead' }, 'h1');
         await s.openMerge();
         await s.applyMerge();
@@ -243,7 +243,7 @@ describe('the merge of a moved branch', () => {
 
     it('drops the merge, and says so, when someone else moved the session meanwhile', async () => {
         const s = new Session(seed());
-        s.backend = { commit: vi.fn(), read: vi.fn(), prepareMerge: vi.fn(async () => plan()), applyMerge: vi.fn() };
+        s.backend = { commit: vi.fn(), blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(async () => plan()), applyMerge: vi.fn() };
         s.setUpstream({ commit: 'h2', status: 'ahead' }, 'h1');
         await s.openMerge();
         s.setUpstream({ commit: 'h3', status: 'ahead' }, 'h1');
