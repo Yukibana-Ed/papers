@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { splitRef } from '#lib/project/load.ts';
+import { documentScope, splitRef } from '#lib/project/load.ts';
 
 describe('splitRef', () => {
     const branches = ['main', 'feature/sync', 'feature', 'v1/release/2026'];
@@ -11,5 +11,17 @@ describe('splitRef', () => {
     });
     it('takes the first segment when no branch matches', () => {
         expect(splitRef('gone/main.tex', branches)).toEqual({ branch: 'gone', path: 'main.tex' });
+    });
+});
+
+describe('documentScope', () => {
+    it('reads a Typst project whole', () => {
+        const scope = documentScope(['main.typ', 'papers.toml', 'figures/a.png']);
+        expect(['main.typ', 'papers.toml', 'figures/a.png'].every(scope)).toBe(true);
+    });
+    it('keeps to the shallowest folders with a .tex or .typ file', () => {
+        const scope = documentScope(['paper/main.tex', 'paper/sec/a.tex', 'slides/s.typ', 'data/big.csv', 'README.md']);
+        expect(['paper/sec/a.tex', 'slides/s.typ', 'paper/x.png'].every(scope)).toBe(true);
+        expect(scope('data/big.csv') || scope('README.md')).toBe(false);
     });
 });
