@@ -1,5 +1,6 @@
 <script lang="ts">
     import CommitReview from '#lib/review/CommitReview.svelte';
+    import MergeWindow from '#lib/merge/MergeWindow.svelte';
     import { dialogFocus } from '#lib/ui/focus.ts';
     import { keepInView } from '#lib/ui/place.ts';
     import type { Session } from '#lib/session.svelte.ts';
@@ -25,6 +26,20 @@
         <img src="/logo.svg" alt="" width="18" height="18" />
     </a>
     <span class="proj" {...tip(s.repo.name, null, `${s.repo.owner}/${s.repo.name}`)}>{s.repo.name}</span>
+    {#if s.upstream && !s.readOnly}
+        {@const to = s.upstream.commit.slice(0, 7)}
+        <button
+            type="button"
+            class="yk-icon-btn update"
+            class:busy={s.updating}
+            data-merging={s.merge ? '' : undefined}
+            disabled={s.updating}
+            onclick={() => void s.openMerge()}
+            {...tip(s.merge ? 'Continue merge' : 'Update', null, s.upstream.status === 'ahead' ? `${s.branch} has new commits · merge ${to}` : `${s.branch} was rewritten · merge ${to}`)}
+        >
+            <Icon name="update" />
+        </button>
+    {/if}
 
     {#if s.branchNames.length > 1}
         <span class="anchor">
@@ -124,5 +139,8 @@
 
     {#if s.popover === 'commit'}
         <CommitReview session={s} {onOpenFile} />
+    {/if}
+    {#if s.mergeOpen && s.merge}
+        <MergeWindow session={s} plan={s.merge} />
     {/if}
 </header>

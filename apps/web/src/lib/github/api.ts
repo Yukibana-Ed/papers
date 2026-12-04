@@ -127,11 +127,39 @@ export async function branchNames(token: string, owner: string, repo: string): P
 /** How `head` stands to `base` in `owner/repo`'s history: `ahead` when it has commits on top of `base` and lacks
  *  none of its, `behind` the other way round, `diverged` when each has commits the other lacks (a rewritten branch). */
 export async function compare(token: string, owner: string, repo: string, base: string, head: string): Promise<'ahead' | 'behind' | 'identical' | 'diverged'> {
+    return (await comparison(token, owner, repo, base, head)).status;
+}
+
+/** How `head` stands to `base` (as `compare` says), and the newest commit both have in their history: what a merge of
+ *  the two starts from. Throws a `GitHubError` 404 when GitHub does not have one of them. */
+export async function comparison(
+    token: string,
+    owner: string,
+    repo: string,
+    base: string,
+    head: string,
+): Promise<{ status: 'ahead' | 'behind' | 'identical' | 'diverged'; mergeBase: string }> {
     if (!/^[0-9a-f]{40}$/.test(base) || !/^[0-9a-f]{40}$/.test(head)) throw new GitHubError(400, 'Invalid commit');
-    const r = await json<{ status: 'ahead' | 'behind' | 'identical' | 'diverged' }>(
+    const r = await json<{ status: 'ahead' | 'behind' | 'identical' | 'diverged'; merge_base_commit: { sha: string } }>(
         await githubFetch(`${API}/repos/${repoPath(owner, repo)}/compare/${base}...${head}?per_page=1`, { headers: headers(token) }),
     );
-    return r.status;
+    return { status: r.status, mergeBase: r.merge_base_commit.sha };
+}
+
+/** The head commit of `branch`, unless it is what the answer tagged `etag` said: then null. GitHub answers such a
+ *  conditional request with 304 Not Modified, which does not count against the user's rate limit, so it may be asked
+ *  often. Returns the head and the tag to ask with next time. */
+export async function headIfChanged(token: string, owner: string, repo: string, branch: string, etag: string | null): Promise<{ sha: string; etag: string | null } | null> {
+    const name = branch.split('/').map(encodeURIComponent).join('/');
+    const r = await githubFetch(`${API}/repos/${repoPath(owner, repo)}/git/ref/heads/${name}`, {
+        headers: { ...headers(token), ...(etag === null ? {} : { 'If-None-Match': etag }) },
+        // The browser's cache would answer from its copy for a minute: the tag does what it would, and is asked each time.
+        cache: 'no-store',
+    });
+    if (r.status === 304) return null;
+    const ref = await json<{ ref?: unknown; object?: { sha?: unknown } }>(r);
+    if (ref.ref !== `refs/heads/${branch}` || typeof ref.object?.sha !== 'string') throw new GitHubError(404, 'No such branch');
+    return { sha: ref.object.sha, etag: r.headers.get('ETag') };
 }
 
 export interface TreeEntry {

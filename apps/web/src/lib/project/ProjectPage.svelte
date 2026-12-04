@@ -3,10 +3,12 @@
     import { onDestroy, onMount } from 'svelte';
     import * as Y from 'yjs';
     import type { Authors, BaseFile } from '@yukibana/papers-room-protocol';
-    import { GitHubError, blob, coAuthorTrailer, commit, compare, treeAt, unpinBlobs, uploadBlob, wipBackup } from '#lib/github/api.ts';
+    import { GitHubError, blob, branchHead, coAuthorTrailer, commit, compare, comparison, headIfChanged, treeAt, unpinBlobs, uploadBlob, wipBackup } from '#lib/github/api.ts';
+    import { MergePlan } from '#lib/merge/model.svelte.ts';
     import { GONE, PATHS, displayPaths } from '#lib/room/tree.svelte.ts';
     import { ReviewSource } from '#lib/review/source.svelte.ts';
-    import { mergePush, type Theirs } from './pull.ts';
+    import { committedAt, filesToMerge, mergedUpdate, sessionTexts } from './pull.ts';
+    import { watchBranch } from './upstream.ts';
     import { githubToken, session as githubSession, type Viewer } from '#lib/github/token.ts';
     import type { User } from '#lib/model/types.ts';
     import { RoomClient, TicketRefused } from '#lib/room/client.ts';
@@ -15,7 +17,7 @@
     import { syncReview } from '#lib/room/sync.svelte.ts';
     import { Session } from '#lib/session.svelte.ts';
     import Workbench from '#lib/shell/Workbench.svelte';
-    import { LoadError, gh, loadProject, resolveRef, type LoadedProject } from './load.ts';
+    import { LoadError, gh, loadProject, resolveRef, sortPaths, type LoadedProject } from './load.ts';
 
     /** A repository's branch in the editor: read it from GitHub, join its room, then show the workbench.
      *
@@ -117,7 +119,6 @@
             otherFiles: p.order.filter((path) => !(path in files) && !p.unread.has(path) && !p.assets.has(path) && !at.texts.has(path)),
             blobs: Object.fromEntries([...p.blobs].filter(([path]) => !(path in files) && !at.texts.has(path))),
         });
-        head = base ?? at.commit;
         const source = new ReviewSource(r.text, r.review, me.login);
         source.setBase(baseFiles);
         source.addAuthors(authors);
@@ -135,19 +136,54 @@
                     oid = await commit(token, p.owner, p.repo, p.branch, head, full, commitFiles.map((f) => ({ path: f.path, text: f.gone ? null : f.text, ...(f.bytes ? { bytes: f.bytes } : {}) })));
                 } catch (e) {
                     if (e instanceof GitHubError && e.status === 409) {
-                        // Someone pushed from outside the room: their commits are merged into the session first.
-                        const fresh = await loadProject(p.owner, p.repo, p.branch, () => {});
-                        await pull(p.branch, fresh);
-                        throw new Error(`Merged ${p.branch}: commit again`, { cause: e });
+                        // Someone pushed from outside the room. Nothing is merged without the person: the update
+                        // button offers the merge.
+                        await watcher?.now();
+                        await checkUpstream();
+                        throw new Error(`${p.branch} has new commits: update first`, { cause: e });
                     }
                     // GitHub's own words say why (a protected branch, the App not installed on the repository, ...).
                     throw new Error(e instanceof GitHubError ? `GitHub refused the commit: ${refusal(e)}` : 'Commit failed', { cause: e });
                 }
-                head = oid;
                 mine.add(oid);
+                madeHere.add(oid);
+                setHead(oid);
                 // The room keeps texts: a file that is not text is not its business, and a deleted one is committed empty.
                 r.committed(oid, commitFiles.filter((f) => !f.bytes).map((f) => ({ path: f.path, blob: '', text: f.text, items: f.items })));
                 return oid;
+            },
+            async prepareMerge() {
+                const from = head;
+                const fresh = await loadProject(p.owner, p.repo, p.branch, () => {});
+                const { status, mergeBase } = await gh(token => comparison(token, p.owner, p.repo, from, fresh.commit));
+                remote = fresh.commit;
+                if (status === 'identical') {
+                    s.setUpstream(null, head);
+                    throw new Error(`${p.branch} has nothing new`);
+                }
+                const theirs = new Map([...fresh.texts].map(([path, v]) => [path, v.text]));
+                // What both sides started from: the session's commit when the branch only got commits on top of it,
+                // else the newest commit both histories have.
+                const started =
+                    status === 'ahead' ? new Map(Object.entries(s.base)) : await textsAt(p.owner, p.repo, mergeBase, [...new Set([...theirs.keys(), ...Object.keys(s.base), ...Object.keys(s.files)])], fresh);
+                const toMerge = filesToMerge(started, theirs, (path) => !fresh.blobs.has(path), sessionTexts(r.text), sortPaths);
+                incoming = fresh;
+                return new MergePlan(from, fresh.commit, status, toMerge, Y.encodeStateAsUpdate(r.text));
+            },
+            async applyMerge(plan) {
+                const fresh = incoming;
+                if (plan.left > 0) throw new Error('Decide every change first');
+                if (!fresh || fresh.commit !== plan.to) throw new Error(`Read ${p.branch} again`);
+                if (head !== plan.from) throw new Error('Someone else merged the branch');
+                const update = mergedUpdate(plan.state, plan.resolved());
+                const newBase = committedAt(fresh.texts, (path) => !fresh.blobs.has(path), s.base);
+                if (r === live) r.pulled(plan.from, plan.to, update, newBase);
+                else {
+                    Y.applyUpdate(r.text, update);
+                    s.committedElsewhere(plan.to, newBase);
+                    setHead(plan.to);
+                    s.setCommittedBlobs(Object.fromEntries([...fresh.blobs].filter(([path]) => !fresh.texts.has(path))));
+                }
             },
             async upload(bytes) {
                 try {
@@ -176,6 +212,7 @@
         stopKeep = kept.stop;
         saveCopy = kept.save;
         kept.save();
+        setHead(base ?? at.commit);
     }
 
     /** After someone else's commit `sha`: reads which files that are not text the branch has now (the room keeps only
@@ -192,25 +229,84 @@
             });
     }
 
-    /** Takes the commits the branch got outside the room (`theirs` is its head now) into the session, merged with
-     *  what the session changed: through the room, which applies the merge for everyone, or here when the session
-     *  runs without the room. Does nothing unless `theirs` is ahead of the head this page knows. */
-    async function pull(branchName: string, theirs: Theirs): Promise<void> {
-        const r = room;
+    /** Makes `sha` the head the page knows, and tells the session whether the branch on GitHub is still there. */
+    function setHead(sha: string): void {
+        head = sha;
+        void checkUpstream();
+    }
+
+    /** Tells the session whether the branch on GitHub (`remote`, as last read) is where its head is, and if not, how it
+     *  moved. Nothing is merged here: the session offers the merge, and the person decides it. */
+    async function checkUpstream(): Promise<void> {
         const s = session;
-        const from = head;
-        if (!r || !s || s.readOnly || from === theirs.commit) return;
-        const status = await compare(await githubToken(), owner, repo, from, theirs.commit);
-        if (status === 'diverged') s.flash(`${branchName} was rewritten`);
-        if (status !== 'ahead') return;
-        const merged = mergePush(r.text, s.base, theirs, branchName);
-        if (r === live) r.pulled(from, theirs.commit, merged.update, merged.files);
-        else {
-            Y.applyUpdate(r.text, merged.update);
-            head = theirs.commit;
-            s.committedElsewhere(theirs.commit, merged.files);
+        const at = head;
+        const to = remote;
+        if (!s || s.readOnly || to === null || at === '') return;
+        if (to === at) return s.setUpstream(null, at);
+        try {
+            const token = await githubToken();
+            const { status } = await comparison(token, owner, repo, at, to);
+            if (status !== 'ahead' && status !== 'identical') {
+                // A read made before a commit from here can arrive after it, and an old head looks like a rewritten
+                // branch: read the head again before saying so.
+                const now = await branchHead(token, owner, repo, branchName);
+                if (now !== to) {
+                    remote = now;
+                    return checkUpstream();
+                }
+            }
+            if (session !== s || head !== at || remote !== to) return;
+            s.setUpstream(status === 'identical' ? null : { commit: to, status }, at);
+            if (status === 'ahead' && madeHere.has(to)) void catchUp(s, to);
+        } catch {
+            // The next read of the branch asks again.
         }
-        if (merged.conflicts.length > 0) s.flash(`Merge conflict in ${merged.conflicts.join(', ')}`);
+    }
+
+    /** Moves the session to `to`, a commit made from this page while the room was away, when the session already holds
+     *  exactly what it changed: then nothing is merged, the lines only become committed. Anything else waits for the
+     *  person, as every merge does. Tried once per commit. */
+    async function catchUp(s: Session, to: string): Promise<void> {
+        if (caughtUp.has(to) || !s.backend || s.merge) return;
+        caughtUp.add(to);
+        try {
+            const plan = await s.backend.prepareMerge();
+            if (session !== s || plan.to !== to || s.merge || !plan.files.every((f) => f.incoming === f.mine)) return;
+            for (const f of plan.files) f.takeWhole('incoming');
+            await s.backend.applyMerge(plan);
+        } catch {
+            // The update button stays: the person merges it.
+        }
+    }
+
+    /** The texts of `paths` at `commit` (those it has, and can be read as text), reading only what `fresh` (a later
+     *  read of the branch) does not have the same. */
+    async function textsAt(o: string, r: string, at: string, paths: readonly string[], fresh: LoadedProject): Promise<Map<string, string>> {
+        const t = await gh((token) => treeAt(token, o, r, at));
+        if (t.truncated) throw new Error('Too many files to merge');
+        const shas = new Map(t.files.map((f) => [f.path, f.sha]));
+        const out = new Map<string, string>();
+        const dec = new TextDecoder('utf-8', { fatal: true });
+        const wanted: [string, string][] = [];
+        for (const path of paths) {
+            const sha = shas.get(path);
+            if (sha === undefined) continue;
+            const same = fresh.texts.get(path);
+            if (same?.blob === sha) out.set(path, same.text);
+            else wanted.push([path, sha]);
+        }
+        for (let i = 0; i < wanted.length; i += 24)
+            await Promise.all(
+                wanted.slice(i, i + 24).map(async ([path, sha]) => {
+                    const res = await gh((token) => blob(token, o, r, sha));
+                    try {
+                        out.set(path, dec.decode(new Uint8Array(await res.arrayBuffer())));
+                    } catch {
+                        // Not text: nothing to merge by lines.
+                    }
+                }),
+            );
+        return out;
     }
 
     onMount(() => {
@@ -223,6 +319,18 @@
                 const p = await loadProject(owner, repo, branch ?? ref.branch, (done, total) => (progress = { done, total }));
                 const me = (await githubSession()).viewer;
                 if (cancelled) return;
+                branchName = p.branch;
+                remote = p.commit;
+                // Where the branch is on GitHub, asked every 30 s and when the page comes back: what moved it is
+                // offered as a merge, never merged by itself.
+                if (p.access === 'write')
+                    watcher = watchBranch(
+                        (etag) => githubToken().then((token) => headIfChanged(token, p.owner, p.repo, p.branch, etag)),
+                        (sha) => {
+                            remote = sha;
+                            void checkUpstream();
+                        },
+                    );
                 const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
                 const roomPath = `/room/${encodeURIComponent(p.owner)}/${encodeURIComponent(p.repo)}/${encodeURIComponent(p.branch)}`;
                 // A ticket per connection: the page shows its GitHub token to the app's Worker once, and the room gets
@@ -279,8 +387,6 @@
                         for (const [path, v] of p.texts) l.files.set(path, new Y.Text(v.text));
                     });
                     start(p, at, me, l, at.commit, [...at.texts].map(([path, v]) => ({ path, blob: v.blob, text: v.text, items: '' })), { writers: [], deleted: [] });
-                    // The branch moved since the copy was kept.
-                    if (at.commit !== p.commit) void pull(p.branch, p).catch(() => session?.flash(`Could not merge ${p.branch}`));
                 };
 
                 /** Moves to the room once it has synced: starts the session on its documents (again, when one runs
@@ -290,12 +396,12 @@
                     // Where the files the room lacks come from: where the running session stands, else GitHub now.
                     const at = running ? standOf(head, running.base) : here;
                     const work = away ? { text: away.text, review: away.review, stand: at } : earlier;
+                    // The room's session started at another commit: the session stands where the room does, and the
+                    // update button offers the merge of the branch.
+                    const roomStand: Stand | null = w.base !== null && w.base !== at.commit ? { commit: w.base, texts: new Map(w.files.map((f) => [f.path, { text: f.text, blob: f.blob }])) } : null;
                     // Text files deleted or moved in the room's session are not opened again.
                     const gone = r.text.getMap<string>(GONE);
-                    if (w.base !== null && w.base !== at.commit) {
-                        // The room's session started at another commit: work on the room's state, and merge the
-                        // branch into it once the session is up (`pull`).
-                    } else if (p.access === 'write') {
+                    if (roomStand === null && p.access === 'write') {
                         for (const [path, v] of at.texts) if (!r.files.has(path) && !gone.has(path)) r.open(path, v.blob, v.text, at.commit);
                     }
                     // What both the work and the room's text started from, per file: the work's committed texts, or
@@ -321,7 +427,7 @@
                         inSync = true;
                         // Commits made without the room are news to the session that starts now, when the room takes them.
                         mine.clear();
-                        start(p, at, me, r, w.base, w.files, w.authors);
+                        start(p, roomStand ?? at, me, r, w.base, w.files, w.authors);
                         const s = session;
                         if (work && s) {
                             const conflicts = p.access === 'write' ? rejoin(work, r, common) : [];
@@ -334,8 +440,6 @@
                                 s.cursor = view.cursor;
                             }
                         }
-                        // The branch moved since the room's session began: a push from outside the room.
-                        if (w.base !== null && w.base !== at.commit) void pull(p.branch, { commit: at.commit, texts: at.texts }).catch(() => session?.flash(`Could not merge ${p.branch}`));
                     };
                     r.files.observe(go);
                     go();
@@ -350,8 +454,8 @@
                         reviewSource?.addAuthors(authors);
                         // After a reconnection: what was committed while this page was away is the head now.
                         if (session && base !== null && base !== head && !mine.has(base)) {
-                            head = base;
                             session.committedElsewhere(base, files);
+                            setHead(base);
                             refreshBlobs(session, base);
                         }
                     },
@@ -368,9 +472,9 @@
                         // The room tells the one who committed too, and that can arrive after a later commit from here:
                         // taken as news it would put the head and the committed files back.
                         if (mine.has(base)) return;
-                        // Someone committed: later commits from here go on top of theirs.
-                        head = base;
+                        // Someone committed, or merged the branch: later commits from here go on top of it.
                         session?.committedElsewhere(base, files);
+                        setHead(base);
                         if (session) refreshBlobs(session, base);
                     },
                     sync: m => {
@@ -440,8 +544,20 @@
 
     /** The branch's head as this page knows it: what the next commit must go on top of. */
     let head = '';
+    /** The branch's name, once the project is read. */
+    let branchName = '';
+    /** The branch's head on GitHub, as last read. */
+    let remote: string | null = null;
+    /** What asks GitHub where the branch is. */
+    let watcher: { stop: () => void; now: () => Promise<void> } | null = null;
+    /** The branch as read for the merge under way. */
+    let incoming: LoadedProject | null = null;
     /** The commits made from this page. */
     const mine = new Set<string>();
+    /** Every commit made from this page, those made without the room too. */
+    const madeHere = new Set<string>();
+    /** The heads whose catching up was tried (`catchUp`). */
+    const caughtUp = new Set<string>();
     /** Connections to the room that closed, in a row, since the last one the room welcomed. */
     let refusals = 0;
     /** The client of no room the session runs on while the room cannot be reached. */
@@ -459,6 +575,7 @@
     let roomState = $state<RoomClient | null>(null);
 
     onDestroy(() => {
+        watcher?.stop();
         stop();
         away?.close();
         live?.close();
