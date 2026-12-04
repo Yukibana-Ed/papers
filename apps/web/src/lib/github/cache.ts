@@ -67,9 +67,8 @@ export async function keepBlobs(blobs: Iterable<readonly [string, Uint8Array]>):
 export async function keptTree(branch: string, commit: string): Promise<TreeEntry[] | null> {
     const [v] = await run(TREES, 'readonly', s => [s.get(branch) as IDBRequest<unknown>]);
     if (typeof v !== 'object' || v === null) return null;
-    const r = v as Record<string, unknown>;
-    const files = r['files'];
-    return r['commit'] === commit && Array.isArray(files) && files.every(isEntry) ? files : null;
+    const files: unknown = Reflect.get(v, 'files');
+    return Reflect.get(v, 'commit') === commit && Array.isArray(files) && files.every(isEntry) ? files : null;
 }
 
 /** Keeps `files`, the files of commit `commit`, for `branch` (any key naming one branch of one repository), in place
@@ -80,6 +79,5 @@ export async function keepTree(branch: string, commit: string, files: readonly T
 
 function isEntry(x: unknown): x is TreeEntry {
     if (typeof x !== 'object' || x === null) return false;
-    const r = x as Record<string, unknown>;
-    return typeof r['path'] === 'string' && typeof r['sha'] === 'string' && typeof r['size'] === 'number';
+    return typeof Reflect.get(x, 'path') === 'string' && typeof Reflect.get(x, 'sha') === 'string' && typeof Reflect.get(x, 'size') === 'number';
 }

@@ -48,9 +48,8 @@ async function run<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBReq
 export async function lastBuild(key: string): Promise<LastBuild | null> {
     const v: unknown = await run('readonly', s => s.get(key) as IDBRequest<unknown>);
     if (typeof v !== 'object' || v === null) return null;
-    const r = v as Record<string, unknown>;
-    const pdf = r['pdf'];
-    const synctex = r['synctex'];
+    const pdf: unknown = Reflect.get(v, 'pdf');
+    const synctex: unknown = Reflect.get(v, 'synctex');
     return pdf instanceof Uint8Array && (typeof synctex === 'string' || synctex === null) ? { pdf, synctex } : null;
 }
 
