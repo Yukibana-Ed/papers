@@ -131,8 +131,11 @@ test('Resolve simple conflicts merges a conflict whose sides changed different w
     await expect(merge(page).locator('.pane').nth(2).locator('.mg-in')).toHaveText([' Mine.']);
     await page.screenshot({ path: info.outputPath('merge-conflict.png') });
 
-    await merge(page).getByRole('button', { name: 'Resolve simple conflicts' }).click();
+    // The wand on the conflict itself, then the file's has nothing left to do.
+    await expect(merge(page).getByRole('button', { name: 'Resolve simple conflicts' })).toBeEnabled();
+    await merge(page).getByRole('button', { name: 'Resolve simple conflict', exact: true }).click();
     await expect(pane(page, 1)).toContainText('Hello from a clone. Mine.');
+    await expect(merge(page).getByRole('button', { name: 'Resolve simple conflict', exact: true })).toBeHidden();
     await expect(merge(page).getByRole('button', { name: 'Resolve simple conflicts' })).toBeDisabled();
     await merge(page).getByRole('button', { name: 'Apply', exact: true }).click();
     await expect(merge(page)).toBeHidden();

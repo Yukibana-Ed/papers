@@ -164,3 +164,15 @@ describe('MergeFile', () => {
         expect(gone.resolvedText()).toBeNull();
     });
 });
+
+describe('resolveSimple of one change', () => {
+    it('resolves only the change asked for', () => {
+        const b = L('x = 1 + y;\nkeep\na b');
+        const inc = L('x = 2 + y;\nkeep\nA b');
+        const my = L('x = 1 + w;\nkeep\na B');
+        const cs = changesOf(b, inc, my);
+        const r = resolveSimple(cs, { base: b, incoming: inc, mine: my }, 1);
+        expect(apply(b, r.edits)).toEqual(['x = 1 + y;', 'keep', 'A B']);
+        expect(r.changes.map(resolved)).toEqual([false, true]);
+    });
+});

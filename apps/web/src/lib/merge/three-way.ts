@@ -9,7 +9,8 @@ type Model = ReturnType<typeof monaco.editor.createModel>;
 /** The three panes of the merge editor, left to right. */
 export type Pane = 'incoming' | 'result' | 'mine';
 
-/** Where one change is in each pane, in pixels from the top of the panes (the editors' boxes line up). */
+/** Where one change is in each pane, in pixels from the top of the panes (the editors' boxes line up); a place between
+ *  two lines is as tall as its line is drawn (`GAP_LINE`). */
 export interface Place {
     readonly index: number;
     readonly incoming: { readonly top: number; readonly bottom: number };
@@ -48,6 +49,8 @@ interface Step {
 }
 
 const URI_ROOT = 'merge:///';
+/** How thick the line of a place between two lines is drawn, in pixels (`.mg-gap-above`, `.mg-gap-below`). */
+export const GAP_LINE = 2;
 
 /** The merge editor: the incoming text on the left, the result in the middle, mine on the right, as IntelliJ's merge
  *  editor lays them out. Only the result can be edited; each change is coloured in all three, and scrolling one pane
@@ -81,7 +84,8 @@ export class ThreeWay {
             wordWrap: 'on',
             wrappingIndent: 'same',
             minimap: { enabled: false },
-            glyphMargin: false,
+            // The result's: a change's wand sits there.
+            glyphMargin: pane === 'result',
             lineNumbersMinChars: 3,
             folding: false,
             renderLineHighlight: pane === 'result' ? 'line' : 'none',
@@ -234,12 +238,12 @@ export class ThreeWay {
         if (t.edits.length) this.apply(t.edits, { changes: t.changes, whole: null });
     }
 
-    /** Resolves every conflict whose sides changed different parts of its lines, by taking both (`resolveSimple`), as
-     *  one step. */
-    resolveSimple(): void {
+    /** Resolves every conflict whose sides changed different parts of its lines (only change `only`, when given), by
+     *  taking both (`resolveSimple`), as one step. */
+    resolveSimple(only?: number): void {
         const f = this.file;
         if (!f) return;
-        const t = resolveSimple(f.changes, f.lines);
+        const t = resolveSimple(f.changes, f.lines, only);
         if (t.edits.length) this.apply(t.edits, { changes: t.changes, whole: null });
     }
 
@@ -422,9 +426,14 @@ export class ThreeWay {
             const e = this.editors[pane];
             const scroll = e.getScrollTop();
             const n = e.getModel()?.getLineCount() ?? 1;
-            const top = r.start < n ? e.getTopForLineNumber(r.start + 1) : e.getBottomForLineNumber(n);
-            const bottom = r.end > r.start ? e.getBottomForLineNumber(Math.min(r.end, n)) : top;
-            return { top: top - scroll, bottom: bottom - scroll };
+            if (r.end > r.start) return { top: e.getTopForLineNumber(r.start + 1) - scroll, bottom: e.getBottomForLineNumber(Math.min(r.end, n)) - scroll };
+            // A place between two lines: where its line is drawn (`.mg-gap-above` and `.mg-gap-below`), as thick.
+            if (r.start < n) {
+                const top = e.getTopForLineNumber(r.start + 1) - scroll;
+                return { top, bottom: top + GAP_LINE };
+            }
+            const bottom = e.getBottomForLineNumber(n) - scroll;
+            return { top: bottom - GAP_LINE, bottom };
         };
         return f.changes.map((c, index) => ({ index, incoming: at('incoming', c.incoming), result: at('result', c.result), mine: at('mine', c.mine) }));
     }

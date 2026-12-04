@@ -4,7 +4,7 @@
     import { tip } from '#lib/ui/tooltip.ts';
     import type { Session } from '#lib/session.svelte.ts';
     import type { MergeFile, MergePlan } from './model.svelte.ts';
-    import { kindOf, resolveSimple, resolved, type Change, type Side } from './state.ts';
+    import { kindOf, resolveSimple, resolved, simpleLines, type Change, type Side } from './state.ts';
     import type { Pane, Place, ThreeWay } from './three-way.ts';
 
     /** The merge window: the files the branch's new head changed on the left, each to take from one side or to open,
@@ -18,8 +18,8 @@
     /** The gap between two panes: the column of a change's buttons, beside the side's text, then the band's slope. */
     const GAP = 60;
     const ICONS = 34;
-    /** How far a band's corners are rounded. */
-    const ROUND = 3;
+    /** How far a band's corners are rounded: the design system's small radius (`--yk-radius-sm`). */
+    const ROUND = 6;
     let side = $state(clampSide(Number(readPref('papers.merge.side')) || SIDE));
     let hosts = $state<Partial<Record<Pane, HTMLElement>>>({});
     let editor = $state.raw<ThreeWay | null>(null);
@@ -146,12 +146,11 @@
     // --- the bands between the panes ---------------------------------------------------------------------------------
 
     /** The band joining a change's lines in two panes across the gap between them (`a` in the left pane, `b` in the
-     *  right one): level beside the buttons on the `at` side, then a straight slope, its corners rounded. A place
-     *  between two lines is drawn two pixels thick. */
+     *  right one): level beside the buttons on the `at` side, then a straight slope, its corners rounded. An end at a
+     *  place between two lines is exactly as thick as that place's line (`Place`), so the two read as one. */
     function band(a: { top: number; bottom: number }, b: { top: number; bottom: number }, at: 'left' | 'right'): string {
-        const thick = (r: { top: number; bottom: number }): { top: number; bottom: number } => (r.bottom - r.top < 2 ? { top: r.top - 1, bottom: r.top + 1 } : r);
-        const l = thick(a);
-        const r = thick(b);
+        const l = a;
+        const r = b;
         // Where the slope starts and ends: after the buttons, and short of the far edge so that the corner there rounds.
         const x0 = at === 'left' ? ICONS : ROUND;
         const x1 = at === 'left' ? GAP - ROUND : GAP - ICONS;
@@ -203,6 +202,8 @@
     const waiting = (from: Side | null): boolean => file?.changes.some((c) => !c.conflict && !resolved(c) && (from === null || c.sides[from] === 'pending')) ?? false;
     /** Whether the file has a conflict "Resolve simple conflicts" resolves. */
     const simple = $derived(file ? resolveSimple(file.changes, file.lines).edits.length > 0 : false);
+    /** Whether "Resolve simple conflict" resolves change `c` of the open file. */
+    const simpleAt = (c: Change): boolean => (file ? simpleLines(c, file.lines) !== null : false);
 
     const letter = (k: ReturnType<MergeFile['kind']>): string => (k === 'added' ? 'A' : k === 'deleted' ? 'D' : k === 'modified' ? 'M' : '');
     const kindName = (k: ReturnType<MergeFile['kind']>): string => (k === 'added' ? 'added' : k === 'deleted' ? 'deleted' : 'modified');
@@ -215,10 +216,10 @@
 
 {#snippet sideActions(f: MergeFile, cls: string)}
     <span class={cls}>
-        <button type="button" class="yk-btn yk-btn--ghost btn-xs" onclick={(e) => (e.stopPropagation(), takeFile(f, 'incoming'))} {...tip('Accept incoming', null, f.incoming === null ? 'delete the file' : `the whole file as ${s.branch} has it`)}
+        <button type="button" class="yk-btn yk-btn--ghost btn-xs" onclick={(e) => (e.stopPropagation(), takeFile(f, 'incoming'))} {...tip('Accept incoming', null, f.incoming === null ? 'deletes the file' : 'whole file')}
             >Accept incoming</button
         >
-        <button type="button" class="yk-btn yk-btn--ghost btn-xs" onclick={(e) => (e.stopPropagation(), takeFile(f, 'mine'))} {...tip('Accept mine', null, f.mine === null ? 'leave the file out' : 'the whole file as the session has it')}
+        <button type="button" class="yk-btn yk-btn--ghost btn-xs" onclick={(e) => (e.stopPropagation(), takeFile(f, 'mine'))} {...tip('Accept mine', null, f.mine === null ? 'leaves the file out' : 'whole file')}
             >Accept mine</button
         >
     </span>
@@ -267,7 +268,7 @@
         <div class="foot">
             <span class="branch mono"><Icon name="branch" size={13} />{s.branch}</span>
             <span class="grow"></span>
-            <button type="button" class="yk-btn yk-btn--ghost btn-sm" onclick={() => s.discardMerge()} {...tip('Abort', null, 'drop this merge · git merge --abort')}>Abort</button>
+            <button type="button" class="yk-btn yk-btn--ghost btn-sm" onclick={() => s.discardMerge()} {...tip('Abort', null, 'drops this merge')}>Abort</button>
             <button
                 type="button"
                 class="yk-btn yk-btn--primary btn-sm"
@@ -302,20 +303,20 @@
             <button type="button" class="yk-icon-btn mini" onclick={() => editor?.go(-1)} {...tip('Previous change', 'Shift+F7')}><Icon name="up" size={15} /></button>
             <button type="button" class="yk-icon-btn mini" onclick={() => editor?.go(1)} {...tip('Next change', 'F7')}><Icon name="down" size={15} /></button>
             <span class="sep"></span>
-            <button type="button" class="yk-icon-btn mini" disabled={!waiting('incoming')} onclick={() => editor?.takeNonConflicting('incoming')} {...tip('Accept non-conflicting changes from incoming', null, s.branch)}
+            <button type="button" class="yk-icon-btn mini" disabled={!waiting('incoming')} onclick={() => editor?.takeNonConflicting('incoming')} {...tip('Accept non-conflicting incoming')}
                 ><Icon name="takeRight" size={15} /></button
             >
-            <button type="button" class="yk-icon-btn mini" disabled={!waiting(null)} onclick={() => editor?.takeNonConflicting()} {...tip('Accept all non-conflicting changes', null, 'from both sides')}
+            <button type="button" class="yk-icon-btn mini" disabled={!waiting(null)} onclick={() => editor?.takeNonConflicting()} {...tip('Accept all non-conflicting changes')}
                 ><Icon name="takeBoth" size={15} /></button
             >
-            <button type="button" class="yk-icon-btn mini" disabled={!waiting('mine')} onclick={() => editor?.takeNonConflicting('mine')} {...tip('Accept non-conflicting changes from mine', null, 'the session')}
+            <button type="button" class="yk-icon-btn mini" disabled={!waiting('mine')} onclick={() => editor?.takeNonConflicting('mine')} {...tip('Accept non-conflicting mine')}
                 ><Icon name="takeLeft" size={15} /></button
             >
-            <button type="button" class="yk-icon-btn mini" disabled={!simple} onclick={() => editor?.resolveSimple()} {...tip('Resolve simple conflicts', null, 'where both sides changed different words of the lines')}
+            <button type="button" class="yk-icon-btn mini" disabled={!simple} onclick={() => editor?.resolveSimple()} {...tip('Resolve simple conflicts', null, 'both sides’ words')}
                 ><Icon name="wand" size={15} /></button
             >
             <span class="sep"></span>
-            <button type="button" class="yk-icon-btn mini" onclick={close} {...tip('Close', 'Esc', 'the merge stays as it is')}><Icon name="x" size={15} /></button>
+            <button type="button" class="yk-icon-btn mini" onclick={close} {...tip('Close', 'Esc', 'keeps the merge')}><Icon name="x" size={15} /></button>
         </div>
         <div class="heads">
             <span class="head" {...tip('Incoming', null, `${s.branch} at ${short(plan.to)}`)}><span>Incoming</span><span class="mono soft">{short(plan.to)}</span>{#if file?.incoming === null}<span class="yk-chip">deleted</span>{/if}</span>
@@ -339,15 +340,25 @@
                     {@const c = changeAt(p.index)}
                     {#if c && c.sides.incoming === 'pending' && !c.edited && visible(p.incoming.top)}
                         <span class="acts-in" style:top="{p.incoming.top}px">
-                            <button type="button" class="take" onclick={() => editor?.ignore(p.index, 'incoming')} {...tip('Ignore', null, 'leave the incoming lines out')}><Icon name="x" size={12} /></button>
-                            <button type="button" class="take" onclick={() => editor?.take(p.index, 'incoming')} {...tip('Accept', null, c.sides.mine === 'applied' ? 'add the incoming lines after mine' : 'take the incoming lines')}
+                            <button type="button" class="take" onclick={() => editor?.ignore(p.index, 'incoming')} {...tip('Ignore')}><Icon name="x" size={12} /></button>
+                            <button type="button" class="take" onclick={() => editor?.take(p.index, 'incoming')} {...tip('Accept', null, c.sides.mine === 'applied' ? 'after mine' : null)}
                                 ><Icon name="takeRight" size={13} /></button
                             >
                         </span>
                     {/if}
                 {/each}
             </div>
-            <div class="pane" bind:this={hosts.result}></div>
+            <div class="pane-wrap">
+                <div class="pane" bind:this={hosts.result}></div>
+                {#each places as p (p.index)}
+                    {@const c = changeAt(p.index)}
+                    {#if c && visible(p.result.top) && simpleAt(c)}
+                        <button type="button" class="take wand" style:top="{p.result.top + 1}px" onclick={() => editor?.resolveSimple(p.index)} {...tip('Resolve simple conflict', null, 'both sides’ words')}
+                            ><Icon name="wand" size={12} /></button
+                        >
+                    {/if}
+                {/each}
+            </div>
             <div class="gutter">
                 <svg width={GAP} height={panesHeight} aria-hidden="true">
                     {#each places as p (p.index)}
@@ -361,10 +372,10 @@
                     {@const c = changeAt(p.index)}
                     {#if c && c.sides.mine === 'pending' && !c.edited && visible(p.mine.top)}
                         <span class="acts-mine" style:top="{p.mine.top}px">
-                            <button type="button" class="take" onclick={() => editor?.take(p.index, 'mine')} {...tip('Accept', null, c.sides.incoming === 'applied' ? 'add my lines after the incoming ones' : 'take my lines')}
+                            <button type="button" class="take" onclick={() => editor?.take(p.index, 'mine')} {...tip('Accept', null, c.sides.incoming === 'applied' ? 'after incoming' : null)}
                                 ><Icon name="takeLeft" size={13} /></button
                             >
-                            <button type="button" class="take" onclick={() => editor?.ignore(p.index, 'mine')} {...tip('Ignore', null, 'leave my lines out')}><Icon name="x" size={12} /></button>
+                            <button type="button" class="take" onclick={() => editor?.ignore(p.index, 'mine')} {...tip('Ignore')}><Icon name="x" size={12} /></button>
                         </span>
                     {/if}
                 {/each}
@@ -611,10 +622,20 @@
         display: flex;
         background: var(--yk-code-bg, var(--yk-surface));
     }
-    .pane {
+    .pane,
+    .pane-wrap {
         flex: 1;
         min-width: 0;
         position: relative;
+    }
+    .pane-wrap {
+        display: flex;
+    }
+    /* In the result's glyph margin, beside the conflict's first line. */
+    .wand {
+        position: absolute;
+        left: 2px;
+        z-index: 2;
     }
     .gutter {
         width: 60px;
@@ -712,32 +733,33 @@
     :global(.mg-in.mg-done) {
         background: oklch(from var(--yk-soft) l c h / 0.14);
     }
+    /* A place between two lines: a line exactly as thick as the band's end there (GAP_LINE), in the band's colour. */
     :global(.mg.mg-gap-above) {
         background: none;
-        box-shadow: inset 0 2px 0 -0.5px currentColor;
+        box-shadow: inset 0 2px 0 0 var(--gap);
     }
     :global(.mg.mg-gap-below) {
         background: none;
-        box-shadow: inset 0 -2px 0 -0.5px currentColor;
+        box-shadow: inset 0 -2px 0 0 var(--gap);
     }
     :global(.mg-gap-above.mg-modified),
     :global(.mg-gap-below.mg-modified) {
-        color: var(--yk-info);
+        --gap: oklch(from var(--yk-info) l c h / 0.24);
     }
     :global(.mg-gap-above.mg-added),
     :global(.mg-gap-below.mg-added) {
-        color: var(--yk-ok);
+        --gap: oklch(from var(--yk-ok) l c h / 0.24);
     }
     :global(.mg-gap-above.mg-deleted),
     :global(.mg-gap-below.mg-deleted) {
-        color: var(--yk-soft);
+        --gap: oklch(from var(--yk-soft) l c h / 0.24);
     }
     :global(.mg-gap-above.mg-conflict),
     :global(.mg-gap-below.mg-conflict) {
-        color: var(--yk-danger);
+        --gap: oklch(from var(--yk-danger) l c h / 0.22);
     }
     :global(.mg-gap-above.mg-done),
     :global(.mg-gap-below.mg-done) {
-        color: var(--yk-line);
+        --gap: oklch(from var(--yk-soft) l c h / 0.1);
     }
 </style>

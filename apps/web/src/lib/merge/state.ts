@@ -116,21 +116,27 @@ export function takeNonConflicting(changes: readonly Change[], text: Readonly<Re
     return { edits, changes: now };
 }
 
-/** The edits (last first) that resolve every pending conflict whose two sides changed different parts of its lines
- *  (`mergeTokens`): its lines become both sides' edits together, and both sides count as taken. Other conflicts, and
- *  every other change, stay as they are. `text` is the three texts split at `\n`. */
-export function resolveSimple(changes: readonly Change[], text: Readonly<Record<Side | 'base', readonly string[]>>): { edits: LineEdit[]; changes: Change[] } {
+/** The lines that resolve conflict `c` when its two sides changed different parts of its lines (`mergeTokens`): both
+ *  sides' edits together. Null when `c` is not a pending conflict, or its sides' edits meet. `text` is the three texts
+ *  split at `\n`. */
+export function simpleLines(c: Change, text: Readonly<Record<Side | 'base', readonly string[]>>): string[] | null {
+    if (!c.conflict || c.edited || c.sides.incoming !== 'pending' || c.sides.mine !== 'pending') return null;
+    // An empty part and a line with nothing on it read the same once joined: only parts with lines are merged.
+    if (c.base.start === c.base.end || c.incoming.start === c.incoming.end || c.mine.start === c.mine.end) return null;
+    const part = (lines: readonly string[], r: LineRange): string => lines.slice(r.start, r.end).join('\n');
+    return mergeTokens(part(text.base, c.base), part(text.incoming, c.incoming), part(text.mine, c.mine))?.split('\n') ?? null;
+}
+
+/** The edits (last first) that resolve each pending conflict `simpleLines` resolves (only change `only`, when given):
+ *  its lines become both sides' edits together, and both sides count as taken. Everything else stays as it is. */
+export function resolveSimple(changes: readonly Change[], text: Readonly<Record<Side | 'base', readonly string[]>>, only?: number): { edits: LineEdit[]; changes: Change[] } {
     let now: Change[] = [...changes];
     const edits: LineEdit[] = [];
-    const part = (lines: readonly string[], r: LineRange): string => lines.slice(r.start, r.end).join('\n');
     for (let i = now.length - 1; i >= 0; i--) {
         const c = now[i];
-        if (!c || !c.conflict || c.edited || c.sides.incoming !== 'pending' || c.sides.mine !== 'pending') continue;
-        // An empty part and a line with nothing on it read the same once joined: only parts with lines are merged.
-        if (c.base.start === c.base.end || c.incoming.start === c.incoming.end || c.mine.start === c.mine.end) continue;
-        const merged = mergeTokens(part(text.base, c.base), part(text.incoming, c.incoming), part(text.mine, c.mine));
-        if (merged === null) continue;
-        const lines = merged.split('\n');
+        if (!c || (only !== undefined && i !== only)) continue;
+        const lines = simpleLines(c, text);
+        if (lines === null) continue;
         const edit: LineEdit = { start: c.result.start, end: c.result.end, lines };
         now = shifted(now, edit.start, edit.end, lines.length, false);
         now[i] = { ...c, result: { start: c.result.start, end: c.result.start + lines.length }, sides: { incoming: 'applied', mine: 'applied' } };
