@@ -123,6 +123,9 @@ export type AppMessage =
     | { readonly type: 'print' }
     /** Asks for the shown build's PDF, to save it as a file; the frame answers with `pdf`. */
     | { readonly type: 'pdf?' }
+    /** TeX Live files (paths from its root) the last builds of the project fetched one at a time: the frame fetches
+     *  them together before its next first build. */
+    | { readonly type: 'ahead'; readonly paths: readonly string[] }
     /** For the frame at `/view`: shows `bytes`, a project file that is not text, as what they are (a PDF's pages, an
      *  image), in place of what it showed; the frame answers with `viewed`. */
     | { readonly type: 'view'; readonly bytes: Uint8Array };
@@ -152,6 +155,8 @@ export type FrameMessage =
           readonly log?: string;
           /** A Typst build's Typst Universe packages so far, each with its archive's SHA-256, for papers.lock. */
           readonly packages?: readonly { readonly namespace: string; readonly name: string; readonly version: string; readonly sha256: string }[];
+          /** The TeX Live files (paths from its root) the frame's engine has fetched one at a time so far, for `ahead`. */
+          readonly fetched?: readonly string[];
       }
     /** The engine is loading or running, for the status in the preview's bar. */
     | { readonly type: 'status'; readonly status: 'loading' | 'compiling' | 'idle' }
@@ -362,6 +367,8 @@ function appFieldsMatch(x: Record<string, unknown>): boolean {
             return true;
         case 'view':
             return isBytes(x['bytes']);
+        case 'ahead':
+            return arrayOf(x['paths'], isString);
         default:
             return false;
     }
@@ -377,7 +384,8 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
                 isNumber(x['ms']) &&
                 arrayOf(x['diagnostics'], isDiagnostic) &&
                 (x['packages'] === undefined || arrayOf(x['packages'], isPackage)) &&
-                (x['log'] === undefined || isString(x['log']))
+                (x['log'] === undefined || isString(x['log'])) &&
+                (x['fetched'] === undefined || arrayOf(x['fetched'], isString))
             );
         case 'service':
             return x['failure'] === null || isServiceFailure(x['failure']);

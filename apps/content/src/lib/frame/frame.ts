@@ -111,6 +111,9 @@ export class Frame {
             case 'theme':
                 document.documentElement.dataset['theme'] = m.dark ? 'dark' : 'light';
                 return;
+            case 'ahead':
+                if (this.#incrementalOn) this.#incremental.fetchAhead(m.paths);
+                return;
             case 'builder':
                 this.#builder = m.builder;
                 if (m.builder === 'browser') this.#schedule(0);
@@ -276,6 +279,7 @@ export class Frame {
             pages: this.#viewer.pageCount,
             ms: Math.round(out.ms),
             log: out.log.slice(-256 * 1024),
+            ...(out.fetched === undefined ? {} : { fetched: out.fetched }),
             diagnostics: out.ok
                 ? diagnostics
                 : diagnostics.some(d => d.severity === 'error')

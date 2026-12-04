@@ -17,6 +17,11 @@
     import Workbench from '#lib/shell/Workbench.svelte';
     import { LoadError, gh, loadProject, readTexts, resolveRef, type LoadedProject } from './load.ts';
 
+    /** The room's map (in its review document) of what the project's builds read that nothing fetched ahead, and how
+     *  many paths of each kind it keeps. */
+    const BUILD_READS = 'build-reads';
+    const KEPT_READS = 2000;
+
     /** A repository's branch in the editor: read it from GitHub, join its room, then show the workbench.
      *
      *  The room is not needed to work: when it cannot be reached, the project opens on documents of this page's own,
@@ -118,6 +123,17 @@
             blobs: Object.fromEntries([...p.blobs].filter(([path]) => !(path in files) && !at.texts.has(path))),
         });
         head = base ?? at.commit;
+        // What the project's builds read that nothing fetched ahead, as the room keeps it (`SessionBackend.remember`).
+        const reads = r.review.getMap<string>(BUILD_READS);
+        const keptList = (key: string): string[] => {
+            try {
+                const v: unknown = JSON.parse(reads.get(key) ?? '[]');
+                return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+            } catch {
+                return [];
+            }
+        };
+        s.ahead = keptList('tex-live');
         const source = new ReviewSource(r.text, r.review, me.login);
         source.setBase(baseFiles);
         source.addAuthors(authors);
@@ -163,6 +179,16 @@
                 const res = await gh((token) => blob(token, p.owner, p.repo, sha));
                 return new Uint8Array(await res.arrayBuffer());
             },
+            remember(texLive, project) {
+                r.review.transact(() => {
+                    for (const [key, add] of [['tex-live', texLive], ['project', project]] as const) {
+                        if (add.length === 0) continue;
+                        const now = keptList(key);
+                        const more = add.filter((x) => !now.includes(x));
+                        if (more.length > 0) reads.set(key, JSON.stringify([...now, ...more].slice(-KEPT_READS)));
+                    }
+                });
+            },
             openText(path, sha, text) {
                 if (p.access !== 'write') return s.addText(path, text);
                 // The room puts the file in for everyone at the commit it stands on, and says so (`opened`), which makes
@@ -174,6 +200,8 @@
             },
         };
         stopSync = syncReview(s, r);
+        // The project files earlier builds looked for: read now, before the build asks.
+        for (const path of keptList('project')) void s.read(path);
         // A new paper opens on its root file (the preview builds it at once).
         if (root !== null && root in files) s.openFile(root);
         room = r;

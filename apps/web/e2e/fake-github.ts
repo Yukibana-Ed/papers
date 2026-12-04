@@ -98,7 +98,23 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (path === '/user') return send(res, 200, { login, name: login === 'odon' ? 'Ödön Őry' : null, avatar_url: '' });
 
     if (path === '/graphql' && req.method === 'POST') {
-        const input = field(field(await body(req), 'variables'), 'input');
+        const asked = await body(req);
+        const query = String(field(asked, 'query'));
+        if (query.includes('object(oid:')) {
+            // Blob texts by oid (`blobTexts`), as GitHub gives them: binary when a NUL is in the first 8000 bytes.
+            const vars = field(asked, 'variables');
+            const repo = repos.get(`${String(field(vars, 'owner'))}/${String(field(vars, 'name'))}`);
+            if (repo === undefined) return send(res, 200, { data: { repository: null } });
+            const all = new Map(repo.commits.flatMap(c => [...c.files.values()].map(b => [blobSha(b), b] as const)));
+            const found: Record<string, unknown> = {};
+            for (const m of query.matchAll(/(b\d+): object\(oid: "([0-9a-f]{40})"\)/g)) {
+                const bytes = all.get(m[2] ?? '');
+                const binary = bytes !== undefined && bytes.subarray(0, 8000).includes(0);
+                found[m[1] ?? ''] = bytes === undefined ? null : { isBinary: binary, isTruncated: false, text: binary ? null : bytes.toString('utf8') };
+            }
+            return send(res, 200, { data: { repository: found } });
+        }
+        const input = field(field(asked, 'variables'), 'input');
         const branch = field(input, 'branch');
         const repo = repos.get(String(field(branch, 'repositoryNameWithOwner')));
         const head = repo?.commits.at(-1);

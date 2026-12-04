@@ -1,7 +1,7 @@
-import { GitHubError, blob, branchNames, repoInfo, tree, treeAt, type TreeEntry } from '#lib/github/api.ts';
+import { GitHubError, TEXTS_PER_CALL, blob, blobTexts, branchNames, repoInfo, tree, treeAt, type TreeEntry } from '#lib/github/api.ts';
 import { SignInNeeded, dropToken, githubToken } from '#lib/github/token.ts';
 import { sortPaths } from '#lib/model/filetree.ts';
-import { FileIndex, asText, neededFiles, scanText } from '#lib/model/needed.ts';
+import { FileIndex, MAX_TEXT, asText, neededFiles, scanText } from '#lib/model/needed.ts';
 import { findRoots, includedFiles } from '#lib/model/tex.ts';
 
 export { sortPaths };
@@ -128,21 +128,56 @@ async function readNeeded(
         for (const f of round) tried.add(f.path);
         total += round.length;
         onProgress(done, total);
-        await pool(round, 24, async f => {
-            try {
-                const r = await gh(token => blob(token, owner, repo, f.sha));
-                const bytes = new Uint8Array(await r.arrayBuffer());
-                const text = asText(bytes);
-                if (text === null) assets.set(f.path, bytes);
-                else texts.set(f.path, { text, blob: f.sha });
-            } catch (e) {
-                if (e instanceof LoadError && e.kind === 'signin') throw e;
-                unread.set(f.path, 'GitHub did not give it');
-            }
+        await readFiles(owner, repo, round, (f, got) => {
+            if (got === null) unread.set(f.path, 'GitHub did not give it');
+            else if (typeof got === 'string') texts.set(f.path, { text: got, blob: f.sha });
+            else assets.set(f.path, got);
             onProgress(++done, total);
         });
     }
     return { texts, assets, unread };
+}
+
+/** How many GraphQL calls for texts are in flight at most. */
+const TEXT_CALLS_AT_ONCE = 4;
+
+/** Reads `files` of `owner/repo`, giving each to `got`: its text when it is text (`asText`), else its bytes, or null
+ *  when GitHub did not give it. Texts come a hundred to a GraphQL call (measured 2026-12-04: 300 files in 0.6 to 1.5 s,
+ *  against 3.6 to 4 s for REST 24 at a time); a file that call does not give as text (binary, cut short, another
+ *  encoding, larger than `MAX_TEXT`, or the call failed) comes through REST, 24 at a time. Rethrows a sign-in
+ *  `LoadError`. */
+async function readFiles(owner: string, repo: string, files: readonly TreeEntry[], got: (f: TreeEntry, contents: string | Uint8Array | null) => void): Promise<void> {
+    const rest = new Map(files.map(f => [f.sha, f]));
+    const small = files.filter(f => f.size <= MAX_TEXT);
+    const calls: TreeEntry[][] = [];
+    for (let i = 0; i < small.length; i += TEXTS_PER_CALL) calls.push(small.slice(i, i + TEXTS_PER_CALL));
+    await pool(calls, TEXT_CALLS_AT_ONCE, async call => {
+        let texts: Map<string, string>;
+        try {
+            texts = await gh(token => blobTexts(token, owner, repo, [...new Set(call.map(f => f.sha))]));
+        } catch (e) {
+            if (e instanceof LoadError && e.kind === 'signin') throw e;
+            return;
+        }
+        for (const f of call) {
+            const text = texts.get(f.sha);
+            // GitHub's test for text is not ours: a text with a NUL early on, say, is held as bytes.
+            if (text === undefined || asText(new TextEncoder().encode(text)) === null) continue;
+            rest.delete(f.sha);
+            got(f, text);
+        }
+    });
+    const left = files.filter(f => rest.has(f.sha));
+    await pool(left, 24, async f => {
+        try {
+            const r = await gh(token => blob(token, owner, repo, f.sha));
+            const bytes = new Uint8Array(await r.arrayBuffer());
+            got(f, asText(bytes) ?? bytes);
+        } catch (e) {
+            if (e instanceof LoadError && e.kind === 'signin') throw e;
+            got(f, null);
+        }
+    });
 }
 
 /** The texts of the files `paths` at commit `commit` of `owner/repo`: the files that are there and are text. */
@@ -150,13 +185,12 @@ export async function readTexts(owner: string, repo: string, commit: string, pat
     const t = await gh(token => treeAt(token, owner, repo, commit));
     const want = new Set(paths);
     const out = new Map<string, { text: string; blob: string }>();
-    await pool(
+    await readFiles(
+        owner,
+        repo,
         t.files.filter(f => want.has(f.path)),
-        24,
-        async f => {
-            const r = await gh(token => blob(token, owner, repo, f.sha));
-            const text = asText(new Uint8Array(await r.arrayBuffer()));
-            if (text !== null) out.set(f.path, { text, blob: f.sha });
+        (f, got) => {
+            if (typeof got === 'string') out.set(f.path, { text: got, blob: f.sha });
         },
     );
     return out;

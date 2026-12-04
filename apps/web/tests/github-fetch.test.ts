@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { githubFetch, retryDelay } from '#lib/github/api.ts';
+import { blobTexts, gitBlobSha, githubFetch, retryDelay } from '#lib/github/api.ts';
 
 const res = (status: number, headers: Record<string, string> = {}): Response => new Response(status === 204 ? null : '{}', { status, headers });
 
@@ -54,5 +54,27 @@ describe('githubFetch', () => {
             }),
         );
         expect((await githubFetch('https://api.github.com/x', {}, async () => {})).status).toBe(200);
+    });
+});
+
+describe('blobTexts', () => {
+    it('gives the texts GitHub gives whose bytes are the blob, and leaves the rest to REST', async () => {
+        const enc = new TextEncoder();
+        const plain = await gitBlobSha(enc.encode('Hello.\n'));
+        // Latin-1 bytes, which GitHub hands back decoded otherwise.
+        const latin = await gitBlobSha(new Uint8Array([0x63, 0x61, 0x66, 0xe9, 0x0a]));
+        const image = 'b'.repeat(40);
+        const long = 'c'.repeat(40);
+        const repository = {
+            b0: { isBinary: false, isTruncated: false, text: 'Hello.\n' },
+            b1: { isBinary: false, isTruncated: false, text: 'caf\uFFFD\n' },
+            b2: { isBinary: true, isTruncated: false, text: null },
+            b3: { isBinary: false, isTruncated: true, text: 'cut' },
+        };
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async () => new Response(JSON.stringify({ data: { repository } }), { status: 200 })),
+        );
+        expect(await blobTexts('t', 'o', 'r', [plain, latin, image, long])).toEqual(new Map([[plain, 'Hello.\n']]));
     });
 });

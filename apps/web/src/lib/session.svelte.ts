@@ -8,7 +8,10 @@ import { MAX_SCALE, MIN_SCALE, type Zoom } from '@yukibana/papers-frame-protocol
 import { parentOf, sortPaths, within } from '#lib/model/filetree.ts';
 import type { RoomTree } from '#lib/room/tree.svelte.ts';
 import { SvelteMap } from 'svelte/reactivity';
-import { asText } from '#lib/model/needed.ts';
+import { FileIndex, asText, folderOf, lookUp, missingName } from '#lib/model/needed.ts';
+import { gitBlobSha } from '#lib/github/api.ts';
+
+export { gitBlobSha };
 
 /** The data a session starts from: a repository at a branch, and its room. */
 export interface SessionSeed {
@@ -76,6 +79,10 @@ export interface SessionBackend {
      *  session as a text file: for everyone, through the room, where the user may write; else here only
      *  (`Session.addText`). */
     openText(path: string, sha: string, text: string): void;
+    /** Keeps, with the project, files its builds read that nothing fetched ahead: TeX Live files the engine fetched one
+     *  at a time (`texLive`, from TeX Live's root) and project files read when a build looked for them (`project`). A
+     *  first build elsewhere fetches them all at once (`Session.ahead`, `Session.remembered`). */
+    remember(texLive: readonly string[], project: readonly string[]): void;
 }
 
 export interface FileChange {
@@ -120,16 +127,6 @@ const short = (f: string): string => f.split('/').pop() ?? f;
 
 /** The largest upload taken at all. */
 const MAX_FILE_UPLOAD = 10 * 1024 * 1024;
-
-/** The git blob SHA of `bytes`, as git computes it: SHA-1 of `blob <length>\0` and the bytes. */
-export async function gitBlobSha(bytes: Uint8Array): Promise<string> {
-    const head = new TextEncoder().encode(`blob ${bytes.length}\0`);
-    const all = new Uint8Array(head.length + bytes.length);
-    all.set(head);
-    all.set(bytes, head.length);
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-1', all));
-    return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
-}
 
 /** The folders `path` is in. */
 const parentsOf = (path: string): string[] => {
@@ -721,6 +718,38 @@ export class Session {
         })();
         this.#reading.set(sha, run);
         return run;
+    }
+
+    /** TeX Live files the project's builds read that nothing fetched ahead (`SessionBackend.remember`): the preview
+     *  fetches them together before its first build. */
+    ahead: readonly string[] = $state.raw([]);
+
+    /** Keeps `fetched`, the TeX Live files a build fetched one at a time, with the project, where it may. */
+    rememberFetched(fetched: readonly string[]): void {
+        const added = fetched.filter(p => !this.ahead.includes(p));
+        if (added.length === 0 || this.readOnly) return;
+        this.ahead = [...this.ahead, ...added];
+        this.backend?.remember(added, []);
+    }
+
+    /** Reads the tree's files that `diagnostics`, a build's, say it could not find (`missingName`), looked up from the
+     *  document's folder and the top. Returns whether it started reading any: the build then runs again when they come,
+     *  going on from just before it looked for them. */
+    readMissing(diagnostics: readonly Pick<Reported, 'message'>[]): boolean {
+        const index = new FileIndex(this.otherTree.keys());
+        const bases = [folderOf(this.root), []];
+        const reads: string[] = [];
+        for (const d of diagnostics) {
+            const name = missingName(d.message);
+            if (name === null) continue;
+            for (const path of lookUp(name, bases, index)) {
+                const sha = this.otherTree.get(path) ?? '';
+                if (!this.#bytes.has(sha) && !(path in this.unread)) reads.push(path);
+            }
+        }
+        for (const path of reads) void this.read(path);
+        if (reads.length > 0 && !this.readOnly) this.backend?.remember([], reads);
+        return reads.length > 0;
     }
 
     /** Takes `text` as the committed text of `path`, which the session has just come to hold as text (opened by

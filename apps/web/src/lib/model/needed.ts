@@ -87,7 +87,7 @@ export class FileIndex {
 }
 
 /** The folders of `file`, `path` split at `/` without its last part. */
-function folderOf(file: string): string[] {
+export function folderOf(file: string): string[] {
     return file.split('/').slice(0, -1);
 }
 
@@ -96,12 +96,23 @@ function folderOf(file: string): string[] {
  *  (`\includegraphics{plot}` reads `plot.pdf`). Never `file` itself. */
 export function referenced(file: string, source: string, index: FileIndex, bases: readonly (readonly string[])[] = [folderOf(file), []]): string[] {
     const out = new Set<string>();
-    for (const w of names(source)) {
-        const parts = w.split('/');
-        const candidates = w.startsWith('/') ? [normalize(parts)] : bases.map(b => normalize([...b, ...parts]));
-        for (const c of candidates) if (c !== null && c !== '') for (const f of index.files(c)) if (f !== file) out.add(f);
-    }
+    for (const w of names(source)) for (const f of lookUp(w, bases, index)) if (f !== file) out.add(f);
     return [...out];
+}
+
+/** The files of `index` that `name` names: taken as a path relative to each folder of `bases` (an absolute one, from
+ *  the top), as it is or with any extension added. */
+export function lookUp(name: string, bases: readonly (readonly string[])[], index: FileIndex): string[] {
+    const parts = name.split('/');
+    const out: string[] = [];
+    for (const c of name.startsWith('/') ? [normalize(parts)] : bases.map(b => normalize([...b, ...parts]))) if (c !== null && c !== '') out.push(...index.files(c));
+    return out;
+}
+
+/** The file a build's message says it could not find (TeX's "File `x' not found", Typst's "file not found (searched
+ *  at /x)"), as the build named it; null for any other message. */
+export function missingName(message: string): string | null {
+    return /File `([^']+)' not found/.exec(message)?.[1] ?? /file not found \(searched at ([^)]+)\)/.exec(message)?.[1] ?? null;
 }
 
 /** The folders of `index` that `source`, the text of the file at `file`, names (as `\graphicspath` does), relative to

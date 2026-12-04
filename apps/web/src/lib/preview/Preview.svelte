@@ -48,6 +48,10 @@
     function handle(m: FrameMessage): void {
         switch (m.type) {
             case 'built':
+                // A build that looked for files of the project not read yet: they are read, and it runs again; a build
+                // that failed for them is not shown meanwhile.
+                if (m.fetched !== undefined) session.rememberFetched(m.fetched.map(String));
+                if (session.readMissing(m.diagnostics.map((d) => ({ message: String(d.message) }))) && !m.ok) break;
                 session.acceptBuild({
                     status: 'idle',
                     ok: m.ok,
@@ -133,6 +137,7 @@
         sent = { ...session.assets, ...session.files };
         // Before the project, whose build it decides.
         client.send({ type: 'incremental', on: buildSettings.incremental });
+        client.send({ type: 'ahead', paths: [...session.ahead] });
         client.send({ type: 'project', files: { ...sent }, root: session.root, engine });
         client.send({ type: 'theme', dark: session.dark });
         client.send({ type: 'zoom', zoom: session.zoom });
@@ -169,6 +174,12 @@
         if (!changes.length || !client) return;
         sent = { ...now };
         client.send({ type: 'files', changes });
+    });
+
+    // What the project's earlier builds read, as soon as the room says (the frame fetches each path once).
+    $effect(() => {
+        const paths = session.ahead;
+        if (paths.length > 0) client?.send({ type: 'ahead', paths: [...paths] });
     });
 
     $effect(() => {

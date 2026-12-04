@@ -166,6 +166,48 @@ export async function blob(token: string, owner: string, repo: string, sha: stri
     return r;
 }
 
+/** The git blob SHA of `bytes`, as git computes it: SHA-1 of `blob <length>\0` and the bytes. */
+export async function gitBlobSha(bytes: Uint8Array): Promise<string> {
+    const head = new TextEncoder().encode(`blob ${bytes.length}\0`);
+    const all = new Uint8Array(head.length + bytes.length);
+    all.set(head);
+    all.set(bytes, head.length);
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-1', all));
+    return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** How many blobs one GraphQL call asks for at most (cost 1 per 100). */
+export const TEXTS_PER_CALL = 100;
+
+/** The texts of blobs `shas` (at most `TEXTS_PER_CALL`) of `owner/repo`, in one GraphQL call: sha → text, for each blob
+ *  GitHub gives as text whose UTF-8 bytes are the blob's own (its git SHA checked), so a text here is the file exactly.
+ *  A blob GitHub takes for binary, cuts short, or gives as other bytes (another encoding) is not in the result: read
+ *  it with `blob`. Throws a `GitHubError` when the call fails as a whole. */
+export async function blobTexts(token: string, owner: string, repo: string, shas: readonly string[]): Promise<Map<string, string>> {
+    if (shas.length > TEXTS_PER_CALL || shas.some(s => !/^[0-9a-f]{40}$/.test(s))) throw new GitHubError(400, 'Invalid blobs');
+    const fields = shas.map((s, i) => `b${i}: object(oid: "${s}") { ... on Blob { isBinary isTruncated text } }`).join(' ');
+    const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`;
+    const [o, n] = repoPath(owner, repo).split('/');
+    const r = await json<{ data?: { repository?: Record<string, { isBinary?: boolean; isTruncated?: boolean; text?: string | null } | null> | null } }>(
+        await githubFetch(`${API}/graphql`, {
+            method: 'POST',
+            headers: { ...headers(token), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query, variables: { owner: o, name: n } }),
+        }),
+    );
+    const found = r.data?.repository;
+    if (!found) throw new GitHubError(404, 'Not found');
+    const out = new Map<string, string>();
+    await Promise.all(
+        shas.map(async (sha, i) => {
+            const b = found[`b${i}`];
+            if (!b || b.isBinary !== false || b.isTruncated !== false || typeof b.text !== 'string') return;
+            if ((await gitBlobSha(new TextEncoder().encode(b.text))) === sha) out.set(sha, b.text);
+        }),
+    );
+    return out;
+}
+
 /** A `Co-authored-by` trailer for GitHub user `login` (`name` shown), with the noreply address GitHub links to the
  *  account: `<id>+<login>@users.noreply.github.com`, the id read from GitHub. Without the id (the lookup failed) the
  *  older `<login>@users.noreply.github.com`, which GitHub still links for most accounts. */

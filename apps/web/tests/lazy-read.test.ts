@@ -50,6 +50,7 @@ function session(): { s: Session; sync: () => void; openText: ReturnType<typeof 
         upload: vi.fn(),
         settled: vi.fn(),
         openText,
+        remember: vi.fn(),
     };
     s.backend = backend;
     return { s, sync, openText };

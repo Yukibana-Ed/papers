@@ -111,3 +111,17 @@ test('every file of a repository opens as what it is: text in the editor, images
     await page.locator('.filelist .row-btn', { hasText: 'main.tex' }).click();
     await expect(page.locator('.file-view')).toHaveCount(0);
 });
+
+/** A file no source names plainly (a path a macro builds) is read when the build looks for it, and the build goes on. */
+test('a file the build looks for is read then, and the document builds', async ({ page }) => {
+    test.skip(!process.env['E2E_ENGINE'], 'needs the real TeX engine (E2E_ENGINE=1)');
+    const repo = `ada/missing-${Math.random().toString(36).slice(2, 10)}`;
+    await makeRepo(repo, {
+        'paper/main.tex': '\\documentclass{article}\n\\newcommand\\piece[1]{\\input{parts/#1}}\n\\begin{document}\nHello.\n\\piece{body}\n\\end{document}\n',
+        'paper/parts/body.tex': 'Body from a macro path.\n',
+    });
+    await signedInToFake(page, 'ada');
+    await page.goto(`/p/${repo}`);
+    await expect(page.frameLocator('.pv-frame').locator('.textLayer').first()).toContainText('Body from a macro path.', { timeout: 120_000 });
+    await expect(page.locator('.pv-count.sev-error')).toHaveCount(0);
+});
