@@ -3,6 +3,7 @@ import { addReply, findComment, isShown, setResolved, withDeleted, withEdited, w
 import type { Anchor, Branch, Commit, Cursor, Lines, PlacedSuggestion, Presence, Thread, User } from '#lib/model/types.ts';
 import { committedText, revertedText, reviewFile, textRuns, type FileReview } from '#lib/review/model.ts';
 import type { ReviewSource } from '#lib/review/source.svelte.ts';
+import type { MergePlan, Upstream } from '#lib/merge/model.svelte.ts';
 import { countProblems, mergeProblems, type Problem, type ProblemSource, type Reported } from '#lib/problems/model.ts';
 import { MAX_SCALE, MIN_SCALE, type Zoom } from '@yukibana/papers-frame-protocol';
 
@@ -47,6 +48,12 @@ export interface SessionBackend {
     /** The bytes of `path`, a file of the repository the session does not hold (`otherFiles`, `unread`), as the branch
      *  had it when the session started; throws when GitHub does not give it. */
     read(path: string): Promise<Uint8Array>;
+    /** Reads the branch's new head (`Session.upstream`) and makes the merge of it into the session, for the person to
+     *  decide in the merge window; throws with a message to show when it cannot. */
+    prepareMerge(): Promise<MergePlan>;
+    /** Applies `plan`, every file of it decided, to the session for everyone, and makes its new head the session's
+     *  head; throws with a message to show when it cannot. */
+    applyMerge(plan: MergePlan): Promise<void>;
 }
 
 export interface FileChange {
@@ -112,7 +119,12 @@ export class Session {
         return this.seed.otherFiles ?? [];
     }
     get assets(): Readonly<Record<string, Uint8Array>> {
-        return this.seed.assets ?? {};
+        return this.#assets;
+    }
+    #assets = $state.raw<Readonly<Record<string, Uint8Array>>>({});
+    /** Takes the build inputs that are not text as a new head has them. */
+    setAssets(assets: Readonly<Record<string, Uint8Array>>): void {
+        this.#assets = assets;
     }
 
     files = $state<Record<string, string>>({});
@@ -194,6 +206,7 @@ export class Session {
 
     constructor(private readonly seed: SessionSeed) {
         this.readOnly = seed.access === 'comment';
+        this.#assets = seed.assets ?? {};
         this.files = { ...seed.files };
         this.base = { ...seed.base };
         this.branches = { ...seed.branches };
@@ -528,6 +541,70 @@ export class Session {
         this.commits.unshift({ hash: hash.slice(0, 7), author: '', when: 'just now', msg: '' });
         this.base = { ...this.base, ...Object.fromEntries(files.map(f => [f.path, f.text])) };
         this.source?.setBase(files);
+    }
+
+    // --- the branch moving on GitHub -----------------------------------------------------------------------------------
+
+    /** Where the branch went on GitHub, when it is not the session's head any more; null while it is. */
+    upstream = $state<Upstream | null>(null);
+    /** The merge of `upstream` into the session, from the moment it is asked for until it is applied; kept while its
+     *  window is closed, so that what was decided stays. */
+    merge = $state.raw<MergePlan | null>(null);
+    /** Whether the merge window is open. */
+    mergeOpen = $state(false);
+    /** Whether the merge is being read from GitHub, or applied. */
+    updating = $state(false);
+
+    /** Opens the merge window: on the merge under way, or on a new one of `upstream`, read from GitHub first. */
+    async openMerge(): Promise<void> {
+        if (this.merge) {
+            this.mergeOpen = true;
+            return;
+        }
+        if (!this.upstream || !this.backend || this.updating || this.readOnly) return;
+        this.updating = true;
+        try {
+            this.merge = await this.backend.prepareMerge();
+            this.mergeOpen = true;
+        } catch (e) {
+            this.flash(e instanceof Error ? e.message : 'Could not read the branch');
+        } finally {
+            this.updating = false;
+        }
+    }
+
+    /** Applies the merge, once every file of it is decided, and closes its window. */
+    async applyMerge(): Promise<void> {
+        const plan = this.merge;
+        if (!plan || plan.left > 0 || !this.backend || this.updating) return;
+        this.updating = true;
+        try {
+            await this.backend.applyMerge(plan);
+            this.merge = null;
+            this.mergeOpen = false;
+        } catch (e) {
+            this.flash(e instanceof Error ? e.message : 'Could not apply the merge');
+        } finally {
+            this.updating = false;
+        }
+    }
+
+    /** Drops the merge under way, and what was decided in it. */
+    discardMerge(): void {
+        this.merge = null;
+        this.mergeOpen = false;
+    }
+
+    /** The branch is at `upstream` on GitHub now (null: at the session's head). A newer push keeps the merge under way
+     *  (applied, it leaves the newer commits to merge next); the session's head moving away from where the merge
+     *  started (someone else in the room applied one) drops it, and says so. */
+    setUpstream(upstream: Upstream | null, head: string): void {
+        this.upstream = upstream;
+        if (this.merge && this.merge.from !== head && !this.updating) {
+            this.merge = null;
+            this.mergeOpen = false;
+            this.flash('Someone else merged the branch');
+        }
     }
 
     /** Makes `user` known to the session, unless someone with their id already is. */

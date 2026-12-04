@@ -1,0 +1,668 @@
+<script lang="ts">
+    import Icon from '#lib/ui/Icon.svelte';
+    import { dialogFocus } from '#lib/ui/focus.ts';
+    import { tip } from '#lib/ui/tooltip.ts';
+    import type { Session } from '#lib/session.svelte.ts';
+    import type { MergeFile, MergePlan } from './model.svelte.ts';
+    import { kindOf, resolved, type Change, type Side } from './state.ts';
+    import type { Pane, Place, ThreeWay } from './three-way.ts';
+
+    /** The merge window: the files the branch's new head changed on the left, each to take from one side or to open,
+     *  and the three-way merge editor of the open file on the right (incoming, result, mine). Apply makes the results
+     *  the session's once every file is decided; closing keeps the merge as it is for later. */
+    let { session: s, plan }: { session: Session; plan: MergePlan } = $props();
+
+    const SIDE = 300;
+    const SIDE_MIN = 220;
+    const SIDE_MAX = 560;
+    const GAP = 34;
+    let side = $state(clampSide(Number(readPref('papers.merge.side')) || SIDE));
+    let hosts = $state<Partial<Record<Pane, HTMLElement>>>({});
+    let editor = $state.raw<ThreeWay | null>(null);
+    let places = $state.raw<readonly Place[]>([]);
+    let panesHeight = $state(0);
+
+    const file = $derived<MergeFile | undefined>(plan.file(plan.current));
+    const short = (sha: string): string => sha.slice(0, 7);
+
+    function readPref(key: string): string | null {
+        try {
+            return localStorage.getItem(key);
+        } catch {
+            return null;
+        }
+    }
+    function writePref(key: string, value: string): void {
+        try {
+            localStorage.setItem(key, value);
+        } catch {
+            // A remembered width is a convenience.
+        }
+    }
+    function clampSide(w: number): number {
+        return Math.round(Math.max(SIDE_MIN, Math.min(SIDE_MAX, w)));
+    }
+
+    $effect(() => {
+        const h = hosts;
+        if (!h.incoming || !h.result || !h.mine) return;
+        const els = { incoming: h.incoming, result: h.result, mine: h.mine };
+        let gone = false;
+        let made: ThreeWay | null = null;
+        void import('./three-way.ts').then(({ ThreeWay }) => {
+            if (gone) return;
+            made = new ThreeWay(els, { places: (p) => (places = p) });
+            editor = made;
+        });
+        return () => {
+            gone = true;
+            made?.dispose();
+            editor = null;
+        };
+    });
+
+    $effect(() => {
+        const f = file;
+        if (editor && f) editor.show(f);
+    });
+
+    function open(path: string): void {
+        plan.current = path;
+    }
+    function close(): void {
+        s.mergeOpen = false;
+    }
+    function takeFile(f: MergeFile, from: Side): void {
+        open(f.path);
+        // `show` runs from the effect; the file's models must be shown before the whole result is replaced.
+        editor?.show(f);
+        editor?.takeAll(from);
+    }
+
+    function onKey(e: KeyboardEvent): void {
+        const inEditor = e.target instanceof Element && e.target.closest('.monaco-editor') !== null;
+        if (e.key === 'Escape' && !inEditor) {
+            e.preventDefault();
+            close();
+        } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            void s.applyMerge();
+        } else if (!inEditor && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+            e.preventDefault();
+            if (e.shiftKey) editor?.redo();
+            else editor?.undo();
+        } else if (!inEditor && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+            e.preventDefault();
+            editor?.redo();
+        } else if (e.key === 'F7') {
+            e.preventDefault();
+            editor?.go(e.shiftKey ? -1 : 1);
+        }
+    }
+    function onRowKey(e: KeyboardEvent, path: string): void {
+        const row = e.currentTarget;
+        if (!(row instanceof HTMLElement) || e.target !== row) return;
+        const rows = [...(row.parentElement?.querySelectorAll<HTMLElement>('.row') ?? [])];
+        const i = rows.indexOf(row);
+        if (e.key === 'ArrowDown') rows[i + 1]?.focus();
+        else if (e.key === 'ArrowUp') rows[i - 1]?.focus();
+        else if (e.key === 'Enter') open(path);
+        else return;
+        e.preventDefault();
+    }
+
+    // --- the divider of the side list ----------------------------------------------------------------------------
+
+    function setSide(w: number): void {
+        side = clampSide(w);
+        writePref('papers.merge.side', String(side));
+    }
+    function onResizeDown(e: PointerEvent): void {
+        const handle = e.currentTarget;
+        if (!(handle instanceof HTMLElement)) return;
+        e.preventDefault();
+        handle.setPointerCapture(e.pointerId);
+        const left = handle.previousElementSibling?.getBoundingClientRect().left ?? 0;
+        const move = (ev: PointerEvent): void => setSide(ev.clientX - left);
+        const up = (): void => {
+            handle.removeEventListener('pointermove', move);
+            handle.removeEventListener('pointerup', up);
+            document.body.classList.remove('resizing');
+        };
+        document.body.classList.add('resizing');
+        handle.addEventListener('pointermove', move);
+        handle.addEventListener('pointerup', up);
+    }
+    function onResizeKey(e: KeyboardEvent): void {
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+        e.preventDefault();
+        setSide(side + (e.key === 'ArrowLeft' ? -16 : 16));
+    }
+
+    // --- the bands between the panes ---------------------------------------------------------------------------------
+
+    /** The band joining a change's lines in two panes, across the gap between them. */
+    function band(a: { top: number; bottom: number }, b: { top: number; bottom: number }): string {
+        const m = GAP / 2;
+        return `M0 ${a.top} C${m} ${a.top} ${m} ${b.top} ${GAP} ${b.top} L${GAP} ${b.bottom} C${m} ${b.bottom} ${m} ${a.bottom} 0 ${a.bottom} Z`;
+    }
+    const visible = (y: number): boolean => y >= -4 && y <= panesHeight - 16;
+    const changeAt = (i: number): Change | undefined => file?.changes[i];
+
+    const letter = (k: ReturnType<MergeFile['kind']>): string => (k === 'added' ? 'A' : k === 'deleted' ? 'D' : k === 'modified' ? 'M' : '');
+    const kindName = (k: ReturnType<MergeFile['kind']>): string => (k === 'added' ? 'added' : k === 'deleted' ? 'deleted' : 'modified');
+</script>
+
+{#snippet path(f: string)}
+    {@const i = f.lastIndexOf('/')}
+    {#if i >= 0}<span class="dir">{f.slice(0, i + 1)}</span>{/if}<span class="name">{f.slice(i + 1)}</span>
+{/snippet}
+
+{#snippet sideActions(f: MergeFile, cls: string)}
+    <span class={cls}>
+        <button type="button" class="yk-icon-btn mini" onclick={(e) => (e.stopPropagation(), takeFile(f, 'incoming'))} {...tip('Accept incoming', null, f.incoming === null ? 'delete the file' : `the file as ${s.branch} has it`)}
+            ><Icon name="takeRight" size={15} /></button
+        >
+        <button type="button" class="yk-icon-btn mini" onclick={(e) => (e.stopPropagation(), takeFile(f, 'mine'))} {...tip('Accept mine', null, f.mine === null ? 'leave the file out' : 'the file as the session has it')}
+            ><Icon name="takeLeft" size={15} /></button
+        >
+    </span>
+{/snippet}
+
+<div class="merge-scrim"></div>
+<div class="popover merge-pop" role="dialog" aria-label="Merge" tabindex="-1" {@attach dialogFocus} onkeydown={onKey}>
+    <div class="side" style:width="{side}px">
+        <div class="list-head">
+            <Icon name="update" size={14} />
+            <span>Merge</span>
+            <span class="mono" {...tip(`Incoming ${short(plan.to)}`, null, `${s.branch} on GitHub`)}>{short(plan.to)}</span>
+            {#if plan.status !== 'ahead'}<span class="yk-chip yk-chip--yellow" {...tip('Rewritten', null, `merged from ${short(plan.from)}'s common commit`)}>rewritten</span>{/if}
+            <span class="grow"></span>
+            <span class="mono soft">{plan.files.length}</span>
+        </div>
+        <ul class="list" role="listbox" aria-label="Files">
+            {#each plan.files as f (f.path)}
+                {@const k = f.kind('incoming')}
+                {@const mineChanged = f.kind('mine') !== null}
+                <li
+                    class="row"
+                    class:yk-tint={plan.current === f.path}
+                    class:deleted={f.incoming === null}
+                    role="option"
+                    tabindex="-1"
+                    aria-selected={plan.current === f.path}
+                    onclick={() => open(f.path)}
+                    onkeydown={(e) => onRowKey(e, f.path)}
+                    {...tip(f.path, 'Enter', mineChanged ? `${kindName(k)} in ${s.branch} and in the session` : `${kindName(k)} in ${s.branch}`)}
+                >
+                    <span class="st st-{letter(k)}">{letter(k)}</span>
+                    <span class="path">{@render path(f.path)}</span>
+                    {#if f.done}
+                        <span class="ok"><Icon name="check" size={13} /></span>
+                    {:else}
+                        <span class="nums">
+                            {#if f.conflicts}<span class="d">{f.conflicts}</span>{/if}
+                            {#if f.left - f.conflicts}<span class="soft">{f.left - f.conflicts}</span>{/if}
+                        </span>
+                    {/if}
+                    {@render sideActions(f, 'acts')}
+                </li>
+            {/each}
+        </ul>
+        <div class="foot">
+            <span class="branch mono"><Icon name="branch" size={13} />{s.branch}</span>
+            <span class="grow"></span>
+            <button type="button" class="yk-btn yk-btn--ghost btn-sm" onclick={() => s.discardMerge()} {...tip('Abort', null, 'drop this merge · git merge --abort')}>Abort</button>
+            <button
+                type="button"
+                class="yk-btn yk-btn--primary btn-sm"
+                disabled={plan.left > 0 || s.updating}
+                onclick={() => void s.applyMerge()}
+                {...tip('Apply', 'Ctrl+Enter', plan.left > 0 ? `${plan.left} change${plan.left === 1 ? '' : 's'} left` : `the session moves to ${short(plan.to)}`)}>Apply</button
+            >
+        </div>
+    </div>
+    <!-- A focusable separator is a widget: the arrow keys move it. -->
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+    <div
+        class="resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-valuenow={side}
+        aria-valuemin={SIDE_MIN}
+        aria-valuemax={SIDE_MAX}
+        tabindex="0"
+        onpointerdown={onResizeDown}
+        ondblclick={() => setSide(SIDE)}
+        onkeydown={onResizeKey}
+        {...tip('Resize', '← →', 'double-click resets')}
+    ></div>
+    <div class="main">
+        <div class="bar">
+            {#if file}
+                <span class="fname">{@render path(file.path)}</span>
+                {#if file.left}<span class="soft mono">{file.left} left</span>{/if}
+            {/if}
+            <span class="grow"></span>
+            <button type="button" class="yk-icon-btn mini" onclick={() => editor?.go(-1)} {...tip('Previous change', 'Shift+F7')}><Icon name="up" size={15} /></button>
+            <button type="button" class="yk-icon-btn mini" onclick={() => editor?.go(1)} {...tip('Next change', 'F7')}><Icon name="down" size={15} /></button>
+            <button type="button" class="yk-icon-btn mini" disabled={!file || file.changes.every((c) => c.conflict || resolved(c))} onclick={() => editor?.takeNonConflicting()} {...tip('Apply non-conflicting changes', null, 'from both sides')}
+                ><Icon name="wand" size={15} /></button
+            >
+            <span class="sep"></span>
+            <button type="button" class="yk-icon-btn mini" onclick={close} {...tip('Close', 'Esc', 'the merge stays as it is')}><Icon name="x" size={15} /></button>
+        </div>
+        <div class="heads">
+            <span class="head" {...tip('Incoming', null, `${s.branch} at ${short(plan.to)}`)}><span>Incoming</span><span class="mono soft">{short(plan.to)}</span>{#if file?.incoming === null}<span class="yk-chip">deleted</span>{/if}</span>
+            <span class="gap"></span>
+            <span class="head" {...tip('Result', null, 'what the session will hold')}><span>Result</span></span>
+            <span class="gap"></span>
+            <span class="head" {...tip('Mine', null, 'the session, with what is not committed')}><span>Mine</span><span class="mono soft">{short(plan.from)}</span>{#if file?.mine === null}<span class="yk-chip">absent</span>{/if}</span>
+        </div>
+        <div class="panes" bind:clientHeight={panesHeight}>
+            <div class="pane" bind:this={hosts.incoming}></div>
+            <div class="gutter">
+                <svg width={GAP} height={panesHeight} aria-hidden="true">
+                    {#each places as p (p.index)}
+                        {@const c = changeAt(p.index)}
+                        {#if c && c.sides.incoming !== 'none'}
+                            <path d={band(p.incoming, p.result)} class="band mg-{kindOf(c, 'incoming')}" class:done={c.sides.incoming !== 'pending' || c.edited} />
+                        {/if}
+                    {/each}
+                </svg>
+                {#each places as p (p.index)}
+                    {@const c = changeAt(p.index)}
+                    {#if c && c.sides.incoming === 'pending' && !c.edited && visible(p.incoming.top)}
+                        <span class="acts-in" style:top="{p.incoming.top}px">
+                            <button type="button" class="take" onclick={() => editor?.take(p.index, 'incoming')} {...tip('Accept', null, c.sides.mine === 'applied' ? 'add the incoming lines after mine' : 'take the incoming lines')}
+                                ><Icon name="takeRight" size={13} /></button
+                            >
+                            <button type="button" class="take" onclick={() => editor?.ignore(p.index, 'incoming')} {...tip('Ignore', null, 'leave the incoming lines out')}><Icon name="x" size={12} /></button>
+                        </span>
+                    {/if}
+                {/each}
+            </div>
+            <div class="pane" bind:this={hosts.result}></div>
+            <div class="gutter">
+                <svg width={GAP} height={panesHeight} aria-hidden="true">
+                    {#each places as p (p.index)}
+                        {@const c = changeAt(p.index)}
+                        {#if c && c.sides.mine !== 'none'}
+                            <path d={band(p.result, p.mine)} class="band mg-{kindOf(c, 'mine')}" class:done={c.sides.mine !== 'pending' || c.edited} />
+                        {/if}
+                    {/each}
+                </svg>
+                {#each places as p (p.index)}
+                    {@const c = changeAt(p.index)}
+                    {#if c && c.sides.mine === 'pending' && !c.edited && visible(p.mine.top)}
+                        <span class="acts-mine" style:top="{p.mine.top}px">
+                            <button type="button" class="take" onclick={() => editor?.ignore(p.index, 'mine')} {...tip('Ignore', null, 'leave my lines out')}><Icon name="x" size={12} /></button>
+                            <button type="button" class="take" onclick={() => editor?.take(p.index, 'mine')} {...tip('Accept', null, c.sides.incoming === 'applied' ? 'add my lines after the incoming ones' : 'take my lines')}
+                                ><Icon name="takeLeft" size={13} /></button
+                            >
+                        </span>
+                    {/if}
+                {/each}
+            </div>
+            <div class="pane" bind:this={hosts.mine}></div>
+        </div>
+    </div>
+</div>
+
+<style>
+    .merge-scrim {
+        position: fixed;
+        inset: 0;
+        background: oklch(from var(--yk-ink) l c h / 0.16);
+        z-index: 45;
+        animation: fade-in var(--yk-motion-fast) var(--yk-motion-ease);
+    }
+    .merge-pop {
+        position: fixed;
+        inset: 0;
+        margin: auto;
+        width: min(1680px, calc(100vw - 64px));
+        height: calc(100vh - 48px);
+        padding: 0;
+        display: flex;
+        overflow: hidden;
+        z-index: 50;
+        border-radius: var(--yk-radius-lg);
+    }
+    .side {
+        flex: none;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px;
+        min-height: 0;
+        border-right: 1px solid var(--yk-line);
+    }
+    .grow {
+        flex: 1;
+    }
+    .soft {
+        color: var(--yk-soft);
+    }
+    .list-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 4px 8px;
+        font-size: var(--yk-font-size-xs);
+        color: var(--yk-soft);
+    }
+    .list-head > span:nth-child(2) {
+        color: var(--yk-ink);
+        font-weight: var(--yk-font-weight-bold);
+    }
+    .list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        overflow: auto;
+        min-height: 0;
+        flex: 1;
+    }
+    .row {
+        --row-bg: var(--yk-sunken);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 6px 0 8px;
+        height: 30px;
+        border-radius: var(--yk-radius-sm);
+        cursor: pointer;
+        position: relative;
+    }
+    .row:hover {
+        background: var(--yk-sunken);
+    }
+    .row.yk-tint {
+        --row-bg: var(--yk-accent-bg);
+    }
+    .row:focus-visible {
+        outline: var(--yk-focus-width) solid var(--yk-ink);
+        outline-offset: -2px;
+        background: var(--row-bg);
+    }
+    .path {
+        font-family: var(--yk-font-family-mono);
+        font-size: 12.5px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+        flex: 1;
+    }
+    .dir {
+        color: var(--yk-soft);
+    }
+    .row.deleted .path .name {
+        text-decoration: line-through;
+    }
+    .st {
+        font-family: var(--yk-font-family-mono);
+        font-size: 11px;
+        font-weight: var(--yk-font-weight-bold);
+        width: 14px;
+        text-align: center;
+        flex: none;
+    }
+    .st-M {
+        color: var(--yk-info);
+    }
+    .st-A {
+        color: var(--yk-ok);
+    }
+    .st-D {
+        color: var(--yk-danger);
+    }
+    .nums {
+        font-family: var(--yk-font-family-mono);
+        font-size: var(--yk-font-size-xs);
+        display: flex;
+        gap: 6px;
+        flex: none;
+    }
+    .d {
+        color: var(--yk-danger);
+    }
+    .ok {
+        color: var(--yk-ok);
+        display: inline-flex;
+        flex: none;
+    }
+    .acts {
+        position: absolute;
+        right: 2px;
+        top: 3px;
+        display: none;
+        gap: 2px;
+        padding-left: 18px;
+        background: linear-gradient(to right, transparent, var(--row-bg) 16px);
+    }
+    .row:is(:hover, :focus-visible, :has(:focus-visible)) .acts {
+        display: flex;
+    }
+    .mini {
+        width: 24px;
+        height: 24px;
+    }
+    .acts .mini {
+        width: 22px;
+        height: 22px;
+    }
+    .foot {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 2px 2px 0 6px;
+    }
+    .branch {
+        display: inline-flex;
+        gap: 5px;
+        align-items: center;
+        color: var(--yk-soft);
+        font-size: var(--yk-font-size-xs);
+    }
+    .resizer {
+        width: 9px;
+        margin: 0 -5px 0 -4px;
+        flex: none;
+        cursor: col-resize;
+        position: relative;
+        z-index: 3;
+        touch-action: none;
+    }
+    .resizer::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 4px;
+        width: 1px;
+    }
+    .resizer:hover::after,
+    .resizer:focus-visible::after,
+    :global(body.resizing) .resizer::after {
+        background: var(--yk-ink);
+        width: 2px;
+        left: 3.5px;
+    }
+    .resizer:focus-visible {
+        outline: none;
+    }
+    .main {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+    }
+    .bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 10px 6px 14px;
+        border-bottom: 1px solid var(--yk-line);
+        min-height: 40px;
+        box-sizing: border-box;
+    }
+    .fname {
+        font-family: var(--yk-font-family-mono);
+        font-size: 13px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        min-width: 0;
+    }
+    .sep {
+        width: 1px;
+        height: 18px;
+        background: var(--yk-line);
+        margin: 0 2px;
+    }
+    .heads {
+        display: flex;
+        align-items: center;
+        height: 28px;
+        border-bottom: 1px solid var(--yk-line);
+        font-size: var(--yk-font-size-xs);
+    }
+    .head {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0 12px;
+    }
+    .heads .gap {
+        width: 34px;
+        flex: none;
+    }
+    .panes {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        background: var(--yk-code-bg, var(--yk-surface));
+    }
+    .pane {
+        flex: 1;
+        min-width: 0;
+        position: relative;
+    }
+    .gutter {
+        width: 34px;
+        flex: none;
+        position: relative;
+        overflow: hidden;
+        border-inline: 1px solid var(--yk-line);
+        box-sizing: border-box;
+    }
+    .gutter svg {
+        position: absolute;
+        inset: 0;
+    }
+    .band {
+        stroke-width: 1;
+    }
+    .band.mg-modified {
+        fill: oklch(from var(--yk-info) l c h / 0.16);
+        stroke: oklch(from var(--yk-info) l c h / 0.5);
+    }
+    .band.mg-added {
+        fill: oklch(from var(--yk-ok) l c h / 0.16);
+        stroke: oklch(from var(--yk-ok) l c h / 0.5);
+    }
+    .band.mg-deleted {
+        fill: oklch(from var(--yk-soft) l c h / 0.16);
+        stroke: oklch(from var(--yk-soft) l c h / 0.5);
+    }
+    .band.mg-conflict {
+        fill: oklch(from var(--yk-danger) l c h / 0.16);
+        stroke: oklch(from var(--yk-danger) l c h / 0.5);
+    }
+    .band.done {
+        fill: transparent;
+        stroke: var(--yk-line);
+    }
+    .acts-in,
+    .acts-mine {
+        position: absolute;
+        display: flex;
+        gap: 0;
+        z-index: 2;
+    }
+    .acts-in {
+        left: 1px;
+    }
+    .acts-mine {
+        right: 1px;
+    }
+    .take {
+        width: 16px;
+        height: 18px;
+        display: grid;
+        place-items: center;
+        padding: 0;
+        border: 0;
+        border-radius: var(--yk-radius-sm);
+        background: none;
+        color: var(--yk-soft);
+        cursor: pointer;
+    }
+    .take:hover {
+        background: var(--yk-hover, var(--yk-sunken));
+        color: var(--yk-ink);
+    }
+    .take:focus-visible {
+        outline: var(--yk-focus-width) solid var(--yk-ink);
+    }
+
+    /* The changes in the three editors (Monaco's own elements: global). */
+    :global(.mg.mg-modified) {
+        background: oklch(from var(--yk-info) l c h / 0.14);
+    }
+    :global(.mg.mg-added) {
+        background: oklch(from var(--yk-ok) l c h / 0.14);
+    }
+    :global(.mg.mg-deleted) {
+        background: oklch(from var(--yk-soft) l c h / 0.14);
+    }
+    :global(.mg.mg-conflict) {
+        background: oklch(from var(--yk-danger) l c h / 0.13);
+    }
+    :global(.mg.mg-done) {
+        background: oklch(from var(--yk-soft) l c h / 0.05);
+    }
+    :global(.mg.mg-gap-above) {
+        background: none;
+        box-shadow: inset 0 2px 0 -0.5px currentColor;
+    }
+    :global(.mg.mg-gap-below) {
+        background: none;
+        box-shadow: inset 0 -2px 0 -0.5px currentColor;
+    }
+    :global(.mg-gap-above.mg-modified),
+    :global(.mg-gap-below.mg-modified) {
+        color: var(--yk-info);
+    }
+    :global(.mg-gap-above.mg-added),
+    :global(.mg-gap-below.mg-added) {
+        color: var(--yk-ok);
+    }
+    :global(.mg-gap-above.mg-deleted),
+    :global(.mg-gap-below.mg-deleted) {
+        color: var(--yk-soft);
+    }
+    :global(.mg-gap-above.mg-conflict),
+    :global(.mg-gap-below.mg-conflict) {
+        color: var(--yk-danger);
+    }
+    :global(.mg-gap-above.mg-done),
+    :global(.mg-gap-below.mg-done) {
+        color: var(--yk-line);
+    }
+</style>

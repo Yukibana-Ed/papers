@@ -39,6 +39,8 @@
     let frame = $state<HTMLIFrameElement | null>(null);
     let client: FrameClient | null = null;
     let sent: Record<string, string> = {};
+    /** The build inputs that are not text, as last sent to the frame. */
+    let sentAssets: Readonly<Record<string, Uint8Array>> = {};
     let centreWaiter: ((at: SourcePoint | null) => void) | null = null;
 
     // The engine reads the root file, so it is recomputed on every edit of it, but it changes (and with it the effect
@@ -131,6 +133,7 @@
     function sendAll(reconnected: boolean): void {
         if (!client) return;
         sent = { ...session.files };
+        sentAssets = session.assets;
         // Before the project, whose build it decides.
         client.send({ type: 'incremental', on: buildSettings.incremental });
         client.send({ type: 'project', files: { ...session.assets, ...sent }, root: session.root, engine });
@@ -169,6 +172,18 @@
         if (!changes.length || !client) return;
         sent = { ...now };
         client.send({ type: 'files', changes });
+    });
+
+    // New images and fonts, as a merged head brings them.
+    $effect(() => {
+        const now = session.assets;
+        if (now === sentAssets || !client) return;
+        const same = (a: Uint8Array | undefined, b: Uint8Array): boolean => a !== undefined && a.length === b.length && a.every((x, i) => x === b[i]);
+        const changes: { path: string; contents: Uint8Array | null }[] = [];
+        for (const [path, bytes] of Object.entries(now)) if (!same(sentAssets[path], bytes)) changes.push({ path, contents: bytes });
+        for (const path of Object.keys(sentAssets)) if (!(path in now)) changes.push({ path, contents: null });
+        sentAssets = now;
+        if (changes.length) client.send({ type: 'files', changes });
     });
 
     $effect(() => {

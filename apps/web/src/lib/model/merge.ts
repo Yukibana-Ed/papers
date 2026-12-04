@@ -45,6 +45,78 @@ function matches(a: readonly string[], b: readonly string[]): Int32Array {
     return out;
 }
 
+/** Lines `start` to `end` (exclusive) of a text split at `\n`. */
+export interface LineRange {
+    readonly start: number;
+    readonly end: number;
+}
+
+/** A place where `a` or `b` (or both) differ from the base they were edited from: the lines of each of the three
+ *  there. `kind` says who changed it: only `a`, only `b`, both the same way (`same`), or both differently
+ *  (`conflict`). */
+export interface Region {
+    readonly base: LineRange;
+    readonly a: LineRange;
+    readonly b: LineRange;
+    readonly kind: 'a' | 'b' | 'same' | 'conflict';
+}
+
+/** The places where `a` and `b`, both edited from `base` (each a text split at `\n`), differ from it, in order: what a
+ *  three-way merge has to decide, as `git merge-file` sees it. Between two regions every line is the base's, kept by
+ *  both. Where both sides only changed lines in place (as many lines as the base has there), each run of lines of the
+ *  same kind is its own region: neighbouring lines edited by one side each are not a conflict (git would call them
+ *  one). Promises: regions are disjoint and ordered in all three texts, and none is empty in all three. Quadratic in
+ *  the lines that differ from `base`. */
+export function regions(base: readonly string[], a: readonly string[], b: readonly string[]): Region[] {
+    const toA = matches(base, a);
+    const toB = matches(base, b);
+    const out: Region[] = [];
+    const same = (x: readonly string[], y: readonly string[]): boolean => x.length === y.length && x.every((line, k) => line === y[k]);
+    let io = 0;
+    let ia = 0;
+    let ib = 0;
+    while (io <= base.length) {
+        // The next line of the base that both sides kept, or the end: everything before it is one region.
+        let next = io;
+        while (next < base.length && (toA[next] === -1 || toB[next] === -1)) next++;
+        const endA = next < base.length ? (toA[next] ?? a.length) : a.length;
+        const endB = next < base.length ? (toB[next] ?? b.length) : b.length;
+        const o = base.slice(io, next);
+        const x = a.slice(ia, endA);
+        const y = b.slice(ib, endB);
+        const region = (kind: Region['kind'], k: number, end: number): Region => ({
+            base: { start: io + k, end: io + end },
+            a: { start: ia + k, end: ia + end },
+            b: { start: ib + k, end: ib + end },
+            kind,
+        });
+        if (same(x, o) && same(y, o)) {
+            // Nobody changed anything here.
+        } else if (x.length === o.length && y.length === o.length) {
+            let k = 0;
+            const kindAt = (n: number): Region['kind'] | null => (x[n] === o[n] ? (y[n] === o[n] ? null : 'b') : y[n] === o[n] ? 'a' : x[n] === y[n] ? 'same' : 'conflict');
+            while (k < o.length) {
+                const kind = kindAt(k);
+                let end = k + 1;
+                while (end < o.length && kindAt(end) === kind) end++;
+                if (kind !== null) out.push(region(kind, k, end));
+                k = end;
+            }
+        } else
+            out.push({
+                base: { start: io, end: next },
+                a: { start: ia, end: endA },
+                b: { start: ib, end: endB },
+                kind: same(x, y) ? 'same' : same(y, o) ? 'a' : same(x, o) ? 'b' : 'conflict',
+            });
+        if (next >= base.length) break;
+        io = next + 1;
+        ia = endA + 1;
+        ib = endB + 1;
+    }
+    return out;
+}
+
 /** `ours` and `theirs`, both edited from `base`, as one text: a change only one side made is taken; a place both
  *  changed the same way is taken once; a place both changed differently is a conflict, kept as
  *  `<<<<<<< oursName`, ours, `=======`, theirs, `>>>>>>> theirsName`, as git writes it. Where both sides only
@@ -58,51 +130,19 @@ export function merge3(base: string, ours: string, theirs: string, oursName = 'o
     const o = base.split('\n');
     const a = ours.split('\n');
     const b = theirs.split('\n');
-    const toA = matches(o, a);
-    const toB = matches(o, b);
     const out: string[] = [];
     let conflicts = 0;
-    let io = 0;
-    let ia = 0;
-    let ib = 0;
-    const same = (x: readonly string[], y: readonly string[]): boolean => x.length === y.length && x.every((line, k) => line === y[k]);
-    const conflict = (x: readonly string[], y: readonly string[]): void => {
-        conflicts++;
-        out.push(`<<<<<<< ${oursName}`, ...x, '=======', ...y, `>>>>>>> ${theirsName}`);
-    };
-    while (io <= o.length) {
-        // The next line of the base that both sides kept, or the end: everything before it is one region.
-        let next = io;
-        while (next < o.length && (toA[next] === -1 || toB[next] === -1)) next++;
-        const endA = next < o.length ? (toA[next] ?? a.length) : a.length;
-        const endB = next < o.length ? (toB[next] ?? b.length) : b.length;
-        const baseRegion = o.slice(io, next);
-        const aRegion = a.slice(ia, endA);
-        const bRegion = b.slice(ib, endB);
-        if (same(aRegion, bRegion) || same(bRegion, baseRegion)) out.push(...aRegion);
-        else if (same(aRegion, baseRegion)) out.push(...bRegion);
-        else if (aRegion.length === baseRegion.length && bRegion.length === baseRegion.length) {
-            // Both sides changed lines here without adding or removing any (neighbouring lines of a paragraph, each
-            // edited by someone): line by line, with a run of lines both changed differently as one conflict.
-            let k = 0;
-            while (k < baseRegion.length) {
-                const differ = (n: number): boolean => aRegion[n] !== bRegion[n] && aRegion[n] !== baseRegion[n] && bRegion[n] !== baseRegion[n];
-                if (!differ(k)) {
-                    out.push((aRegion[k] === baseRegion[k] ? bRegion[k] : aRegion[k]) ?? '');
-                    k++;
-                    continue;
-                }
-                let end = k;
-                while (end < baseRegion.length && differ(end)) end++;
-                conflict(aRegion.slice(k, end), bRegion.slice(k, end));
-                k = end;
-            }
-        } else conflict(aRegion, bRegion);
-        if (next >= o.length) break;
-        out.push(o[next] ?? '');
-        io = next + 1;
-        ia = endA + 1;
-        ib = endB + 1;
+    let at = 0;
+    for (const r of regions(o, a, b)) {
+        out.push(...o.slice(at, r.base.start));
+        const x = a.slice(r.a.start, r.a.end);
+        const y = b.slice(r.b.start, r.b.end);
+        if (r.kind === 'conflict') {
+            conflicts++;
+            out.push(`<<<<<<< ${oursName}`, ...x, '=======', ...y, `>>>>>>> ${theirsName}`);
+        } else out.push(...(r.kind === 'b' ? y : x));
+        at = r.base.end;
     }
+    out.push(...o.slice(at));
     return { text: out.join('\n'), conflicts };
 }
