@@ -543,16 +543,35 @@ button {
 .filelist li {
     position: relative;
 }
-/* Rename and Delete of a row, over its end while the pointer or the focus is on it. */
+/* A focused row's ring is drawn over the row, its actions and the rows beside it: on the row's item, above all of
+   them, where the design system's ring would be (the same width, gap and ink, its corners concentric with the row's). */
+.filelist li:has(> .row-btn:focus-visible) {
+    z-index: 1;
+}
+.filelist li > .row-btn:focus-visible {
+    outline: none;
+}
+.filelist li:has(> .row-btn:focus-visible)::after {
+    content: '';
+    position: absolute;
+    inset: calc(-1 * (var(--yk-focus-offset) + var(--yk-focus-width)));
+    border: var(--yk-focus-width) solid var(--yk-ink);
+    border-radius: calc(var(--yk-radius-sm) + var(--yk-focus-offset) + var(--yk-focus-width));
+    pointer-events: none;
+    z-index: 2;
+}
+/* Rename and Delete of a row, over its end while the pointer or the focus is on it, rounded with the row. */
 .filelist .row-acts {
     position: absolute;
     top: 0;
-    right: 4px;
+    right: 0;
     bottom: 0;
     display: none;
     align-items: center;
     gap: 1px;
+    padding-right: 4px;
     padding-left: 12px;
+    border-radius: 0 var(--yk-radius-sm) var(--yk-radius-sm) 0;
     background: linear-gradient(to right, transparent, var(--yk-sunken) 10px);
 }
 .filelist li:is(:hover, :has(:focus-visible)) > .row-acts {
