@@ -20,7 +20,7 @@ describe('web images', () => {
     });
 
     it('answers with the image, cached, never runnable as a page', async () => {
-        const r = await imageResponse(new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } }));
+        const r = imageResponse(new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } }));
         expect(r.status).toBe(200);
         expect(new Uint8Array(await r.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3]));
         expect(r.headers.get('Content-Security-Policy')).toContain('sandbox');
@@ -28,9 +28,9 @@ describe('web images', () => {
     });
 
     it('refuses what is not an image, too large, or missing', async () => {
-        expect((await imageResponse(new Response('<html>', { headers: { 'Content-Type': 'text/html' } }))).status).toBe(415);
-        expect((await imageResponse(new Response(new Uint8Array(IMAGE_LIMIT + 1), { headers: { 'Content-Type': 'image/png' } }))).status).toBe(413);
-        expect((await imageResponse(new Response(null, { status: 404 }))).status).toBe(404);
-        expect((await imageResponse(new Response(null, { status: 500 }))).status).toBe(502);
+        expect(imageResponse(new Response('<html>', { headers: { 'Content-Type': 'text/html' } })).status).toBe(415);
+        expect(imageResponse(new Response('', { headers: { 'Content-Type': 'image/png', 'Content-Length': String(IMAGE_LIMIT + 1) } })).status).toBe(413);
+        expect(imageResponse(new Response(null, { status: 404 })).status).toBe(404);
+        expect(imageResponse(new Response(null, { status: 500 })).status).toBe(502);
     });
 });
