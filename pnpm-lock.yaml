@@ -246,8 +246,8 @@ catalogs:
       specifier: 132.0.0
       version: 132.0.0
     dockview:
-      specifier: 8.6.1
-      version: 8.6.1
+      specifier: 8.9.1
+      version: 8.9.1
     esbuild:
       specifier: 0.28.2
       version: 0.28.2
@@ -486,7 +486,7 @@ importers:
         version: link:../../packages/templates
       dockview:
         specifier: 'catalog:'
-        version: 8.6.1
+        version: 8.9.1
       lib0:
         specifier: 'catalog:'
         version: 0.2.120
@@ -2151,11 +2151,11 @@ packages:
   devlop@1.1.0:
     resolution: {integrity: sha512-RWmIqhcFf1lRYBvNmr7qTNuyCt/7/ns2jbpp1+PalgE/rDQcBT0fioSMUpJ93irlUhC5hrg4cYqe6U+0ImW0rA==}
 
-  dockview-core@8.9.0:
-    resolution: {integrity: sha512-qsXM+9wFik5WSEBq8x4KP041v19iM6cgSKVFrQpIgkJSXTM00+zEb66hI1kG3e+O7L4IKUfSziMUyZrofwetlg==}
+  dockview-core@8.9.1:
+    resolution: {integrity: sha512-OzqB63P65qeSquFoyYjQi5yT85ERcmceaJ0+YdQL68IZJmBd5kAfe4UD9bl3xILuXJ1tlXIoExdZ+vLpv30u1g==}
 
-  dockview@8.6.1:
-    resolution: {integrity: sha512-2WZyTw+Wln7ZX7er4XhH6S9i3InfdbdQZZo/tK26GdQudKn913ctbRN2tkZgXCN9mToGSd5aj8ANp1Lid/MMEQ==}
+  dockview@8.9.1:
+    resolution: {integrity: sha512-y35BxYANBtHJ4q7AIkd2c1Oh2pPx3dsaMhm6s4YvMXyIWlklxHRZupXtN6bS8QuJ/hmy/5ih/Ow2oARbEx4Yog==}
 
   dompurify@3.4.15:
     resolution: {integrity: sha512-EUBjM+B+lkDE41iE82DDSCfkoPGfXx8IxFxPMjNzm/Uk4xDet77rTN9wqlxlVg71kK7XGuUMv6wUxJUwwv+Xyw==}
@@ -4124,11 +4124,11 @@ snapshots:
     dependencies:
       dequal: 2.0.3
 
-  dockview-core@8.9.0: {}
+  dockview-core@8.9.1: {}
 
-  dockview@8.6.1:
+  dockview@8.9.1:
     dependencies:
-      dockview-core: 8.9.0
+      dockview-core: 8.9.1
 
   dompurify@3.4.15:
     optionalDependencies:
