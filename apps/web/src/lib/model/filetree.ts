@@ -172,3 +172,30 @@ export function renameTo(path: string, name: string, entries: readonly string[])
     const to = childPath(parentOf(path), name);
     return entriesIn(path, entries).map(e => [e, to + e.slice(path.length)]);
 }
+
+/** The folders of `entries` (the list's files, and its empty folders ending in `/`) that `moves` (`[from, to]` pairs
+ *  of entries, as `moveInto` and `renameTo` give them) leave empty, though they were not moved themselves: the folders
+ *  files were moved out of, which stay in the list. Only the deepest of them: one holds the others. A folder counts
+ *  as moved when all it holds goes, as it was, under one folder that did not exist before (a rename or a move of
+ *  the folder itself). */
+export function emptiedBy(moves: readonly (readonly [string, string])[], entries: readonly string[]): string[] {
+    const to = new Map(moves);
+    const taken = takenIn(entries);
+    const after = [...entries.filter(e => !to.has(e)), ...to.values()].map(e => e.replace(/\/$/, ''));
+    const candidates = new Set(moves.flatMap(([from]) => foldersOf(from.replace(/\/$/, ''))));
+    const emptied = [...candidates].filter(folder => {
+        if (after.some(e => within(e, folder) && e !== folder)) return false;
+        const inside = entriesIn(folder, entries);
+        const heads = new Set(
+            inside.map(e => {
+                const dest = to.get(e);
+                const rest = e.slice(folder.length);
+                return dest !== undefined && dest.endsWith(rest) ? dest.slice(0, dest.length - rest.length) : null;
+            }),
+        );
+        const [head] = heads;
+        const moved = heads.size === 1 && head != null && head !== '' && taken(head) === null;
+        return !moved;
+    });
+    return emptied.filter(f => !emptied.some(g => g !== f && within(g, f)));
+}
