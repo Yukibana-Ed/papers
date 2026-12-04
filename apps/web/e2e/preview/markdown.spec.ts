@@ -54,9 +54,11 @@ async function openFile(page: Page, file: string): Promise<void> {
     await page.evaluate(f => (Reflect.get(window, '__papersTest') as { session: { openFile(f: string): void } }).session.openFile(f), file);
 }
 
-test('a Markdown file shows rendered beside its source, follows edits, and a click goes to its source', async ({ page }) => {
+test('a Markdown file shows rendered beside its source, follows edits, and a click goes to its source', async ({ page, baseURL }) => {
     test.setTimeout(120_000);
-    await openPaper(page, FILES, { format: 'latex', engine: 'pdflatex', root: 'main.tex' });
+    // A web image: the app's logo, which the content origin fetches and passes on.
+    const files = { ...FILES, 'README.md': `${README}\n![logo](${baseURL ?? ''}/logo.svg)\n` };
+    await openPaper(page, files, { format: 'latex', engine: 'pdflatex', root: 'main.tex' });
     await expect.poll(() => page.evaluate(() => Reflect.has(window, '__papersTest'))).toBe(true);
     await openFile(page, 'README.md');
 
@@ -72,6 +74,9 @@ test('a Markdown file shows rendered beside its source, follows edits, and a cli
     await expect(body.locator('.md-mermaid svg')).toContainText('Paper');
     await expect(body.locator('pre code .hl-keyword', { hasText: 'def' })).toBeVisible({ timeout: 30_000 });
     await expect(body.locator('img[alt="dot"]')).toHaveAttribute('src', /^blob:/);
+    const logo = body.locator('img[alt="logo"]');
+    await expect(logo).toHaveAttribute('src', /^\/image\?url=http/);
+    await expect.poll(() => logo.evaluate(img => (img as HTMLImageElement).naturalWidth), { timeout: 15_000 }).toBeGreaterThan(0);
     await expect(body.locator('.footnotes')).toContainText('A note.');
     // The preview's bar names the file, and has no pages or zoom.
     await expect(page.locator('.pv-doc')).toHaveText('README.md');

@@ -3,6 +3,7 @@ import { isOpenableUrl } from '@yukibana/papers-frame-protocol';
 import DOMPurify from 'dompurify';
 import { highlightKnown, highlightLater } from './highlight.ts';
 import { renderMarkdown } from './render.ts';
+import { webImagePath } from '#lib/web-image.ts';
 
 // A style attribute stays only where Markdown writes one: a table column's alignment.
 DOMPurify.addHook('uponSanitizeAttribute', (node, data) => {
@@ -163,6 +164,8 @@ export class MarkdownView {
                 this.#images.delete(path);
             }
         });
+        // A <picture>'s other sources would load from the web directly: its <img> stands for it.
+        for (const other of body.querySelectorAll('picture > source')) other.remove();
         for (const img of body.querySelectorAll('img')) this.#placeImage(file, img);
         const maths = [...body.querySelectorAll<HTMLElement>('.md-math')];
         if (maths.length > 0) {
@@ -188,17 +191,19 @@ export class MarkdownView {
         if (diagrams.length > 0) void this.#drawDiagrams(generation, diagrams);
     }
 
-    /** Points a project image at its bytes; a web image, which the frame may not load, becomes a link to it. */
+    /** Points a project image at its bytes, and a web image at this origin's copy of it (`#lib/web-image.ts`). */
     #placeImage(file: string, img: HTMLImageElement): void {
         const src = img.getAttribute('src') ?? '';
+        img.removeAttribute('srcset');
+        img.referrerPolicy = 'no-referrer';
         const path = projectPath(file, src);
         if (path === null) {
             if (src.startsWith('data:image/')) return;
-            const a = document.createElement('a');
-            a.className = 'md-image-link';
-            a.href = src;
-            a.textContent = img.alt || src;
-            img.replaceWith(a);
+            const web = webImagePath(src);
+            if (web === null) {
+                img.removeAttribute('src');
+                img.classList.add('md-missing');
+            } else img.src = web;
             return;
         }
         const bytes = this.#files.get(path);

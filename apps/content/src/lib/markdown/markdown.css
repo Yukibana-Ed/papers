@@ -108,9 +108,6 @@
     min-height: 1em;
     outline: 1px dashed var(--yk-line-strong);
 }
-.md-body .md-image-link::before {
-    content: '🖼 ';
-}
 
 /* Code */
 .md-body :is(code, pre) {
