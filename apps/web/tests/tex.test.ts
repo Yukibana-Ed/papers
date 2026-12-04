@@ -8,6 +8,11 @@ describe('tex', () => {
         expect(findRoots({ 'a.tex': '% \\documentclass{article}' })).toEqual([]);
     });
 
+    it('leaves out pandoc templates', () => {
+        const template = '\\documentclass{$documentclass$}\n\\begin{document}\n$body$\n\\end{document}\n';
+        expect(findRoots({ 'a.tex': template, 'b.tex': template.replace('$body$', '${body}'), 'c.tex': '\\documentclass{article}\n' })).toEqual(['c.tex']);
+    });
+
     it('follows includes and the bibliography', () => {
         expect(includedFiles('paper.tex', FILES)).toEqual(['paper.tex', 'sections/intro.tex', 'sections/method.tex', 'sections/results.tex', 'refs.bib']);
     });
