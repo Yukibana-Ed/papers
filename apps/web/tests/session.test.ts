@@ -47,7 +47,7 @@ describe('Session.commit', () => {
         s.edit(MAIN, `${s.files[MAIN]}More.\n`);
         expect(s.uncommitted).toBeGreaterThan(0);
         const commit = vi.fn(async () => 'abcdef1234567890');
-        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), openText: vi.fn() };
         s.commitMessage = '  Say more  ';
         await s.commit();
         expect(commit).toHaveBeenCalledWith('Say more', [{ path: MAIN, text: s.files[MAIN], items: '' }], []);
@@ -63,7 +63,7 @@ describe('Session.commit', () => {
         const commit = vi.fn(async (_message: string): Promise<string> => {
             throw new Error('Pull first');
         });
-        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), openText: vi.fn() };
         await s.commit();
         expect(commit.mock.calls[0]?.[0]).toBe(`Update ${MAIN}`);
         expect(s.uncommitted).toBeGreaterThan(0);
@@ -75,7 +75,7 @@ describe('Session.commit', () => {
         vi.useFakeTimers();
         const s = new Session(seed());
         const commit = vi.fn(async () => '1111111');
-        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), openText: vi.fn() };
         await s.commit();
         expect(commit).not.toHaveBeenCalled();
         s.edit(MAIN, 'one\n');
@@ -99,7 +99,7 @@ describe('the commit selection', () => {
         expect(s.included.get(MAIN)).toEqual([true, true]);
         s.setIncluded(MAIN, [1], false);
         const commit = vi.fn(async (_m: string, _f: readonly CommittedFile[], _c: readonly string[]) => '2222222');
-        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), openText: vi.fn() };
         await s.commit();
         expect(commit.mock.calls[0]?.[1]).toEqual([{ path: MAIN, text: `FIRST\n${base}`, items: '' }]);
         expect(s.base[MAIN]).toBe(`FIRST\n${base}`);

@@ -15,7 +15,7 @@
     import { syncReview } from '#lib/room/sync.svelte.ts';
     import { Session } from '#lib/session.svelte.ts';
     import Workbench from '#lib/shell/Workbench.svelte';
-    import { LoadError, gh, loadProject, resolveRef, type LoadedProject } from './load.ts';
+    import { LoadError, gh, loadProject, readTexts, resolveRef, type LoadedProject } from './load.ts';
 
     /** A repository's branch in the editor: read it from GitHub, join its room, then show the workbench.
      *
@@ -163,6 +163,14 @@
                 const res = await gh((token) => blob(token, p.owner, p.repo, sha));
                 return new Uint8Array(await res.arrayBuffer());
             },
+            openText(path, sha, text) {
+                if (p.access !== 'write') return s.addText(path, text);
+                s.opened(path, text);
+                // The room puts the file in for everyone at the commit it stands on; without the room it is put in here,
+                // and reaches the room with the rest of the work done away from it.
+                if (r === live && s.sync !== 'offline') r.open(path, sha, text, head);
+                else r.text.transact(() => r.files.set(path, new Y.Text(text)));
+            },
         };
         stopSync = syncReview(s, r);
         // A new paper opens on its root file (the preview builds it at once).
@@ -203,6 +211,10 @@
         const status = await compare(await githubToken(), owner, repo, from, theirs.commit);
         if (status === 'diverged') s.flash(`${branchName} was rewritten`);
         if (status !== 'ahead') return;
+        // The texts the session came to hold after `theirs` was read are read at their commit too, so that a change the
+        // push made to one of them is merged, not overwritten.
+        const missing = Object.keys(s.base).filter((path) => !theirs.texts.has(path));
+        if (missing.length > 0) theirs = { commit: theirs.commit, texts: new Map([...theirs.texts, ...(await readTexts(owner, repo, theirs.commit, missing))]) };
         const merged = mergePush(r.text, s.base, theirs, branchName);
         if (r === live) r.pulled(from, theirs.commit, merged.update, merged.files);
         else {
@@ -356,6 +368,7 @@
                         }
                     },
                     opened: (file) => {
+                        if (room === r) session?.opened(file.path, file.text);
                         if (room === r && reviewSource) reviewSource.setBase([file]);
                         else pendingOpened.push(file);
                     },

@@ -1,11 +1,12 @@
-import { GitHubError, blob, branchNames, repoInfo, tree } from '#lib/github/api.ts';
+import { GitHubError, blob, branchNames, repoInfo, tree, treeAt, type TreeEntry } from '#lib/github/api.ts';
 import { SignInNeeded, dropToken, githubToken } from '#lib/github/token.ts';
 import { sortPaths } from '#lib/model/filetree.ts';
+import { FileIndex, asText, neededFiles } from '#lib/model/needed.ts';
 import { findRoots, includedFiles } from '#lib/model/tex.ts';
 
 export { sortPaths };
 
-/** A repository's branch, read for editing: the files the editor and the compiler need, and nothing else. */
+/** A repository's branch, read for editing: every file listed, and the files the documents need read. */
 export interface LoadedProject {
     readonly owner: string;
     readonly repo: string;
@@ -16,22 +17,15 @@ export interface LoadedProject {
     readonly commit: string;
     /** Text files: path → text and blob SHA. */
     readonly texts: ReadonlyMap<string, { readonly text: string; readonly blob: string }>;
-    /** Build inputs that are not text (images, fonts): path → bytes. */
+    /** The files read that are not text (images, fonts, PDFs): path → bytes. */
     readonly assets: ReadonlyMap<string, Uint8Array>;
     /** Every file of the tree, for the file list. */
     readonly order: readonly string[];
     /** Every file of the tree: path → blob SHA. */
     readonly blobs: ReadonlyMap<string, string>;
-    /** The text files and build inputs of the tree that were not read, each with why, as a clause to show. */
+    /** The files of the tree that could not be read, each with why, as a clause to show. */
     readonly unread: ReadonlyMap<string, string>;
 }
-
-const TEXT = /\.(tex|ltx|sty|cls|bib|bst|bbx|cbx|dtx|ins|def|cfg|clo|typ|txt|md|csv|dat|tikz|pgf|latexmkrc|lua)$|(^|\/)(latexmkrc|\.latexmkrc|Makefile|papers\.toml)$/i;
-/** Build inputs that are not text: images and fonts. */
-export const ASSET = /\.(png|jpe?g|pdf|eps|svg|gif|ttf|otf|woff2?)$/i;
-const MAX_TEXT = 2 * 1024 * 1024;
-const MAX_ASSET = 10 * 1024 * 1024;
-const MAX_TOTAL = 64 * 1024 * 1024;
 
 /** Why a project did not open: `signin` (the user must sign in again), `missing` (no such repository or branch, or
  *  no access to it), or `failed` (anything else); the message is fit to show. */
@@ -75,66 +69,87 @@ export async function gh<T>(f: (token: string) => Promise<T>): Promise<T> {
 }
 
 /** Reads `branch` (or the default branch) of `owner/repo` from GitHub, from this page: one tree listing, then the
- *  text files and the build inputs, 24 at a time. Large repositories keep to the documents' folders: a file outside
- *  every document's folder is listed but not read. What was not read, and why, is in `unread`: nothing is left out
- *  silently. Throws a `LoadError` when GitHub cut the tree listing short. */
-export async function loadProject(owner: string, repo: string, branch: string | null, onProgress: (done: number, total: number) => void): Promise<LoadedProject> {
+ *  files the project needs (`neededFiles`: the document sources and what they name), 24 at a time, and the files of
+ *  `also`. Every other file is listed but not read until it is used: the same rule for every repository, whatever its
+ *  size or layout. A file is text when its bytes are (`asText`), whatever its name. A file GitHub did not give is in
+ *  `unread`, with why. Throws a `LoadError` when GitHub cut the tree listing short. */
+export async function loadProject(
+    owner: string,
+    repo: string,
+    branch: string | null,
+    onProgress: (done: number, total: number) => void,
+    also: readonly string[] = [],
+): Promise<LoadedProject> {
     const info = await gh(token => repoInfo(token, owner, repo));
     const b = branch ?? info.defaultBranch;
     const t = await gh(token => tree(token, owner, repo, b));
     // GitHub lists at most 100,000 entries in one tree: a project that opened without the rest would look complete.
     if (t.truncated) throw new LoadError('failed', 'Too many files to open');
-    const kinds = t.files.filter(f => TEXT.test(f.path) || ASSET.test(f.path));
-    const unread = new Map<string, string>();
-    const candidates = kinds.filter(f => {
-        const max = TEXT.test(f.path) ? MAX_TEXT : MAX_ASSET;
-        if (f.size > max) unread.set(f.path, `larger than ${max / (1024 * 1024)} MB`);
-        return f.size <= max;
-    });
-    // Which folders hold documents: a `.tex` at the top of a folder with \documentclass is found after reading, so take
-    // the folders of every .tex file first, and read everything under the shallowest of them.
-    const texDirs = new Set(candidates.filter(f => f.path.endsWith('.tex')).map(f => f.path.split('/').slice(0, -1).join('/')));
-    const roots = [...texDirs].filter(d => ![...texDirs].some(o => o !== d && (o === '' || d.startsWith(`${o}/`))));
-    const inScope = (p: string): boolean => roots.some(d => d === '' || p.startsWith(`${d}/`));
-    let total = 0;
-    // Text before images, and small before large: when the project is over the limit, what is left out is what
-    // matters least to a build, not whatever comes last by name.
-    const byNeed = candidates.toSorted((x, y) => Number(ASSET.test(x.path) && !TEXT.test(x.path)) - Number(ASSET.test(y.path) && !TEXT.test(y.path)) || x.size - y.size);
-    const wanted = byNeed.filter(f => {
-        if (!inScope(f.path)) {
-            unread.set(f.path, "outside the documents' folders");
-            return false;
-        }
-        if (total + f.size > MAX_TOTAL) {
-            unread.set(f.path, `the project is over ${MAX_TOTAL / (1024 * 1024)} MB`);
-            return false;
-        }
-        total += f.size;
-        return true;
-    });
-    let done = 0;
-    onProgress(0, wanted.length);
-    const fetched = await pool(wanted, 24, async f => {
-        const r = await gh(token => blob(token, owner, repo, f.sha));
-        const bytes = new Uint8Array(await r.arrayBuffer());
-        onProgress(++done, wanted.length);
-        return { f, bytes };
-    });
-    const texts = new Map<string, { text: string; blob: string }>();
-    const assets = new Map<string, Uint8Array>();
-    const dec = new TextDecoder('utf-8', { fatal: true });
-    for (const { f, bytes } of fetched) {
-        if (TEXT.test(f.path)) {
-            try {
-                texts.set(f.path, { text: dec.decode(bytes), blob: f.sha });
-            } catch {
-                assets.set(f.path, bytes);
-            }
-        } else assets.set(f.path, bytes);
-    }
+    const read = await readNeeded(owner, repo, t.files, also, onProgress);
     const order = t.files.map(f => f.path).toSorted(sortPaths);
     const blobs = new Map(t.files.map(f => [f.path, f.sha]));
-    return { owner, repo, branch: b, defaultBranch: info.defaultBranch, access: info.access, commit: t.commit, texts, assets, order, blobs, unread };
+    return { owner, repo, branch: b, defaultBranch: info.defaultBranch, access: info.access, commit: t.commit, ...read, order, blobs };
+}
+
+/** Reads the files of `files` (a tree's) that the project needs, and those of `also`, in rounds: each round reads what
+ *  the texts read so far name. */
+async function readNeeded(
+    owner: string,
+    repo: string,
+    files: readonly TreeEntry[],
+    also: readonly string[],
+    onProgress: (done: number, total: number) => void,
+): Promise<Pick<LoadedProject, 'texts' | 'assets' | 'unread'>> {
+    const byPath = new Map(files.map(f => [f.path, f]));
+    const index = new FileIndex(byPath.keys());
+    const paths = [...byPath.keys()];
+    const texts = new Map<string, { text: string; blob: string }>();
+    const assets = new Map<string, Uint8Array>();
+    const unread = new Map<string, string>();
+    const held = (p: string): string | null | undefined => texts.get(p)?.text ?? (assets.has(p) ? null : undefined);
+    const tried = new Set<string>();
+    let done = 0;
+    let total = 0;
+    onProgress(0, 0);
+    for (;;) {
+        const wanted = new Set([...neededFiles(paths, held, index), ...also.filter(p => byPath.has(p))]);
+        const round = [...wanted].filter(p => !tried.has(p)).flatMap(p => byPath.get(p) ?? []);
+        if (round.length === 0) break;
+        for (const f of round) tried.add(f.path);
+        total += round.length;
+        onProgress(done, total);
+        await pool(round, 24, async f => {
+            try {
+                const r = await gh(token => blob(token, owner, repo, f.sha));
+                const bytes = new Uint8Array(await r.arrayBuffer());
+                const text = asText(bytes);
+                if (text === null) assets.set(f.path, bytes);
+                else texts.set(f.path, { text, blob: f.sha });
+            } catch (e) {
+                if (e instanceof LoadError && e.kind === 'signin') throw e;
+                unread.set(f.path, 'GitHub did not give it');
+            }
+            onProgress(++done, total);
+        });
+    }
+    return { texts, assets, unread };
+}
+
+/** The texts of the files `paths` at commit `commit` of `owner/repo`: the files that are there and are text. */
+export async function readTexts(owner: string, repo: string, commit: string, paths: readonly string[]): Promise<Map<string, { text: string; blob: string }>> {
+    const t = await gh(token => treeAt(token, owner, repo, commit));
+    const want = new Set(paths);
+    const out = new Map<string, { text: string; blob: string }>();
+    await pool(
+        t.files.filter(f => want.has(f.path)),
+        24,
+        async f => {
+            const r = await gh(token => blob(token, owner, repo, f.sha));
+            const text = asText(new Uint8Array(await r.arrayBuffer()));
+            if (text !== null) out.set(f.path, { text, blob: f.sha });
+        },
+    );
+    return out;
 }
 
 /** The documents of a loaded project, and the files the first one reads, for the tabs to open with. */

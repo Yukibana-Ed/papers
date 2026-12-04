@@ -55,7 +55,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         const name = control[1] ?? '';
         if (req.method === 'PUT') {
             const b = await body(req);
-            const files = new Map(Object.entries((field(b, 'files') ?? {}) as Record<string, string>).map(([p, text]) => [p, Buffer.from(text)]));
+            // A file given as `base64:<data>` is those bytes: a test's image or PDF.
+            const files = new Map(
+                Object.entries((field(b, 'files') ?? {}) as Record<string, string>).map(([p, text]) => [
+                    p,
+                    text.startsWith('base64:') ? Buffer.from(text.slice(7), 'base64') : Buffer.from(text),
+                ]),
+            );
             const readers = (field(b, 'readers') ?? []) as string[];
             const refuse = field(b, 'refuse');
             repos.set(name, {

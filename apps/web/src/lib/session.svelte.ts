@@ -8,6 +8,7 @@ import { MAX_SCALE, MIN_SCALE, type Zoom } from '@yukibana/papers-frame-protocol
 import { parentOf, sortPaths, within } from '#lib/model/filetree.ts';
 import type { RoomTree } from '#lib/room/tree.svelte.ts';
 import { SvelteMap } from 'svelte/reactivity';
+import { asText } from '#lib/model/needed.ts';
 
 /** The data a session starts from: a repository at a branch, and its room. */
 export interface SessionSeed {
@@ -27,10 +28,10 @@ export interface SessionSeed {
     readonly assets?: Readonly<Record<string, Uint8Array>>;
     /** What the user may do in the repository (write when absent): with `comment`, the source cannot be edited. */
     readonly access?: 'write' | 'comment';
-    /** Files of the repository that were not loaded (too large, over the project's limit): path → why, as a clause. */
+    /** Files of the repository that could not be read: path → why, as a clause. */
     readonly unread?: Readonly<Record<string, string>>;
-    /** The repository's other files, which the file list shows but the editor does not open: images and fonts (loaded
-     *  for the build) and files no build reads. */
+    /** The repository's other files, listed but not read yet: each is read when it is opened or a document names it
+     *  (`Session.read`). */
     readonly otherFiles?: readonly string[];
     /** The blob SHA of each of the branch's files the session does not hold as text (`assets`, `unread`,
      *  `otherFiles`); one not given gets a made-up SHA of its own. */
@@ -71,6 +72,10 @@ export interface SessionBackend {
     upload(bytes: Uint8Array): Promise<string>;
     /** Blobs `shas`, uploaded here, are in a commit now: they need keeping alive no longer. */
     settled(shas: readonly string[]): void;
+    /** Puts `text`, the committed text of the tree's file `path` (blob `sha`), read after the session began, in the
+     *  session as a text file: for everyone, through the room, where the user may write; else here only
+     *  (`Session.addText`). */
+    openText(path: string, sha: string, text: string): void;
 }
 
 export interface FileChange {
@@ -113,8 +118,7 @@ export function settleDelay(lastEdit: number, now: number, settle = SETTLE_MS): 
 
 const short = (f: string): string => f.split('/').pop() ?? f;
 
-/** The largest upload taken as a text file, and the largest taken at all (as the project's loading does). */
-const MAX_TEXT_UPLOAD = 2 * 1024 * 1024;
+/** The largest upload taken at all. */
 const MAX_FILE_UPLOAD = 10 * 1024 * 1024;
 
 /** The git blob SHA of `bytes`, as git computes it: SHA-1 of `blob <length>\0` and the bytes. */
@@ -169,7 +173,9 @@ export class Session {
     /** The bytes of the build inputs that are not text, by blob SHA. */
     readonly #bytes = new SvelteMap<string, Uint8Array>();
     /** Why a file was not loaded, by blob SHA. */
-    readonly #unreadWhy = new Map<string, string>();
+    readonly #unreadWhy = new SvelteMap<string, string>();
+    /** The blobs being read (`read`), by SHA. */
+    readonly #reading = new SvelteMap<string, Promise<void>>();
     /** The room's tree beyond the texts (`RoomTree`); null while the session has no room's documents. */
     get tree(): RoomTree | null {
         return this.source?.tree ?? null;
@@ -570,7 +576,9 @@ export class Session {
         this.languageProblems = { ...this.languageProblems, [source]: { ...this.languageProblems[source], [file]: items } };
     }
 
+    /** Opens `file` in a tab and brings it to the front; a file of the tree not held yet is read (`read`). */
     openFile(file: string): void {
+        if (!(file in this.files)) void this.read(file);
         if (!this.tabs.includes(file)) this.tabs.push(file);
         this.activeFile = file;
     }
@@ -675,6 +683,51 @@ export class Session {
         return bytes;
     }
 
+    /** Reads the tree's file `path`, which the session does not hold yet, from the repository: a text (`asText`) joins
+     *  the session's texts (`SessionBackend.openText`), anything else its bytes. A file that cannot be read is in
+     *  `unread` after. Does nothing for a file held or being read, or one not in the tree. */
+    read(path: string): Promise<void> {
+        const sha = this.otherTree.get(path);
+        if (sha === undefined || path in this.files || this.#bytes.has(sha) || this.#unreadWhy.has(sha)) return Promise.resolve();
+        const backend = this.backend;
+        if (backend === null) return Promise.resolve();
+        const going = this.#reading.get(sha);
+        if (going) return going;
+        const run = (async (): Promise<void> => {
+            try {
+                const bytes = await backend.blob(sha);
+                const text = asText(bytes);
+                if (text === null) this.#bytes.set(sha, bytes);
+                // Only if the file is still there and still this blob: it may have gone or changed while it was read.
+                else if (this.otherTree.get(path) === sha) backend.openText(path, sha, text);
+            } catch {
+                this.#unreadWhy.set(sha, 'GitHub did not give it');
+            } finally {
+                this.#reading.delete(sha);
+            }
+        })();
+        this.#reading.set(sha, run);
+        return run;
+    }
+
+    /** Whether the tree's file `path` is being read (`read`). */
+    isReading(path: string): boolean {
+        return this.#reading.has(this.otherTree.get(path) ?? '');
+    }
+
+    /** Takes `text` as the committed text of `path`, which the session has just come to hold as text (opened by
+     *  `read`, here or by someone else). */
+    opened(path: string, text: string): void {
+        if (!(path in this.base)) this.base = { ...this.base, [path]: text };
+    }
+
+    /** Holds `text`, the committed text of `path`, as a text file here only: for a session that may not write to the
+     *  room. */
+    addText(path: string, text: string): void {
+        this.files[path] = text;
+        this.opened(path, text);
+    }
+
     /** Whether the session holds the bytes of blob `sha`. */
     hasBytes(sha: string): boolean {
         return this.#bytes.has(sha);
@@ -705,19 +758,11 @@ export class Session {
         const tree = this.tree;
         if (!tree || this.readOnly) return;
         const tooLarge: string[] = [];
-        const dec = new TextDecoder('utf-8', { fatal: true });
         const placed: [string, string][] = [];
         const texts: [string, string][] = [];
         try {
             for (const f of files) {
-                let text: string | null = null;
-                if (f.bytes.length <= MAX_TEXT_UPLOAD && !f.bytes.includes(0)) {
-                    try {
-                        text = dec.decode(f.bytes);
-                    } catch {
-                        text = null;
-                    }
-                }
+                const text = asText(f.bytes);
                 if (text !== null) {
                     texts.push([f.path, text]);
                     continue;

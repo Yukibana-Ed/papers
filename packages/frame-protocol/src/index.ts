@@ -122,7 +122,10 @@ export type AppMessage =
     /** Print the shown build through the browser's print dialog; nothing when no build is shown. */
     | { readonly type: 'print' }
     /** Asks for the shown build's PDF, to save it as a file; the frame answers with `pdf`. */
-    | { readonly type: 'pdf?' };
+    | { readonly type: 'pdf?' }
+    /** For the frame at `/view`: shows `bytes`, a project file that is not text, as what they are (a PDF's pages, an
+     *  image), in place of what it showed; the frame answers with `viewed`. */
+    | { readonly type: 'view'; readonly bytes: Uint8Array };
 
 /** The language servers the frame can run. They read user content, so they run on the content origin; the editor, on
  *  the app's, talks to them through the frame. */
@@ -189,7 +192,10 @@ export type FrameMessage =
     | { readonly type: 'key'; readonly key: string; readonly code: string; readonly ctrl: boolean; readonly shift: boolean; readonly alt: boolean }
     /** A JSON-RPC message from `server`: a response, a notification, or a request of its own for the editor. */
     | { readonly type: 'lsp'; readonly server: LanguageServer; readonly message: unknown }
-    | { readonly type: 'lsp-status'; readonly server: LanguageServer; readonly status: 'starting' | 'ready' | 'failed'; readonly detail?: string };
+    | { readonly type: 'lsp-status'; readonly server: LanguageServer; readonly status: 'starting' | 'ready' | 'failed'; readonly detail?: string }
+    /** The answer to `view`: what the file was shown as, or null when it is neither a PDF nor an image the browser
+     *  reads (nothing is shown then). */
+    | { readonly type: 'viewed'; readonly kind: 'pdf' | 'image' | null };
 
 /** The handshake, over `window.postMessage`: the app sends `hello` to the frame's origin; the frame answers `welcome`
  *  to the app's origin with the port that carries every later message. */
@@ -354,6 +360,8 @@ function appFieldsMatch(x: Record<string, unknown>): boolean {
             return true;
         case 'pdf?':
             return true;
+        case 'view':
+            return isBytes(x['bytes']);
         default:
             return false;
     }
@@ -394,6 +402,8 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
             return isString(x['url']) && isOpenableUrl(x['url']);
         case 'pdf':
             return x['pdf'] === null || isBytes(x['pdf']);
+        case 'viewed':
+            return x['kind'] === null || oneOf(x['kind'], 'pdf', 'image');
         case 'scale':
             return isNumber(x['scale']) && x['scale'] > 0;
         case 'zoomed':
