@@ -3,6 +3,7 @@ import { IdSet, type Authors, type BaseFile } from '@yukibana/papers-room-protoc
 import type { Run } from './model.ts';
 import { RangeMap } from './ranges.ts';
 import { yRuns } from './yruns.ts';
+import { RoomTree } from '#lib/room/tree.svelte.ts';
 
 /** The review document's map of accepted suggestions: `client:clock` of the inserted text → JSON `{ len, by }`, `by`
  *  being who suggested it. Who accepted it is whoever wrote those characters. */
@@ -17,6 +18,8 @@ export const ACCEPTED = 'accepted';
 export class ReviewSource {
     version = $state(0);
     readonly files: Y.Map<Y.Text>;
+    /** The text document's tree beyond the texts: files gone from their committed path, files that are not text moved. */
+    readonly tree: RoomTree;
     private readonly writers = new Map<number, string>();
     private readonly deleted = new RangeMap<string>();
     private suggested = new RangeMap<string>();
@@ -30,6 +33,7 @@ export class ReviewSource {
         readonly me: string,
     ) {
         this.files = text.getMap<Y.Text>('files');
+        this.tree = new RoomTree(text);
         this.writers.set(text.clientID, me);
         const onTransaction = (tr: Y.Transaction): void => {
             if (!tr.local) return;
@@ -103,7 +107,8 @@ export class ReviewSource {
      *  caller compares texts). Reads `version`. */
     runs(path: string, baseText: string): Run[] | null {
         void this.version;
-        const text = this.files.get(path);
+        void this.tree.textPaths;
+        const text = this.tree.text(path);
         const ids = this.base.get(path);
         if (!text || !ids) return null;
         return yRuns(text, baseText, ids, {
@@ -116,7 +121,7 @@ export class ReviewSource {
     /** Makes `path`'s session text `to`, as one change spanning where they differ (a revert, or its undo). Does
      *  nothing for a file the room does not have. */
     replace(path: string, to: string): void {
-        const text = this.files.get(path);
+        const text = this.tree.text(path);
         if (!text) return;
         const from = text.toJSON();
         let start = 0;
@@ -141,5 +146,6 @@ export class ReviewSource {
 
     dispose(): void {
         this.stop();
+        this.tree.dispose();
     }
 }

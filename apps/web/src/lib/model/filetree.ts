@@ -15,7 +15,7 @@ export function allFolders(paths: readonly string[]): Set<string> {
 }
 
 /** The rows of the file list for `paths`: each folder as a row before what it holds, and nothing of a folder in
- *  `closed` but its own row.
+ *  `closed` but its own row. A path ending in `/` names a folder that holds nothing (yet): it has its folder rows only.
  *  Precondition: the files of a folder are together in `paths` (as `sortPaths` orders them).
  *  Promises: every file whose folders are all open has a row, in the order of `paths`, after the rows of its folders. */
 export function treeRows(paths: readonly string[], closed: ReadonlySet<string>): TreeRow[] {
@@ -35,7 +35,107 @@ export function treeRows(paths: readonly string[], closed: ReadonlySet<string>):
             visible = open;
         }
         shown = folders;
-        if (visible) rows.push({ kind: 'file', path, name: path.split('/').at(-1) ?? path, depth: folders.length });
+        const name = path.split('/').at(-1) ?? path;
+        if (visible && name !== '') rows.push({ kind: 'file', path, name, depth: folders.length });
     }
     return rows;
+}
+
+/** Orders paths as the file list shows them: in each folder its folders first, then its files, each by name. */
+export function sortPaths(a: string, b: string): number {
+    const pa = a.split('/');
+    const pb = b.split('/');
+    for (let i = 0; ; i++) {
+        const x = pa[i];
+        const y = pb[i];
+        if (x === undefined || y === undefined) return pa.length - pb.length;
+        if (x !== y) {
+            const xFile = i === pa.length - 1;
+            const yFile = i === pb.length - 1;
+            if (xFile !== yFile) return xFile ? 1 : -1;
+            return x.localeCompare(y);
+        }
+    }
+}
+
+/** The folder `path` is in: `''` for the project's top. */
+export function parentOf(path: string): string {
+    const i = path.lastIndexOf('/');
+    return i < 0 ? '' : path.slice(0, i);
+}
+
+/** `name` in `folder` (`''`: the top). */
+export function childPath(folder: string, name: string): string {
+    return folder === '' ? name : `${folder}/${name}`;
+}
+
+/** Whether `path` is `folder` or inside it. */
+export function within(path: string, folder: string): boolean {
+    return path === folder || path.startsWith(`${folder}/`);
+}
+
+/** What is at a path of the file list: a file, a folder, or nothing. */
+export type Taken = (path: string) => 'file' | 'folder' | null;
+
+/** What is at each path of `entries` (the list's files, and its empty folders ending in `/`). */
+export function takenIn(entries: readonly string[]): Taken {
+    const files = new Set(entries.filter(e => !e.endsWith('/')));
+    const folders = new Set(entries.flatMap(e => foldersOf(e.endsWith('/') ? `${e}x` : e)));
+    return path => (files.has(path) ? 'file' : folders.has(path) ? 'folder' : null);
+}
+
+/** Why `name` cannot name a new file or folder in `folder`, as a short clause, or null when it can. With `nested`, it
+ *  may name folders on the way (`figures/plot.tex`), new or already there. */
+export function nameProblem(name: string, folder: string, nested: boolean, taken: Taken): string | null {
+    const parts = name.split('/');
+    if (name.trim() === '') return 'Name it';
+    if (!nested && parts.length > 1) return 'No / in a name';
+    for (const part of parts) {
+        if (part === '' || part.trim() !== part) return 'No empty name or edge spaces';
+        if (part === '.' || part === '..' || part === '.git') return `Not ${part}`;
+        // Control characters and backslashes make paths that some systems do not take.
+        if (Array.from({ length: part.length }, (_, i) => part.charCodeAt(i)).some(c => c === 0x5c || c < 0x20 || c === 0x7f)) return 'No \\ or control characters';
+    }
+    for (let i = 1; i <= parts.length; i++) {
+        const at = childPath(folder, parts.slice(0, i).join('/'));
+        const there = taken(at);
+        if (there === 'file' || (there === 'folder' && i === parts.length)) return `${parts[i - 1]} exists`;
+    }
+    return null;
+}
+
+/** Where moving `paths` (files and folders of the list) into `folder` puts each of `entries` (the list's files, and
+ *  its empty folders ending in `/`), as `[from, to]` pairs: only those that move, a folder with everything in it. Null
+ *  when the move cannot be made: a folder into itself or one of its own, or onto a name `folder` already has.
+ *  Promises: every `to` is a path no entry that stays has, and no two are the same. */
+export function moveInto(paths: readonly string[], folder: string, entries: readonly string[]): [string, string][] | null {
+    const moving = paths.filter(p => parentOf(p) !== folder);
+    const names = new Set<string>();
+    for (const p of moving) {
+        if (folder !== '' && within(folder, p)) return null;
+        const name = p.split('/').at(-1) ?? p;
+        if (names.has(name)) return null;
+        names.add(name);
+    }
+    const moves = new Map<string, string>();
+    for (const p of moving) {
+        const to = childPath(folder, p.split('/').at(-1) ?? p);
+        for (const e of entries) if (within(e.replace(/\/$/, ''), p)) moves.set(e, to + e.slice(p.length));
+    }
+    const taken = takenIn(entries.filter(e => !moves.has(e)));
+    for (const p of moving) if (taken(childPath(folder, p.split('/').at(-1) ?? p)) !== null) return null;
+    return [...moves];
+}
+
+/** Every entry of `entries` (files, and empty folders ending in `/`) that is `path` or inside it: what deleting or
+ *  moving `path` takes along. */
+export function entriesIn(path: string, entries: readonly string[]): string[] {
+    return entries.filter(e => within(e.replace(/\/$/, ''), path));
+}
+
+/** Where renaming `path` (a file or folder of `entries`) to `name` puts each entry it takes along, as `[from, to]`
+ *  pairs. Precondition: `name` is a valid name that `path`'s folder does not have yet (`nameProblem`). */
+export function renameTo(path: string, name: string, entries: readonly string[]): [string, string][] {
+    const to = childPath(parentOf(path), name);
+    return entriesIn(path, entries).map(e => [e, to + e.slice(path.length)]);
 }

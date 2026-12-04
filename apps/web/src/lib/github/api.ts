@@ -145,7 +145,12 @@ export interface TreeEntry {
 export async function tree(token: string, owner: string, repo: string, branch: string): Promise<{ commit: string; files: TreeEntry[]; truncated: boolean }> {
     const p = repoPath(owner, repo);
     const ref = await json<{ object: { sha: string } }>(await githubFetch(`${API}/repos/${p}/git/ref/heads/${encodeURIComponent(branch)}`, { headers: headers(token) }));
-    const head = ref.object.sha;
+    return treeAt(token, owner, repo, ref.object.sha);
+}
+
+/** The files of commit `head` (blobs only), as `tree` gives them. */
+export async function treeAt(token: string, owner: string, repo: string, head: string): Promise<{ commit: string; files: TreeEntry[]; truncated: boolean }> {
+    const p = repoPath(owner, repo);
     const c = await json<{ tree: { sha: string } }>(await githubFetch(`${API}/repos/${p}/git/commits/${head}`, { headers: headers(token) }));
     const t = await json<{ tree: { path: string; type: string; sha: string; size?: number }[]; truncated: boolean }>(
         await githubFetch(`${API}/repos/${p}/git/trees/${c.tree.sha}?recursive=1`, { headers: headers(token) }),

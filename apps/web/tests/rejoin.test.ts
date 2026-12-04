@@ -97,12 +97,30 @@ describe('rejoin', () => {
         expect(paper(room).toJSON()).toBe(later.replace('First line.', 'First line, edited away.'));
     });
 
-    it('skips a file the room does not have', () => {
+    it('skips a committed file the room does not have, and brings a file made away', () => {
         const room = made(BASE);
         const local = made(BASE);
-        local.text.getMap<Y.Text>('files').set('new.tex', new Y.Text('x'));
-        expect(rejoin(local, room, { 'paper.tex': BASE })).toEqual([]);
-        expect(room.text.getMap<Y.Text>('files').has('new.tex')).toBe(false);
+        local.text.getMap<Y.Text>('files').set('old.tex', new Y.Text('x'));
+        local.text.getMap<Y.Text>('files').set('new.tex', new Y.Text('y'));
+        expect(rejoin(local, room, { 'paper.tex': BASE, 'old.tex': 'x' })).toEqual([]);
+        expect(room.text.getMap<Y.Text>('files').has('old.tex')).toBe(false);
+        expect(room.text.getMap<Y.Text>('files').get('new.tex')?.toJSON()).toBe('y');
+    });
+
+    it('deletes in the room a file deleted away, unless the room changed it', () => {
+        const room = made(BASE);
+        room.text.getMap<Y.Text>('files').set('a.tex', new Y.Text('a'));
+        room.text.getMap<Y.Text>('files').set('b.tex', new Y.Text('b, changed'));
+        const local = made(BASE);
+        local.text.getMap<string>('gone').set('a.tex', '');
+        local.text.getMap<string>('gone').set('b.tex', '');
+        local.text.getMap<string>('placed').set('fig.png', 'f'.repeat(40));
+        rejoin(local, room, { 'paper.tex': BASE, 'a.tex': 'a', 'b.tex': 'b' });
+        const files = room.text.getMap<Y.Text>('files');
+        expect(files.has('a.tex')).toBe(false);
+        expect(files.get('b.tex')?.toJSON()).toBe('b, changed');
+        expect([...room.text.getMap<string>('gone').keys()]).toEqual(['a.tex']);
+        expect(room.text.getMap<string>('placed').get('fig.png')).toBe('f'.repeat(40));
     });
 
     it('brings comment threads written away into the room', () => {

@@ -404,7 +404,8 @@ export class RoomCore {
         const files = this.text.getMap<Y.Text>('files');
         switch (m.type) {
             case 'open': {
-                if (files.has(m.path)) return;
+                // A file deleted or moved in the session (the text document's `gone` map) is not opened again.
+                if (files.has(m.path) || this.text.getMap<string>('gone').has(m.path)) return;
                 const base = this.store.getMeta('base');
                 // A file opened at another commit than the room's base would mix two states of the branch.
                 if (base !== null && base !== m.commit) return this.sendControl(p, { type: 'refused', reason: 'invalid' });

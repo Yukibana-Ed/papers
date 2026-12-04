@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allFolders, foldersOf, treeRows } from '#lib/model/filetree.ts';
+import { allFolders, childPath, entriesIn, foldersOf, moveInto, nameProblem, parentOf, renameTo, takenIn, treeRows } from '#lib/model/filetree.ts';
 import { sortPaths } from '#lib/project/load.ts';
 
 const PATHS = ['paper.tex', 'refs.bib', 'docs/README.md', 'docs/notes/a.md', 'docs/notes/b.md', 'sections/intro.tex', 'sections/deep/er/x.tex'].toSorted(sortPaths);
@@ -34,5 +34,51 @@ describe('the file list', () => {
         expect(foldersOf('a/b/c.tex')).toEqual(['a', 'a/b']);
         expect(foldersOf('c.tex')).toEqual([]);
         expect([...allFolders(PATHS)].toSorted()).toEqual(['docs', 'docs/notes', 'sections', 'sections/deep', 'sections/deep/er']);
+    });
+});
+
+describe('changing the tree', () => {
+    const entries = ['figs/', 'sections/a.tex', 'sections/b.tex', 'sections/old/c.tex', 'main.tex'].toSorted(sortPaths);
+
+    it('shows an empty folder as a folder row alone', () => {
+        expect(treeRows(['empty/', 'main.tex'], new Set()).map(r => `${r.kind}:${r.path}`)).toEqual(['folder:empty', 'file:main.tex']);
+    });
+
+    it('checks a new name: empty, slashes, dots, backslashes and names already there', () => {
+        const taken = takenIn(entries);
+        expect(nameProblem('', '', false, taken)).toBe('Name it');
+        expect(nameProblem('a/b.tex', 'sections', false, taken)).toBe('No / in a name');
+        expect(nameProblem('..', '', true, taken)).toBe('Not ..');
+        expect(nameProblem('x\\y', '', true, taken)).toBe('No \\ or control characters');
+        expect(nameProblem('a.tex', 'sections', false, taken)).toBe('a.tex exists');
+        expect(nameProblem('old', 'sections', false, taken)).toBe('old exists');
+        expect(nameProblem('old/d.tex', 'sections', true, taken)).toBeNull();
+        expect(nameProblem('main.tex/x', '', true, taken)).toBe('main.tex exists');
+        expect(nameProblem('d.tex', 'sections', false, taken)).toBeNull();
+    });
+
+    it('moves a file or a folder, with what it holds, into a folder', () => {
+        expect(moveInto(['main.tex'], 'figs', entries)).toEqual([['main.tex', 'figs/main.tex']]);
+        expect(moveInto(['sections/old'], '', entries)).toEqual([['sections/old/c.tex', 'old/c.tex']]);
+        expect(moveInto(['figs'], 'sections', entries)).toEqual([['figs/', 'sections/figs/']]);
+        // Into its own folder: nothing moves.
+        expect(moveInto(['sections/a.tex'], 'sections', entries)).toEqual([]);
+    });
+
+    it('refuses a folder into itself or one of its own, and a name the folder has', () => {
+        expect(moveInto(['sections'], 'sections/old', entries)).toBeNull();
+        expect(moveInto(['sections'], 'sections', entries)).toBeNull();
+        expect(moveInto(['sections/a.tex'], '', ['a.tex', 'sections/a.tex'])).toBeNull();
+    });
+
+    it('renames a folder with everything in it', () => {
+        expect(renameTo('sections', 'parts', entries)).toEqual([
+            ['sections/old/c.tex', 'parts/old/c.tex'],
+            ['sections/a.tex', 'parts/a.tex'],
+            ['sections/b.tex', 'parts/b.tex'],
+        ]);
+        expect(entriesIn('sections/old', entries)).toEqual(['sections/old/c.tex']);
+        expect(parentOf('a/b/c')).toBe('a/b');
+        expect(childPath('', 'x')).toBe('x');
     });
 });

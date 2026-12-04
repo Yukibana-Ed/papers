@@ -1,6 +1,7 @@
 import type { BaseFile } from '@yukibana/papers-room-protocol';
 import * as Y from 'yjs';
 import { merge3 } from '#lib/model/merge.ts';
+import { PATHS, displayPaths } from '#lib/room/tree.svelte.ts';
 
 /** What a push made outside the room brings: the branch's head and its text files there. */
 export interface Theirs {
@@ -45,9 +46,11 @@ export function mergePush(doc: Y.Doc, committed: Readonly<Record<string, string>
     const changed: BaseFile[] = [];
     const conflicts: string[] = [];
     copy.transact(() => {
+        // A file renamed in the session is found by its key, which is its committed path: their change lands in it.
+        const keys = new Map([...displayPaths(files, copy.getMap<string>(PATHS))].map(([key, path]) => [path, key]));
         for (const [path, their] of theirs.texts) {
             const was = committed[path];
-            const ours = files.get(path);
+            const ours = files.get(keys.get(path) ?? path);
             if (was === their.text && ours !== undefined) continue;
             changed.push({ path, blob: their.blob, text: their.text, items: '' });
             if (ours === undefined) {

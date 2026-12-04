@@ -6,9 +6,7 @@
     import type { FrameMessage, SourceLines, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
     import { anchorOf } from '#lib/comments/lines-anchor.ts';
     import { onDestroy, onMount, untrack } from 'svelte';
-    import { SvelteSet } from 'svelte/reactivity';
-    import { allFolders, foldersOf, treeRows } from '#lib/model/filetree.ts';
-    import { sortPaths } from '#lib/project/load.ts';
+    import type * as Y from 'yjs';
     import { sourceFiles, sourcesName } from '#lib/project/sources.ts';
     import { saveFile } from '#lib/ui/save.ts';
     import type { CommentOps } from '#lib/comments/ops.ts';
@@ -29,6 +27,7 @@
     import { tip } from '#lib/ui/tooltip.ts';
     import type { Command } from './commands.ts';
     import { createDock, type Dock, type Front } from './dock.svelte.ts';
+    import FilesPanel from './FilesPanel.svelte';
     import Header from './Header.svelte';
     import { CommentHover } from '#lib/comments/hover.svelte.ts';
     import Palette from './Palette.svelte';
@@ -249,23 +248,34 @@
     });
     onDestroy(() => languageClient?.dispose());
 
-    // A repository's session: every file of the room bound to its model, and files others open bound as they come.
+    // A repository's session: every text file of the room bound to its model at its path, and files others make, move or
+    // delete followed as they come (the demo has no room, but a document of its own: `Session.source`). A moved file is
+    // the same text at a new path: bound there, then gone from the old one.
+    const bound = new Map<string, Y.Text>();
     $effect(() => {
         const ed = editor;
-        // The demo has no room, but a document of its own (`Session.source`).
-        const files = room?.files ?? s.source?.files;
-        if (!ed || !files) return;
-        for (const [path, text] of files) ed.bind(path, text);
-        // Only paths that got a (new) text: edits inside a text do not reach this observer, and a deleted path has none.
-        const onFiles = (e: { changes: { keys: Map<string, { action: 'add' | 'update' | 'delete' }> } }): void => {
-            for (const [path, change] of e.changes.keys) {
-                if (change.action === 'delete') continue;
-                const text = files.get(path);
-                if (text) ed.bind(path, text);
+        const tree = s.tree;
+        if (!ed || !tree) return;
+        const now = new Map<string, Y.Text>();
+        for (const [key, path] of tree.textPaths) {
+            const text = tree.files.get(key);
+            if (text) now.set(path, text);
+        }
+        untrack(() => {
+            for (const [path, text] of now) {
+                if (bound.get(path) === text) continue;
+                if (bound.has(path)) ed.unbind(path);
+                ed.bind(path, text);
+                bound.set(path, text);
             }
-        };
-        files.observe(onFiles);
-        return () => files.unobserve(onFiles);
+            for (const path of bound.keys()) {
+                if (now.has(path)) continue;
+                bound.delete(path);
+                ed.unbind(path);
+                s.dropped(path);
+            }
+            ed.show(s.activeFile);
+        });
     });
 
     /** Saves the built PDF under the document's name: `paper/main.tex` gives `main.pdf`. */
@@ -285,7 +295,7 @@
         const backend = s.backend;
         try {
             const { zip } = await import('#lib/project/zip.ts');
-            const files = sourceFiles(s, name, backend === null ? null : (path) => backend.read(path));
+            const files = sourceFiles(s, name, backend === null ? null : (sha) => backend.blob(sha));
             const archive = await zip(files, (done, total) => (zipping = { done, total }));
             saveFile(archive, `${name}.zip`);
         } catch (e) {
@@ -540,6 +550,16 @@
         };
     }
 
+    /** The deletion toast's timer: the Undo goes after a while. */
+    function expireRemoved(key: number): () => void {
+        return () => {
+            const t = setTimeout(() => {
+                if (s.lastRemoved?.key === key) s.lastRemoved = null;
+            }, 6000);
+            return () => clearTimeout(t);
+        };
+    }
+
     function onEscape(e: KeyboardEvent): void {
         if (e.key === 'Escape' && s.popover) s.popover = null;
     }
@@ -567,67 +587,6 @@
         s.panel = 'problems';
     }
 
-    // --- the file list: folders open and close ------------------------------------------------------------------------
-    /** Every file the list shows: all of the repository's, those the editor does not open too. */
-    const listed = $derived([...new Set([...s.order, ...Object.keys(s.unread), ...s.otherFiles])].toSorted(sortPaths));
-    /** The closed folders, kept per project in this browser. Until one is toggled, a large project has its folders
-     *  closed and a small one has them open. */
-    const foldersKey = untrack(() => `papers.folders.${s.repo.owner}/${s.repo.name}`);
-    function keptFolders(): string[] | null {
-        try {
-            const kept: unknown = JSON.parse(localStorage.getItem(foldersKey) ?? 'null');
-            return Array.isArray(kept) ? kept.filter((k): k is string => typeof k === 'string') : null;
-        } catch {
-            return null;
-        }
-    }
-    const closedFolders = new SvelteSet<string>(untrack(() => keptFolders() ?? (listed.length > 40 ? allFolders(listed) : [])));
-    const fileRows = $derived(treeRows(listed, closedFolders));
-    // The folders of the file in the editor are open: the list always shows where one is.
-    $effect(() => {
-        for (const folder of foldersOf(s.activeFile)) closedFolders.delete(folder);
-    });
-    function setFolder(path: string, open: boolean): void {
-        if (open) closedFolders.delete(path);
-        else closedFolders.add(path);
-        try {
-            localStorage.setItem(foldersKey, JSON.stringify([...closedFolders]));
-        } catch {
-            // Without storage the folders are as they are until the page is left.
-        }
-    }
-    /** The list by the keyboard, as a tree: Up and Down move between rows, Left closes a folder and Right opens it. */
-    function onFilesKey(e: KeyboardEvent): void {
-        const row = e.target instanceof HTMLElement ? e.target.closest<HTMLElement>('.row-btn') : null;
-        const list = row?.closest('.filelist');
-        if (row === null || list == null || e.ctrlKey || e.metaKey || e.altKey) return;
-        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-            const rows = [...list.querySelectorAll<HTMLElement>('button.row-btn')];
-            rows[rows.indexOf(row) + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
-        } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && row.dataset['folder'] !== undefined) setFolder(row.dataset['folder'], e.key === 'ArrowRight');
-        else return;
-        e.preventDefault();
-    }
-    /** The worst problem in the files of `folder`, which a closed folder shows for them. */
-    function folderProblem(folder: string): 'error' | 'warning' | undefined {
-        let worst: 'error' | 'warning' | undefined;
-        for (const [file, severity] of problemFiles) {
-            if (!file.startsWith(`${folder}/`)) continue;
-            if (severity === 'error') return 'error';
-            if (severity === 'warning') worst = 'warning';
-        }
-        return worst;
-    }
-
-    /** Problems by file, for the file list's marks. */
-    const problemFiles = $derived.by(() => {
-        const m = new Map<string, 'error' | 'warning'>();
-        for (const p of s.problems) {
-            if (p.severity === 'error') m.set(p.file, 'error');
-            else if (p.severity === 'warning' && !m.has(p.file)) m.set(p.file, 'warning');
-        }
-        return m;
-    });
 </script>
 
 {#snippet fileTab(f: string)}
@@ -851,68 +810,14 @@
                     {/each}
                 </ul>
             {:else if s.panel === 'files'}
-                <div class="panel-head">
-                    <span>Files</span>
-                    <span class="grow"></span>
-                    {#if zipping}<span class="muted zip-count" role="status">{zipping.done} / {zipping.total}</span>{/if}
-                    <button type="button" class="yk-icon-btn icon-xs" disabled={zipping !== null} onclick={() => void downloadSources()} {...tip('Download sources', null, 'as zip')}>
-                        {#if zipping}<span class="yk-spinner zip-spin" aria-label="Preparing zip"></span>{:else}<Icon name="download" size={14} />{/if}
-                    </button>
-                </div>
-                <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-                <ul class="filelist" onkeydown={onFilesKey}>
-                    {#each fileRows as row (`${row.kind}:${row.path}`)}
-                        {#if row.kind === 'folder'}
-                            {@const worst = row.open ? undefined : folderProblem(row.path)}
-                            <li>
-                                <button
-                                    type="button"
-                                    class="row-btn folder"
-                                    class:is-closed={!row.open}
-                                    aria-expanded={row.open}
-                                    style:padding-left="{10 + row.depth * 14}px"
-                                    data-folder={row.path}
-                                    onclick={() => setFolder(row.path, !row.open)}
-                                    {...tip(row.path)}
-                                >
-                                    <Icon name="chevron" size={14} />
-                                    <span>{row.name}</span>
-                                    <span class="grow"></span>
-                                    {#if worst === 'error'}<span class="file-problem sev-error" {...tip('Errors')}><Icon name="alert" size={12} /></span>
-                                    {:else if worst === 'warning'}<span class="file-problem sev-warning" {...tip('Warnings')}><Icon name="warning" size={12} /></span>{/if}
-                                </button>
-                            </li>
-                        {:else if s.files[row.path] === undefined}
-                            {@const why = s.unread[row.path]}
-                            <li>
-                                <span class="row-btn is-unread" style:padding-left="{10 + row.depth * 14}px" {...tip(row.path, null, why === undefined ? 'not text' : `not loaded: ${why}`)}>
-                                    <Icon name="files" size={14} />
-                                    <span>{row.name}</span>
-                                </span>
-                            </li>
-                        {:else}
-                            {@const f = row.path}
-                            {@const isRoot = s.roots.includes(f)}
-                            <li>
-                                <button
-                                    type="button"
-                                    class="row-btn"
-                                    class:is-current={f === s.activeFile}
-                                    style:padding-left="{10 + row.depth * 14}px"
-                                    onclick={() => openFile(f)}
-                                    {...isRoot ? tip(f, null, 'compiles by itself') : tip(f)}
-                                >
-                                    <Icon name={isRoot ? 'doc' : 'files'} size={14} />
-                                    <span class:strong={row.depth === 0}>{row.name}</span>
-                                    <span class="grow"></span>
-                                    {#if problemFiles.get(f) === 'error'}<span class="file-problem sev-error" {...tip('Errors')}><Icon name="alert" size={12} /></span>
-                                    {:else if problemFiles.get(f) === 'warning'}<span class="file-problem sev-warning" {...tip('Warnings')}><Icon name="warning" size={12} /></span>{/if}
-                                    {#if s.changes.some((c) => c.file === f)}<span class="mod" role="img" aria-label="uncommitted">M</span>{/if}
-                                </button>
-                            </li>
-                        {/if}
-                    {/each}
-                </ul>
+                <FilesPanel session={s} onOpen={(f) => openFile(f)}>
+                    {#snippet head()}
+                        {#if zipping}<span class="muted zip-count" role="status">{zipping.done} / {zipping.total}</span>{/if}
+                        <button type="button" class="yk-icon-btn icon-xs" disabled={zipping !== null} onclick={() => void downloadSources()} {...tip('Download sources', null, 'as zip')}>
+                            {#if zipping}<span class="yk-spinner zip-spin" aria-label="Preparing zip"></span>{:else}<Icon name="download" size={14} />{/if}
+                        </button>
+                    {/snippet}
+                </FilesPanel>
             {:else if s.panel === 'problems'}
                 <ProblemsPanel session={s} onOpen={openProblem} />
             {:else}
@@ -951,7 +856,16 @@
         {/await}
     {/if}
     <TooltipLayer />
-    {#if s.lastRevert}
+    {#if s.lastRemoved}
+        {#key s.lastRemoved.key}
+            {@const gone = s.lastRemoved}
+            {@const count = gone.texts.length + gone.blobs.length}
+            <div class="yk-toast" role="status" {@attach expireRemoved(gone.key)}>
+                <span>Deleted {count === 1 ? short(gone.texts[0]?.[0] ?? gone.blobs[0]?.[0] ?? '') : count === 0 ? short(gone.folders[0] ?? '') : `${count} files`}</span>
+                <button type="button" class="toast-undo" onclick={() => s.undoRemove()} {...tip('Undo', null, 'put them back')}>Undo</button>
+            </div>
+        {/key}
+    {:else if s.lastRevert}
         {#key s.lastRevert.key}
             <div class="yk-toast" role="status" {@attach expire(s.lastRevert.key)}>
                 <span>{revertSaid(s.lastRevert.file, s.lastRevert.before, s.lastRevert.after)}</span>

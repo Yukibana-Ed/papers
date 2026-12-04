@@ -137,6 +137,20 @@ describe('room', () => {
         expect(a.file('x.tex')).toBe('abc');
     });
 
+    it('does not open again a file deleted in the session', () => {
+        const room = new RoomCore(new RoomStore(memorySql()));
+        const a = new Client(room, 'ada', 'write');
+        const b = new Client(room, 'lena', 'write');
+        a.open('old.tex', 'abc');
+        a.text.transact(() => {
+            a.text.getMap<Y.Text>('files').delete('old.tex');
+            a.text.getMap<string>('gone').set('old.tex', '');
+        });
+        b.open('old.tex', 'abc');
+        expect(a.file('old.tex')).toBeUndefined();
+        expect(b.file('old.tex')).toBeUndefined();
+    });
+
     it('lets commenters comment but not edit', () => {
         const room = new RoomCore(new RoomStore(memorySql()));
         const w = new Client(room, 'ada', 'write');

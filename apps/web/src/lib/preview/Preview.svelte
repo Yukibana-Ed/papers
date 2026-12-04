@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { FrameMessage, LanguageServer, PreviewMark, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
+    import type { FileContents, FrameMessage, LanguageServer, PreviewMark, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
     import type { Session } from '#lib/session.svelte.ts';
     import { onDestroy } from 'svelte';
     import { RunnerClient } from '#lib/runner/client.ts';
@@ -38,7 +38,7 @@
     let zoomed: Zoom | null = null;
     let frame = $state<HTMLIFrameElement | null>(null);
     let client: FrameClient | null = null;
-    let sent: Record<string, string> = {};
+    let sent: Record<string, FileContents> = {};
     let centreWaiter: ((at: SourcePoint | null) => void) | null = null;
 
     // The engine reads the root file, so it is recomputed on every edit of it, but it changes (and with it the effect
@@ -130,10 +130,10 @@
     /** The whole state, to a frame that has just connected; a reloaded one has lost its language servers too. */
     function sendAll(reconnected: boolean): void {
         if (!client) return;
-        sent = { ...session.files };
+        sent = { ...session.assets, ...session.files };
         // Before the project, whose build it decides.
         client.send({ type: 'incremental', on: buildSettings.incremental });
-        client.send({ type: 'project', files: { ...session.assets, ...sent }, root: session.root, engine });
+        client.send({ type: 'project', files: { ...sent }, root: session.root, engine });
         client.send({ type: 'theme', dark: session.dark });
         client.send({ type: 'zoom', zoom: session.zoom });
         client.send({ type: 'builder', builder: session.builder === 'computer' ? 'external' : 'browser' });
@@ -160,10 +160,10 @@
         };
     });
 
-    // Every edit, as the files that changed since the last message.
+    // Every edit, as the files that changed since the last message (build inputs too: they move and go).
     $effect(() => {
-        const now = session.files;
-        const changes: { path: string; contents: string | null }[] = [];
+        const now: Record<string, FileContents> = { ...session.assets, ...session.files };
+        const changes: { path: string; contents: FileContents | null }[] = [];
         for (const [path, text] of Object.entries(now)) if (sent[path] !== text) changes.push({ path, contents: text });
         for (const path of Object.keys(sent)) if (!(path in now)) changes.push({ path, contents: null });
         if (!changes.length || !client) return;
