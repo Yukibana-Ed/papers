@@ -129,7 +129,10 @@ export type AppMessage =
     | { readonly type: 'ahead'; readonly paths: readonly string[] }
     /** For the frame at `/view`: shows `bytes`, a project file that is not text, as what they are (a PDF's pages, an
      *  image), in place of what it showed; the frame answers with `viewed`. */
-    | { readonly type: 'view'; readonly bytes: Uint8Array };
+    | { readonly type: 'view'; readonly bytes: Uint8Array }
+    /** Show the project's Markdown file `file`, rendered, in place of the document (null: the document again). It is
+     *  rendered again as it changes; `reveal`, `centre?` and clicks then concern it. */
+    | { readonly type: 'markdown'; readonly file: string | null };
 
 /** The language servers the frame can run. They read user content, so they run on the content origin; the editor, on
  *  the app's, talks to them through the frame. */
@@ -258,6 +261,12 @@ const isBool = (x: unknown): x is boolean => typeof x === 'boolean';
 const isLine = (x: unknown): x is number => isNumber(x) && Number.isInteger(x) && x >= 0;
 const isPage = (x: unknown): x is number => isLine(x) && x >= 1;
 
+/** Whether the frame renders the project file `path` as Markdown (`markdown`): `.md`, `.markdown` and their rarer
+ *  spellings, in any case. */
+export function isMarkdownPath(path: string): boolean {
+    return /\.(md|markdown|mdown|mkd|mkdn)$/i.test(path);
+}
+
 /** Whether `x` is a `Zoom`. */
 export function isZoom(x: unknown): x is Zoom {
     return x === 'page' || x === 'width' || (isNumber(x) && x >= MIN_SCALE && x <= MAX_SCALE);
@@ -376,6 +385,8 @@ function appFieldsMatch(x: Record<string, unknown>): boolean {
             return isBytes(x['bytes']);
         case 'ahead':
             return arrayOf(x['paths'], isString);
+        case 'markdown':
+            return x['file'] === null || isString(x['file']);
         default:
             return false;
     }

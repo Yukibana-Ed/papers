@@ -12,6 +12,7 @@ import { XE_FORMAT_FILE, xetexUrl } from '#lib/xetex-assets.ts';
 import { TypstEngine } from './typst-engine.ts';
 import { spansMap } from '#lib/typst-spans.ts';
 import { Viewer } from './viewer.ts';
+import { MarkdownView } from '#lib/markdown/view.ts';
 
 /** How long the frame waits after the last change before building. */
 const DEBOUNCE_MS = 300;
@@ -25,6 +26,8 @@ const INCREMENTAL_DEBOUNCE_MS = 40;
 export class Frame {
     readonly #bridge: Bridge;
     readonly #viewer: Viewer;
+    readonly #markdown: MarkdownView;
+    readonly #scroller: HTMLElement;
     #engine = new TexEngine();
     /** Our pdfTeX, which keeps a pdfLaTeX document built while it is typed; `#engine` builds what it cannot. */
     #incremental = new IncrementalTex();
@@ -47,8 +50,14 @@ export class Frame {
     #started = false;
     #builder: 'browser' | 'external' = 'browser';
 
-    /** Precondition: `scroller` is an empty element that scrolls vertically; `appOrigin` is the app's origin. */
-    constructor(scroller: HTMLElement, appOrigin: string) {
+    /** Precondition: `scroller` and `markdown` are empty elements that scroll vertically, `markdown` hidden; `appOrigin`
+     *  is the app's origin. */
+    constructor(scroller: HTMLElement, markdown: HTMLElement, appOrigin: string) {
+        this.#scroller = scroller;
+        this.#markdown = new MarkdownView(markdown, {
+            jump: (at, word) => this.#bridge.send({ type: 'jump', at, word }),
+            open: url => this.#bridge.send({ type: 'open', url }),
+        });
         this.#viewer = new Viewer(scroller, {
             scale: scale => this.#bridge.send({ type: 'scale', scale }),
             zoomed: zoom => this.#bridge.send({ type: 'zoomed', zoom }),
@@ -79,6 +88,7 @@ export class Frame {
                 this.#root = m.root;
                 this.#engineName = m.engine;
                 this.#key = m.key ?? null;
+                this.#markdown.changed(this.#files, Object.keys(m.files));
                 this.#schedule(0);
                 if (m.key !== undefined) void this.#showKept(m.key, m.root);
                 return;
@@ -87,6 +97,10 @@ export class Frame {
                     if (c.contents === null) this.#files.delete(c.path);
                     else this.#files.set(c.path, c.contents);
                 }
+                this.#markdown.changed(
+                    this.#files,
+                    m.changes.map(c => c.path),
+                );
                 this.#schedule(this.#incrementally() ? INCREMENTAL_DEBOUNCE_MS : DEBOUNCE_MS);
                 return;
             case 'root':
@@ -95,7 +109,8 @@ export class Frame {
                 this.#schedule(0);
                 return;
             case 'reveal':
-                this.#viewer.reveal(m.at, m.mode);
+                if (this.#markdown.file !== null) this.#markdown.reveal(m.at, m.mode);
+                else this.#viewer.reveal(m.at, m.mode);
                 return;
             case 'mirror':
                 this.#viewer.setMirror(m.lines);
@@ -113,10 +128,11 @@ export class Frame {
                 this.#viewer.goToPage(m.page);
                 return;
             case 'centre?':
-                this.#bridge.send({ type: 'centre', at: this.#viewer.centre() });
+                this.#bridge.send({ type: 'centre', at: this.#markdown.file !== null ? this.#markdown.centre() : this.#viewer.centre() });
                 return;
             case 'theme':
                 document.documentElement.dataset['theme'] = m.dark ? 'dark' : 'light';
+                this.#markdown.setDark(m.dark);
                 return;
             case 'ahead':
                 if (this.#incrementalOn) this.#incremental.fetchAhead(m.paths);
@@ -155,6 +171,11 @@ export class Frame {
                 return;
             case 'pdf?':
                 this.#bridge.send({ type: 'pdf', pdf: this.#viewer.pdf });
+                return;
+            case 'markdown':
+                this.#markdown.show(m.file, this.#files);
+                // The pages stay laid out under the Markdown, so their fit and place are kept for coming back.
+                this.#scroller.inert = m.file !== null;
                 return;
             case 'lsp-stop':
                 this.#servers.get(m.server)?.terminate();
@@ -383,6 +404,7 @@ export class Frame {
         this.#incremental.close();
         window.removeEventListener('keydown', this.#onKey, true);
         this.#bridge.dispose();
+        this.#markdown.dispose();
         this.#viewer.dispose();
     }
 }
