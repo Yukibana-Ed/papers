@@ -10,6 +10,10 @@ describe('guards', () => {
         expect(isFrameMessage({ type: 'page', page: 1 })).toBe(true);
         expect(isAppMessage({ type: 'print' })).toBe(true);
         expect(isAppMessage({ type: 'pdf?' })).toBe(true);
+        expect(isAppMessage({ type: 'markdown', file: 'README.md' })).toBe(true);
+        expect(isAppMessage({ type: 'markdown', file: null })).toBe(true);
+        expect(isAppMessage({ type: 'markdown', file: 3 })).toBe(false);
+        expect(isAppMessage({ type: 'markdown' })).toBe(false);
         expect(isFrameMessage({ type: 'pdf', pdf: new Uint8Array([37, 80, 68, 70]) })).toBe(true);
         expect(isFrameMessage({ type: 'pdf', pdf: null })).toBe(true);
         expect(isFrameMessage({ type: 'pdf', pdf: '%PDF' })).toBe(false);

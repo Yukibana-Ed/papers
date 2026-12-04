@@ -23,12 +23,14 @@
     "@sveltejs/adapter-cloudflare": "catalog:",
     "@sveltejs/kit": "catalog:",
     "@sveltejs/vite-plugin-svelte": "catalog:",
+    "@types/markdown-it": "catalog:",
     "@types/node": "catalog:",
     "@yukibana/design": "catalog:",
     "@yukibana/luatex-wasm": "catalog:",
     "@yukibana/pdftex-wasm": "catalog:",
     "@yukibana/xetex-wasm": "catalog:",
     "fast-check": "catalog:",
+    "happy-dom": "catalog:",
     "pdfjs-dist": "catalog:",
     "svelte": "catalog:",
     "svelte-check": "catalog:",
@@ -42,7 +44,13 @@
     "@myriaddreamin/typst-ts-web-compiler": "catalog:",
     "@myriaddreamin/typst.ts": "catalog:",
     "@yukibana/papers-frame-protocol": "catalog:",
+    "@yukibana/papers-tex": "catalog:",
     "@yukibana/papers-tex-engine": "catalog:",
-    "@yukibana/papers-tex": "catalog:"
+    "dompurify": "catalog:",
+    "katex": "catalog:",
+    "markdown-it": "catalog:",
+    "markdown-it-footnote": "catalog:",
+    "mermaid": "catalog:",
+    "shiki": "catalog:"
   }
 }
