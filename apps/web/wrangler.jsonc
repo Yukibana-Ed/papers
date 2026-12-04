@@ -26,7 +26,7 @@
     // bind the same rooms: a preview edits real sessions.
     "durable_objects": { "bindings": [{ "name": "ROOM", "class_name": "Room", "script_name": "yukibana-papers-room" }] },
 
-    // The content origin's assets bucket, read for one object only: catalog/universe.json, the Typst Universe templates
-    // the New paper page lists (/universe.json), which the Universe workflow writes daily.
+    // The content origin's assets bucket, read for one object only: catalog/, the template catalogs
+    // the New paper page lists (/universe.json), which the Templates workflow writes daily.
     "r2_buckets": [{ "binding": "CATALOG", "bucket_name": "yukibana-papers-assets" }],
 }

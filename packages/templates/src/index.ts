@@ -32,3 +32,4 @@ export {
     type UniverseKind,
     type UniverseTemplate,
 } from './universe.ts';
+export { LATEX_KINDS, LATEX_TOPIC_KINDS, latexTemplate, loadLatexCatalog, parseLatexCatalog, searchLatex, type LatexCatalog, type LatexKind, type LatexTemplate } from './latex.ts';
