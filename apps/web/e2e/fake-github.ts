@@ -157,7 +157,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     const tree = /^\/git\/trees\/([0-9a-f]{40})$/.exec(rest)?.[1];
     if (tree !== undefined) {
-        const c = repo.commits.find(x => treeSha(x.files) === tree);
+        // A tree, or a commit for its tree, as GitHub takes either.
+        const c = repo.commits.find(x => treeSha(x.files) === tree || x.oid === tree);
         if (c === undefined) return send(res, 404, { message: 'Not Found' });
         return send(res, 200, { truncated: false, tree: [...c.files].map(([p, b]) => ({ path: p, type: 'blob', sha: blobSha(b), size: b.length })) });
     }

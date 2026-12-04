@@ -75,8 +75,9 @@ export type Zoom = 'page' | 'width' | number;
 
 /** What the app sends the frame. */
 export type AppMessage =
-    /** The whole project, once, and again when the user switches branch: replaces every file the frame holds. */
-    | { readonly type: 'project'; readonly files: Readonly<Record<string, FileContents>>; readonly root: string; readonly engine: Engine }
+    /** The whole project, once, and again when the user switches branch: replaces every file the frame holds. `key`
+     *  names the project and branch: the frame keeps its last PDF under it, and shows that at once until it built. */
+    | { readonly type: 'project'; readonly files: Readonly<Record<string, FileContents>>; readonly root: string; readonly engine: Engine; readonly key?: string }
     /** Files changed, added (`contents` set) or removed (`contents` null) since the last message. */
     | { readonly type: 'files'; readonly changes: readonly { readonly path: string; readonly contents: FileContents | null }[] }
     /** Which file compiles: the frame builds it now and after every later change. */
@@ -322,7 +323,13 @@ function isChange(x: unknown): boolean {
 function appFieldsMatch(x: Record<string, unknown>): boolean {
     switch (x['type']) {
         case 'project':
-            return isRecord(x['files']) && Object.values(x['files']).every(isContents) && isString(x['root']) && oneOf(x['engine'], 'pdflatex', 'xelatex', 'lualatex', 'typst');
+            return (
+                isRecord(x['files']) &&
+                Object.values(x['files']).every(isContents) &&
+                isString(x['root']) &&
+                oneOf(x['engine'], 'pdflatex', 'xelatex', 'lualatex', 'typst') &&
+                (x['key'] === undefined || isString(x['key']))
+            );
         case 'files':
             return arrayOf(x['changes'], isChange);
         case 'root':

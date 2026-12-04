@@ -140,20 +140,25 @@ export interface TreeEntry {
     readonly size: number;
 }
 
-/** The head commit of `branch` and the files of its tree, recursively, in one call. `truncated` when GitHub cut the
- *  list (above 100 000 entries or 7 MB): the caller then lists the document's folder instead. */
+/** The head commit of `branch` and the files of its tree, recursively. `truncated` when GitHub cut the list (above
+ *  100 000 entries or 7 MB). */
 export async function tree(token: string, owner: string, repo: string, branch: string): Promise<{ commit: string; files: TreeEntry[]; truncated: boolean }> {
-    const p = repoPath(owner, repo);
-    const ref = await json<{ object: { sha: string } }>(await githubFetch(`${API}/repos/${p}/git/ref/heads/${encodeURIComponent(branch)}`, { headers: headers(token) }));
-    return treeAt(token, owner, repo, ref.object.sha);
+    return treeAt(token, owner, repo, await headOf(token, owner, repo, branch));
 }
 
-/** The files of commit `head` (blobs only), as `tree` gives them. */
+/** The commit `branch` of `owner/repo` is at. */
+export async function headOf(token: string, owner: string, repo: string, branch: string): Promise<string> {
+    const ref = await json<{ object: { sha: string } }>(
+        await githubFetch(`${API}/repos/${repoPath(owner, repo)}/git/ref/heads/${encodeURIComponent(branch)}`, { headers: headers(token) }),
+    );
+    return ref.object.sha;
+}
+
+/** The files of commit `head` (blobs only), as `tree` gives them, in one call (GitHub takes a commit for its tree). */
 export async function treeAt(token: string, owner: string, repo: string, head: string): Promise<{ commit: string; files: TreeEntry[]; truncated: boolean }> {
-    const p = repoPath(owner, repo);
-    const c = await json<{ tree: { sha: string } }>(await githubFetch(`${API}/repos/${p}/git/commits/${head}`, { headers: headers(token) }));
+    if (!/^[0-9a-f]{40}$/.test(head)) throw new GitHubError(400, 'Invalid commit');
     const t = await json<{ tree: { path: string; type: string; sha: string; size?: number }[]; truncated: boolean }>(
-        await githubFetch(`${API}/repos/${p}/git/trees/${c.tree.sha}?recursive=1`, { headers: headers(token) }),
+        await githubFetch(`${API}/repos/${repoPath(owner, repo)}/git/trees/${head}?recursive=1`, { headers: headers(token) }),
     );
     return { commit: head, truncated: t.truncated, files: t.tree.filter(e => e.type === 'blob').map(e => ({ path: e.path, sha: e.sha, size: e.size ?? 0 })) };
 }

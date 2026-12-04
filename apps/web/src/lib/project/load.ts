@@ -1,4 +1,5 @@
-import { GitHubError, TEXTS_PER_CALL, blob, blobTexts, branchNames, repoInfo, tree, treeAt, type TreeEntry } from '#lib/github/api.ts';
+import { GitHubError, TEXTS_PER_CALL, blob, blobTexts, branchNames, headOf, repoInfo, treeAt, type TreeEntry } from '#lib/github/api.ts';
+import { keepBlobs, keepTree, keptBlobs, keptTree } from '#lib/github/cache.ts';
 import { SignInNeeded, dropToken, githubToken } from '#lib/github/token.ts';
 import { sortPaths } from '#lib/model/filetree.ts';
 import { FileIndex, MAX_TEXT, asText, neededFiles, scanText } from '#lib/model/needed.ts';
@@ -83,11 +84,17 @@ export async function loadProject(
     onProgress: (done: number, total: number) => void,
     also: readonly string[] = [],
 ): Promise<LoadedProject> {
-    const info = await gh(token => repoInfo(token, owner, repo));
+    // The branch's head is asked for beside the repository when the branch is known: one round trip.
+    const [info, known] = await Promise.all([gh(token => repoInfo(token, owner, repo)), branch === null ? null : gh(token => headOf(token, owner, repo, branch))]);
     const b = branch ?? info.defaultBranch;
-    const t = await gh(token => tree(token, owner, repo, b));
+    const commit = known ?? (await gh(token => headOf(token, owner, repo, b)));
+    // The files of a commit this browser listed before are kept (`cache.ts`).
+    const key = `${owner}/${repo}#${b}`.toLowerCase();
+    const kept = await keptTree(key, commit);
+    const t = kept === null ? await gh(token => treeAt(token, owner, repo, commit)) : { commit, files: kept, truncated: false };
     // GitHub lists at most 100,000 entries in one tree: a project that opened without the rest would look complete.
     if (t.truncated) throw new LoadError('failed', 'Too many files to open');
+    if (kept === null) void keepTree(key, commit, t.files);
     const read = await readNeeded(owner, repo, t.files, also, onProgress);
     const order = t.files.map(f => f.path).toSorted(sortPaths);
     const blobs = new Map(t.files.map(f => [f.path, f.sha]));
@@ -141,12 +148,26 @@ async function readNeeded(
 /** How many GraphQL calls for texts are in flight at most. */
 const TEXT_CALLS_AT_ONCE = 4;
 
-/** Reads `files` of `owner/repo`, giving each to `got`: its text when it is text (`asText`), else its bytes, or null
- *  when GitHub did not give it. Texts come a hundred to a GraphQL call (measured 2026-12-04: 300 files in 0.6 to 1.5 s,
+/** Reads `all` of `owner/repo`, giving each to `got`: its text when it is text (`asText`), else its bytes, or null
+ *  when GitHub did not give it. A blob this browser kept is taken from there (`cache.ts`), and every blob read is
+ *  kept. Texts come a hundred to a GraphQL call (measured 2026-12-04: 300 files in 0.6 to 1.5 s,
  *  against 3.6 to 4 s for REST 24 at a time); a file that call does not give as text (binary, cut short, another
  *  encoding, larger than `MAX_TEXT`, or the call failed) comes through REST, 24 at a time. Rethrows a sign-in
  *  `LoadError`. */
-async function readFiles(owner: string, repo: string, files: readonly TreeEntry[], got: (f: TreeEntry, contents: string | Uint8Array | null) => void): Promise<void> {
+async function readFiles(owner: string, repo: string, all: readonly TreeEntry[], got: (f: TreeEntry, contents: string | Uint8Array | null) => void): Promise<void> {
+    // What this browser kept from before costs nothing.
+    const kept = await keptBlobs([...new Set(all.map(f => f.sha))]);
+    const files: TreeEntry[] = [];
+    for (const f of all) {
+        const bytes = kept.get(f.sha);
+        if (bytes === undefined) files.push(f);
+        else got(f, asText(bytes) ?? bytes);
+    }
+    const fetched = new Map<string, Uint8Array>();
+    const give = (f: TreeEntry, contents: string | Uint8Array | null, bytes: Uint8Array | null): void => {
+        if (bytes !== null) fetched.set(f.sha, bytes);
+        got(f, contents);
+    };
     const rest = new Map(files.map(f => [f.sha, f]));
     const small = files.filter(f => f.size <= MAX_TEXT);
     const calls: TreeEntry[][] = [];
@@ -161,10 +182,11 @@ async function readFiles(owner: string, repo: string, files: readonly TreeEntry[
         }
         for (const f of call) {
             const text = texts.get(f.sha);
+            if (text === undefined) continue;
             // GitHub's test for text is not ours: a text with a NUL early on, say, is held as bytes.
-            if (text === undefined || asText(new TextEncoder().encode(text)) === null) continue;
+            const bytes = new TextEncoder().encode(text);
             rest.delete(f.sha);
-            got(f, text);
+            give(f, asText(bytes) ?? bytes, bytes);
         }
     });
     const left = files.filter(f => rest.has(f.sha));
@@ -172,12 +194,13 @@ async function readFiles(owner: string, repo: string, files: readonly TreeEntry[
         try {
             const r = await gh(token => blob(token, owner, repo, f.sha));
             const bytes = new Uint8Array(await r.arrayBuffer());
-            got(f, asText(bytes) ?? bytes);
+            give(f, asText(bytes) ?? bytes, bytes);
         } catch (e) {
             if (e instanceof LoadError && e.kind === 'signin') throw e;
-            got(f, null);
+            give(f, null, null);
         }
     });
+    void keepBlobs(fetched);
 }
 
 /** The texts of the files `paths` at commit `commit` of `owner/repo`: the files that are there and are text. */

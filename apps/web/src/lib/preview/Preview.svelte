@@ -138,7 +138,7 @@
         // Before the project, whose build it decides.
         client.send({ type: 'incremental', on: buildSettings.incremental });
         client.send({ type: 'ahead', paths: [...session.ahead] });
-        client.send({ type: 'project', files: { ...sent }, root: session.root, engine });
+        client.send({ type: 'project', files: { ...sent }, root: session.root, engine, key: `${session.repo.owner}/${session.repo.name}#${session.branch}` });
         client.send({ type: 'theme', dark: session.dark });
         client.send({ type: 'zoom', zoom: session.zoom });
         client.send({ type: 'builder', builder: session.builder === 'computer' ? 'external' : 'browser' });

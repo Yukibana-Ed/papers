@@ -11,6 +11,7 @@
     import type { User } from '#lib/model/types.ts';
     import { RoomClient, TicketRefused } from '#lib/room/client.ts';
     import { keepLocal, localKey, readLocal } from '#lib/room/local.ts';
+    import { keepBlobs, keptBlobs } from '#lib/github/cache.ts';
     import { rejoin } from '#lib/room/rejoin.ts';
     import { syncReview } from '#lib/room/sync.svelte.ts';
     import { Session } from '#lib/session.svelte.ts';
@@ -176,8 +177,12 @@
                 void githubToken().then((token) => unpinBlobs(token, p.owner, p.repo, p.branch, shas));
             },
             async blob(sha) {
+                const kept = (await keptBlobs([sha])).get(sha);
+                if (kept !== undefined) return kept;
                 const res = await gh((token) => blob(token, p.owner, p.repo, sha));
-                return new Uint8Array(await res.arrayBuffer());
+                const bytes = new Uint8Array(await res.arrayBuffer());
+                void keepBlobs([[sha, bytes]]);
+                return bytes;
             },
             remember(texLive, project) {
                 r.review.transact(() => {
