@@ -48,6 +48,9 @@ async function compile(url: string): Promise<WebAssembly.Module> {
 /** The file TeX Live has at `path`, fetched now. Throws when the store does not answer with it. */
 function fetchNow(path: string): Uint8Array {
     const rel = path.slice(ROOT.length + 1);
+    const early = came.get(rel);
+    if (early !== undefined) return early;
+    fetchedNow.add(rel);
     const request = new XMLHttpRequest();
     request.open('GET', `${TL_FILE_PATH}${rel.split('/').map(encodeURIComponent).join('/')}`, false);
     request.responseType = 'arraybuffer';
@@ -58,6 +61,9 @@ function fetchNow(path: string): Uint8Array {
 }
 
 const FOLLOWS: Follows = recorded;
+/** The TeX Live files fetched one at a time (`fetchNow`), from TeX Live's root: the app keeps them for a first build
+ *  elsewhere to fetch ahead. */
+const fetchedNow = new Set<string>();
 /** pdfTeX's map of fonts to their files, from TeX Live's root. */
 const FONT_MAP = 'texmf-var/fonts/map/pdftex/updmap/pdftex.map';
 /** How many requests for files ahead are in flight at most. */
@@ -66,6 +72,8 @@ const AHEAD_AT_ONCE = 32;
 /** The files fetched ahead, by path from TeX Live's root, each asked for once: its bytes, or null when the request
  *  failed (the engine then asks for it itself). */
 const ahead = new Map<string, Promise<Uint8Array | null>>();
+/** Those of them that have come, for `fetchNow` to take while the tree is not given them yet. */
+const came = new Map<string, Uint8Array>();
 /** Those of them the tree was not given yet. */
 const ungiven = new Set<string>();
 const queue: (() => Promise<void>)[] = [];
@@ -88,7 +96,12 @@ function pump(): void {
 function fetchAhead(root: string): void {
     const texts = new Map<string, string>();
     for (const [path, bytes] of sources) if (/\.(tex|cls|sty|ltx)$/i.test(path)) texts.set(path, decoder.decode(bytes));
-    for (const path of aheadFor(root, texts, FOLLOWS)) {
+    fetchAll(aheadFor(root, texts, FOLLOWS));
+}
+
+/** Starts fetching `paths` (from TeX Live's root), apart from those already asked for. */
+function fetchAll(paths: Iterable<string>): void {
+    for (const path of new Set(paths)) {
         if (ahead.has(path)) continue;
         ungiven.add(path);
         ahead.set(
@@ -96,7 +109,9 @@ function fetchAhead(root: string): void {
             new Promise(resolve => {
                 queue.push(async () => {
                     try {
-                        resolve(await download(`${TL_FILE_PATH}${path.split('/').map(encodeURIComponent).join('/')}`));
+                        const bytes = await download(`${TL_FILE_PATH}${path.split('/').map(encodeURIComponent).join('/')}`);
+                        came.set(path, bytes);
+                        resolve(bytes);
                     } catch {
                         resolve(null);
                     }
@@ -113,6 +128,7 @@ async function giveAhead(tree: RemoteTree): Promise<void> {
     const fetched = await Promise.all(paths.map(p => ahead.get(p) ?? Promise.resolve(null)));
     paths.forEach((path, i) => {
         ungiven.delete(path);
+        came.delete(path);
         const bytes = fetched[i];
         if (bytes !== null && bytes !== undefined && tree.wants(`${ROOT}/${path}`)) tree.give(`${ROOT}/${path}`, bytes);
     });
@@ -292,6 +308,7 @@ async function work(): Promise<void> {
                         pass: result.pass,
                         settled: result.settled,
                         ms: result.ms,
+                        fetched: [...fetchedNow],
                     },
                     pdf === null ? [] : [pdf.buffer],
                 );
@@ -380,7 +397,8 @@ self.addEventListener('message', (e: MessageEvent<ToLatexWorker>) => {
     if (e.data.type === 'stop') {
         wanted = false;
         preparing = null;
-    } else build(e.data);
+    } else if (e.data.type === 'ahead') fetchAll(e.data.paths);
+    else build(e.data);
 });
 
 const t0 = performance.now();

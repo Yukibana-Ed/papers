@@ -140,20 +140,25 @@ export interface TreeEntry {
     readonly size: number;
 }
 
-/** The head commit of `branch` and the files of its tree, recursively, in one call. `truncated` when GitHub cut the
- *  list (above 100 000 entries or 7 MB): the caller then lists the document's folder instead. */
+/** The head commit of `branch` and the files of its tree, recursively. `truncated` when GitHub cut the list (above
+ *  100 000 entries or 7 MB). */
 export async function tree(token: string, owner: string, repo: string, branch: string): Promise<{ commit: string; files: TreeEntry[]; truncated: boolean }> {
-    const p = repoPath(owner, repo);
-    const ref = await json<{ object: { sha: string } }>(await githubFetch(`${API}/repos/${p}/git/ref/heads/${encodeURIComponent(branch)}`, { headers: headers(token) }));
-    return treeAt(token, owner, repo, ref.object.sha);
+    return treeAt(token, owner, repo, await headOf(token, owner, repo, branch));
 }
 
-/** The files of commit `head` (blobs only), as `tree` gives them. */
+/** The commit `branch` of `owner/repo` is at. */
+export async function headOf(token: string, owner: string, repo: string, branch: string): Promise<string> {
+    const ref = await json<{ object: { sha: string } }>(
+        await githubFetch(`${API}/repos/${repoPath(owner, repo)}/git/ref/heads/${encodeURIComponent(branch)}`, { headers: headers(token) }),
+    );
+    return ref.object.sha;
+}
+
+/** The files of commit `head` (blobs only), as `tree` gives them, in one call (GitHub takes a commit for its tree). */
 export async function treeAt(token: string, owner: string, repo: string, head: string): Promise<{ commit: string; files: TreeEntry[]; truncated: boolean }> {
-    const p = repoPath(owner, repo);
-    const c = await json<{ tree: { sha: string } }>(await githubFetch(`${API}/repos/${p}/git/commits/${head}`, { headers: headers(token) }));
+    if (!/^[0-9a-f]{40}$/.test(head)) throw new GitHubError(400, 'Invalid commit');
     const t = await json<{ tree: { path: string; type: string; sha: string; size?: number }[]; truncated: boolean }>(
-        await githubFetch(`${API}/repos/${p}/git/trees/${c.tree.sha}?recursive=1`, { headers: headers(token) }),
+        await githubFetch(`${API}/repos/${repoPath(owner, repo)}/git/trees/${head}?recursive=1`, { headers: headers(token) }),
     );
     return { commit: head, truncated: t.truncated, files: t.tree.filter(e => e.type === 'blob').map(e => ({ path: e.path, sha: e.sha, size: e.size ?? 0 })) };
 }
@@ -164,6 +169,48 @@ export async function blob(token: string, owner: string, repo: string, sha: stri
     const r = await githubFetch(`${API}/repos/${repoPath(owner, repo)}/git/blobs/${sha}`, { headers: headers(token, 'application/vnd.github.raw') });
     if (!r.ok) throw new GitHubError(r.status, `GitHub answered ${r.status}`);
     return r;
+}
+
+/** The git blob SHA of `bytes`, as git computes it: SHA-1 of `blob <length>\0` and the bytes. */
+export async function gitBlobSha(bytes: Uint8Array): Promise<string> {
+    const head = new TextEncoder().encode(`blob ${bytes.length}\0`);
+    const all = new Uint8Array(head.length + bytes.length);
+    all.set(head);
+    all.set(bytes, head.length);
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-1', all));
+    return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** How many blobs one GraphQL call asks for at most (cost 1 per 100). */
+export const TEXTS_PER_CALL = 100;
+
+/** The texts of blobs `shas` (at most `TEXTS_PER_CALL`) of `owner/repo`, in one GraphQL call: sha → text, for each blob
+ *  GitHub gives as text whose UTF-8 bytes are the blob's own (its git SHA checked), so a text here is the file exactly.
+ *  A blob GitHub takes for binary, cuts short, or gives as other bytes (another encoding) is not in the result: read
+ *  it with `blob`. Throws a `GitHubError` when the call fails as a whole. */
+export async function blobTexts(token: string, owner: string, repo: string, shas: readonly string[]): Promise<Map<string, string>> {
+    if (shas.length > TEXTS_PER_CALL || shas.some(s => !/^[0-9a-f]{40}$/.test(s))) throw new GitHubError(400, 'Invalid blobs');
+    const fields = shas.map((s, i) => `b${i}: object(oid: "${s}") { ... on Blob { isBinary isTruncated text } }`).join(' ');
+    const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`;
+    const [o, n] = repoPath(owner, repo).split('/');
+    const r = await json<{ data?: { repository?: Record<string, { isBinary?: boolean; isTruncated?: boolean; text?: string | null } | null> | null } }>(
+        await githubFetch(`${API}/graphql`, {
+            method: 'POST',
+            headers: { ...headers(token), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ query, variables: { owner: o, name: n } }),
+        }),
+    );
+    const found = r.data?.repository;
+    if (!found) throw new GitHubError(404, 'Not found');
+    const out = new Map<string, string>();
+    await Promise.all(
+        shas.map(async (sha, i) => {
+            const b = found[`b${i}`];
+            if (!b || b.isBinary !== false || b.isTruncated !== false || typeof b.text !== 'string') return;
+            if ((await gitBlobSha(new TextEncoder().encode(b.text))) === sha) out.set(sha, b.text);
+        }),
+    );
+    return out;
 }
 
 /** A `Co-authored-by` trailer for GitHub user `login` (`name` shown), with the noreply address GitHub links to the

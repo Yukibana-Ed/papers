@@ -328,6 +328,11 @@ export class SourceEditor {
         m.pushEditOperations = (before, ops, computer, ...rest) => apply(before, ops.map(cleanOp), computer, ...rest);
     }
 
+    /** Gives `file` a model holding `text`, unless it has one: a file held as text that no shared text backs. */
+    ensure(file: string, text: string): void {
+        if (!this.models.has(file)) this.addModel(file, text);
+    }
+
     /** Keeps `file`'s committed text the same text as `text`, a file of the room, both ways; adds the file if it is new.
      *  When they differ, the room's text wins and the file's suggestions go. */
     bind(file: string, text: Y.Text): void {

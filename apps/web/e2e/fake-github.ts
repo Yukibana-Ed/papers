@@ -55,7 +55,13 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         const name = control[1] ?? '';
         if (req.method === 'PUT') {
             const b = await body(req);
-            const files = new Map(Object.entries((field(b, 'files') ?? {}) as Record<string, string>).map(([p, text]) => [p, Buffer.from(text)]));
+            // A file given as `base64:<data>` is those bytes: a test's image or PDF.
+            const files = new Map(
+                Object.entries((field(b, 'files') ?? {}) as Record<string, string>).map(([p, text]) => [
+                    p,
+                    text.startsWith('base64:') ? Buffer.from(text.slice(7), 'base64') : Buffer.from(text),
+                ]),
+            );
             const readers = (field(b, 'readers') ?? []) as string[];
             const refuse = field(b, 'refuse');
             repos.set(name, {
@@ -92,7 +98,23 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     if (path === '/user') return send(res, 200, { login, name: login === 'odon' ? 'Ödön Őry' : null, avatar_url: '' });
 
     if (path === '/graphql' && req.method === 'POST') {
-        const input = field(field(await body(req), 'variables'), 'input');
+        const asked = await body(req);
+        const query = String(field(asked, 'query'));
+        if (query.includes('object(oid:')) {
+            // Blob texts by oid (`blobTexts`), as GitHub gives them: binary when a NUL is in the first 8000 bytes.
+            const vars = field(asked, 'variables');
+            const repo = repos.get(`${String(field(vars, 'owner'))}/${String(field(vars, 'name'))}`);
+            if (repo === undefined) return send(res, 200, { data: { repository: null } });
+            const all = new Map(repo.commits.flatMap(c => [...c.files.values()].map(b => [blobSha(b), b] as const)));
+            const found: Record<string, unknown> = {};
+            for (const m of query.matchAll(/(b\d+): object\(oid: "([0-9a-f]{40})"\)/g)) {
+                const bytes = all.get(m[2] ?? '');
+                const binary = bytes !== undefined && bytes.subarray(0, 8000).includes(0);
+                found[m[1] ?? ''] = bytes === undefined ? null : { isBinary: binary, isTruncated: false, text: binary ? null : bytes.toString('utf8') };
+            }
+            return send(res, 200, { data: { repository: found } });
+        }
+        const input = field(field(asked, 'variables'), 'input');
         const branch = field(input, 'branch');
         const repo = repos.get(String(field(branch, 'repositoryNameWithOwner')));
         const head = repo?.commits.at(-1);
@@ -135,7 +157,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     const tree = /^\/git\/trees\/([0-9a-f]{40})$/.exec(rest)?.[1];
     if (tree !== undefined) {
-        const c = repo.commits.find(x => treeSha(x.files) === tree);
+        // A tree, or a commit for its tree, as GitHub takes either.
+        const c = repo.commits.find(x => treeSha(x.files) === tree || x.oid === tree);
         if (c === undefined) return send(res, 404, { message: 'Not Found' });
         return send(res, 200, { truncated: false, tree: [...c.files].map(([p, b]) => ({ path: p, type: 'blob', sha: blobSha(b), size: b.length })) });
     }

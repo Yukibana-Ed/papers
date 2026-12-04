@@ -80,7 +80,7 @@ export class IncrementalTex {
         if (m.type === 'failed') return this.#end({ ok: false, pdf: null, synctex: null, log: `! ${m.message}`, ms: 0, failure: m.message });
         this.#crashes = 0;
         const ok = m.ok && m.pdf !== null;
-        const out: BuildOutput = { ok, pdf: ok ? m.pdf : null, synctex: ok ? m.synctex : null, log: m.log, ms: performance.now() - pending.t0 };
+        const out: BuildOutput = { ok, pdf: ok ? m.pdf : null, synctex: ok ? m.synctex : null, log: m.log, ms: performance.now() - pending.t0, fetched: m.fetched };
         if (m.settled) this.#end(out);
         else if (ok) pending.shown(out);
     }
@@ -107,6 +107,12 @@ export class IncrementalTex {
             this.#send({ type: 'build', id, changes, root, flavor });
             this.#sent = new Map(files);
         });
+    }
+
+    /** Starts fetching `paths`, TeX Live files (from its root) the project's earlier builds read, for the builds to
+     *  come to take instead of fetching each when they read it. */
+    fetchAhead(paths: readonly string[]): void {
+        if (paths.length > 0 && !this.#unavailable) this.#send({ type: 'ahead', paths });
     }
 
     /** Ends the running build, which resolves `superseded`: the caller is about to ask for another. */

@@ -635,29 +635,29 @@
         {:else if s.files[row.path] === undefined}
             {@const why = s.unread[row.path]}
             <li class:is-drop={drop} class:is-selected={multi && selection.has(row.path)}>
-                <span
-                    class="row-btn is-unread"
+                <button
+                    type="button"
+                    class="row-btn"
+                    class:is-unread={why !== undefined}
+                    class:is-current={row.path === s.activeFile}
                     class:is-dragged={dragging?.includes(row.path) ?? false}
-                    role="button"
-                    tabindex="-1"
                     style:padding-left="{10 + row.depth * 14}px"
                     data-path={row.path}
                     draggable={canChange}
-                    onclick={(e) => pick(e, row.path, false)}
-                    onkeydown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') pick(e, row.path, false);
+                    onclick={(e) => {
+                        if (pick(e, row.path, false)) onOpen(row.path);
                     }}
                     onfocus={() => onRowFocus(row.path, false)}
                     oncontextmenu={(e) => openMenu(e, row.path, false)}
                     ondragstart={(e) => onDragStart(e, row.path)}
                     ondragend={endDrag}
-                    {...tip(row.path, null, why === undefined ? 'not text' : `not loaded: ${why}`)}
+                    {...tip(row.path, null, why === undefined ? null : `not loaded: ${why}`)}
                 >
                     <Icon name="files" size={14} />
-                    <span>{row.name}</span>
+                    <span class:strong={row.depth === 0}>{row.name}</span>
                     <span class="grow"></span>
                     {@render marks(row.path, undefined)}
-                </span>
+                </button>
                 {@render actions(row.path, 'file')}
             </li>
         {:else}
@@ -697,7 +697,7 @@
     {@const into = at.path === null ? '' : at.folder ? at.path : parentOf(at.path)}
     {@const many = at.path === null ? 1 : chosen(at.path).length}
     <div class="ctx-menu" popover="manual" role="menu" tabindex="-1" aria-label="File" bind:this={menuEl} {@attach showMenu} {@attach dialogFocus}>
-        {#if at.path !== null && many === 1 && !at.folder && s.files[at.path] !== undefined}
+        {#if at.path !== null && many === 1 && !at.folder}
             {@const path = at.path}
             <button type="button" class="row-btn" role="menuitem" onclick={() => choose(() => onOpen(path))}>Open</button>
             <div class="pop-sep"></div>

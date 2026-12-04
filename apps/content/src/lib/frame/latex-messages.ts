@@ -12,6 +12,9 @@ export type ToLatexWorker =
           readonly root: string;
           readonly flavor: Flavor;
       }
+    /** Start fetching these TeX Live files (paths from its root), which the project's earlier builds read: a build that
+     *  reads one takes it from there instead of fetching it then. */
+    | { readonly type: 'ahead'; readonly paths: readonly string[] }
     /** Stop working on the current build: another one is about to be asked for. */
     | { readonly type: 'stop' };
 
@@ -34,6 +37,8 @@ export type FromLatexWorker =
           readonly pass: number;
           readonly settled: boolean;
           readonly ms: number;
+          /** The TeX Live files fetched one at a time since the worker started, from TeX Live's root. */
+          readonly fetched: readonly string[];
       }
     /** Build `id` ended without a pass finishing: a file of TeX Live could not be fetched, or the engine broke. */
     | { readonly type: 'failed'; readonly id: number; readonly message: string };
