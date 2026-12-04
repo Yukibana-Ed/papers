@@ -636,7 +636,9 @@
 {/snippet}
 
 {#snippet before(front: Front)}
-    {#if front === 'preview'}
+    {#if front === 'preview' && s.markdown !== null}
+            <span class="pv-doc static" {...tip(s.markdown, null, 'Markdown')}>{short(s.markdown)}</span>
+    {:else if front === 'preview'}
             {#if s.roots.length > 1}
                 <button type="button" class="pv-doc" class:is-open={s.popover === 'doc'} data-popover-anchor onclick={() => s.togglePopover('doc')} {...tip('Document', null, s.pinnedRoot ? 'pinned' : 'follows the file you edit')}>
                     {#if s.pinnedRoot}<Icon name="pin" size={12} />{/if}
@@ -660,7 +662,9 @@
 {/snippet}
 
 {#snippet after(front: Front)}
-    {#if front === 'preview'}
+    {#if front === 'preview' && s.markdown !== null}
+        <!-- A Markdown file has no pages, zoom or build. -->
+    {:else if front === 'preview'}
             {#if s.build.status !== 'idle'}
                 <span class="yk-spinner pv-spin" role="status" aria-label={s.build.status === 'loading' ? 'Loading TeX' : 'Compiling'}></span>
             {/if}
@@ -750,8 +754,15 @@
     {/if}
     <!-- The preview's states: a service failure fills it; errors list themselves at its top, over the last good PDF
          (dimmed, still scrollable and clickable) or, without one, filling it. -->
-    <div class="pv-body" class:has-errors={!s.service && s.buildErrors.length > 0} class:no-pdf={s.service !== null || (s.buildErrors.length > 0 && s.shownBuild.pages === 0)}>
-        {#if s.service}
+    <!-- A Markdown file shows whatever state the document's build is in. -->
+    <div
+        class="pv-body"
+        class:has-errors={s.markdown === null && !s.service && s.buildErrors.length > 0}
+        class:no-pdf={s.markdown === null && (s.service !== null || (s.buildErrors.length > 0 && s.shownBuild.pages === 0))}
+    >
+        {#if s.markdown !== null}
+            <!-- Nothing over it. -->
+        {:else if s.service}
             <ServiceState failure={s.service} onRetry={() => preview?.retry()} />
         {:else}
             <PreviewErrors session={s} onOpen={openProblem} onLog={showLog} />
@@ -809,7 +820,7 @@
             {#if s.panel === 'outline'}
                 <div class="panel-head">
                     <span>Outline</span>
-                    <span class="muted mono">{short(s.root)}</span>
+                    <span class="muted mono">{short(s.markdown ?? s.root)}</span>
                 </div>
                 <ul class="outline">
                     {#each s.headings as h (`${h.file}:${h.line}`)}

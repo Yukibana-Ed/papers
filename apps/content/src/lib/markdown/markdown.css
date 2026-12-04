@@ -1,0 +1,273 @@
+/* The Markdown preview: over the pages (which stay laid out under it), in the design system's type and colours. */
+.md-scroll {
+    position: fixed;
+    inset: 0;
+    z-index: 1;
+    overflow: auto;
+    background: var(--yk-bg);
+    color: var(--yk-ink);
+    scrollbar-width: thin;
+    scrollbar-color: var(--yk-line-strong) transparent;
+    scrollbar-gutter: stable;
+}
+.md-scroll[hidden] {
+    display: none;
+}
+
+.md-body {
+    box-sizing: border-box;
+    max-width: 860px;
+    margin: 0 auto;
+    padding: 28px 32px 96px;
+    font-family: var(--yk-font-family-body);
+    font-size: 15px;
+    line-height: 1.6;
+    overflow-wrap: break-word;
+}
+.md-body > :first-child {
+    margin-top: 0;
+}
+.md-body :is(p, ul, ol, blockquote, pre, table, details, .md-math-display, .md-mermaid) {
+    margin: 0 0 16px;
+}
+.md-body :is(h1, h2, h3, h4, h5, h6) {
+    margin: 24px 0 12px;
+    font-family: var(--yk-font-family-heading);
+    font-weight: var(--yk-font-weight-heading);
+    line-height: 1.25;
+}
+.md-body h1 {
+    font-size: 2em;
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid var(--yk-line);
+}
+.md-body h2 {
+    font-size: 1.5em;
+    padding-bottom: 0.3em;
+    border-bottom: 1px solid var(--yk-line);
+}
+.md-body h3 {
+    font-size: 1.25em;
+}
+.md-body h4 {
+    font-size: 1em;
+}
+.md-body :is(h5, h6) {
+    font-size: 0.875em;
+}
+.md-body h6 {
+    color: var(--yk-soft);
+}
+.md-body a {
+    color: var(--yk-accent);
+    text-decoration: none;
+}
+.md-body a:hover {
+    text-decoration: underline;
+}
+.md-body :is(ul, ol) {
+    padding-left: 2em;
+}
+.md-body li + li,
+.md-body li > :is(ul, ol) {
+    margin-top: 0.25em;
+}
+.md-body li > :is(p, ul, ol) {
+    margin-bottom: 0;
+}
+.md-body ul.md-task-list {
+    padding-left: 0;
+    list-style: none;
+}
+.md-body ul.md-task-list ul.md-task-list {
+    padding-left: 1.5em;
+}
+.md-body .md-task {
+    margin: 0 0.4em 0.2em 0;
+    vertical-align: middle;
+    accent-color: var(--yk-accent);
+}
+.md-body hr {
+    height: 2px;
+    margin: 24px 0;
+    border: 0;
+    background: var(--yk-line);
+}
+.md-body blockquote {
+    padding: 0 1em;
+    color: var(--yk-soft);
+    border-left: 3px solid var(--yk-line-strong);
+}
+.md-body img {
+    max-width: 100%;
+    box-sizing: content-box;
+}
+.md-body img.md-missing {
+    display: inline-block;
+    min-width: 1em;
+    min-height: 1em;
+    outline: 1px dashed var(--yk-line-strong);
+}
+.md-body .md-image-link::before {
+    content: '🖼 ';
+}
+
+/* Code */
+.md-body :is(code, pre) {
+    font-family: var(--yk-font-family-mono);
+    font-size: 0.875em;
+}
+.md-body :not(pre) > code {
+    padding: 0.15em 0.35em;
+    border-radius: var(--yk-radius-sm);
+    background: var(--yk-sunken);
+}
+.md-body pre {
+    padding: 12px 16px;
+    overflow: auto;
+    line-height: 1.45;
+    border-radius: var(--yk-radius-md);
+    background: var(--yk-code-bg);
+    color: var(--yk-code-ink);
+}
+.md-body pre > code {
+    font-size: 1em;
+}
+.md-body .hl-keyword {
+    color: var(--yk-code-keyword);
+}
+.md-body :is(.hl-string, .hl-link, .hl-string-expression) {
+    color: var(--yk-code-string);
+}
+.md-body .hl-comment {
+    color: var(--yk-code-comment);
+}
+.md-body .hl-constant {
+    color: var(--yk-code-number);
+}
+.md-body .hl-function {
+    color: var(--yk-code-function);
+}
+.md-body .hl-i {
+    font-style: italic;
+}
+.md-body .hl-b {
+    font-weight: var(--yk-font-weight-bold);
+}
+.md-body pre.md-front {
+    color: var(--yk-soft);
+}
+
+/* Tables */
+.md-body table {
+    display: block;
+    width: max-content;
+    max-width: 100%;
+    overflow: auto;
+    border-collapse: collapse;
+}
+.md-body :is(th, td) {
+    padding: 6px 13px;
+    border: 1px solid var(--yk-line);
+}
+.md-body th {
+    font-weight: var(--yk-font-weight-semibold);
+}
+.md-body tr:nth-child(2n) {
+    background: var(--yk-surface);
+}
+
+/* Maths and diagrams */
+.md-body .md-math-display {
+    overflow-x: auto;
+    overflow-y: hidden;
+    text-align: center;
+}
+.md-body .katex-error {
+    color: var(--yk-danger) !important;
+}
+.md-body .md-mermaid {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    overflow-x: auto;
+}
+.md-body .md-mermaid > svg {
+    max-width: 100%;
+    height: auto;
+}
+.md-body .md-mermaid.is-source {
+    align-items: stretch;
+    white-space: pre-wrap;
+    font-family: var(--yk-font-family-mono);
+    font-size: 0.875em;
+    color: var(--yk-soft);
+}
+.md-body .md-mermaid.is-stale > svg {
+    opacity: 0.4;
+}
+.md-body .md-mermaid-error {
+    align-self: stretch;
+    margin: 8px 0 0;
+    padding: 8px 12px;
+    white-space: pre-wrap;
+    border-radius: var(--yk-radius-sm);
+    background: var(--yk-danger-bg);
+    color: var(--yk-danger);
+}
+
+/* GitHub's alerts: a tinted box with a title in its colour. */
+.md-body .md-alert {
+    padding: 10px 16px;
+    color: inherit;
+    border: 0;
+    border-radius: var(--yk-radius-md);
+    background: var(--alert-bg);
+}
+.md-body .md-alert > :last-child {
+    margin-bottom: 0;
+}
+.md-body .md-alert-title {
+    margin-bottom: 4px;
+    font-weight: var(--yk-font-weight-semibold);
+    color: var(--alert);
+}
+.md-alert-note {
+    --alert: var(--yk-info);
+    --alert-bg: var(--yk-info-bg);
+}
+.md-alert-tip {
+    --alert: var(--yk-chip-green-fg);
+    --alert-bg: var(--yk-chip-green-bg);
+}
+.md-alert-important {
+    --alert: var(--yk-chip-violet-fg);
+    --alert-bg: var(--yk-chip-violet-bg);
+}
+.md-alert-warning {
+    --alert: var(--yk-warn);
+    --alert-bg: var(--yk-warn-bg);
+}
+.md-alert-caution {
+    --alert: var(--yk-danger);
+    --alert-bg: var(--yk-danger-bg);
+}
+
+/* Footnotes */
+.md-body .footnotes {
+    font-size: 0.875em;
+    color: var(--yk-soft);
+}
+.md-body .footnotes-sep {
+    height: 1px;
+}
+
+/* A place the source asked to see. */
+.md-flash {
+    animation: md-flash 1.2s var(--yk-motion-ease);
+}
+@keyframes md-flash {
+    from {
+        background: var(--yk-code-current-line);
+    }
+}

@@ -27,7 +27,9 @@ import 'monaco-editor/editor/standalone/browser/referenceSearch/standaloneRefere
 // oxlint-disable-next-line import/default
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import EDITOR from '@yukibana/design/editor.json' with { type: 'json' };
+import { isMarkdownPath } from '@yukibana/papers-frame-protocol';
 import { bibLanguage, latexLanguage, typstLanguage } from './languages.ts';
+import { conf as markdownConf, language as markdownLanguage } from 'monaco-editor/languages/definitions/markdown/markdown';
 
 globalThis.MonacoEnvironment = { getWorker: () => new EditorWorker() };
 
@@ -65,6 +67,10 @@ monaco.languages.setLanguageConfiguration('typst', {
     ],
 });
 
+monaco.languages.register({ id: 'markdown', extensions: ['.md', '.markdown'] });
+monaco.languages.setMonarchTokensProvider('markdown', markdownLanguage);
+monaco.languages.setLanguageConfiguration('markdown', markdownConf);
+
 export { monaco };
 
 /** The folder the project's files live in, as URIs: under a folder rather than at `/`, because language servers take
@@ -81,6 +87,7 @@ export function languageOf(path: string): string {
     if (path.endsWith('.bib')) return 'bibtex';
     if (/\.(tex|sty|cls|ltx|dtx)$/.test(path)) return 'latex';
     if (path.endsWith('.typ')) return 'typst';
+    if (isMarkdownPath(path)) return 'markdown';
     return 'plaintext';
 }
 
@@ -133,6 +140,9 @@ export function applyTheme(dark: boolean): void {
             { token: 'string', foreground: t(c.text.string) },
             { token: 'number', foreground: t(c.text.number) },
             { token: 'delimiter', foreground: t(c.text.comment) },
+            // Markdown's
+            { token: 'strong', fontStyle: 'bold' },
+            { token: 'emphasis', fontStyle: 'italic' },
         ],
         colors: {
             'editor.background': c.background,

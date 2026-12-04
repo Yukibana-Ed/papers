@@ -122,7 +122,10 @@ export type AppMessage =
     /** Print the shown build through the browser's print dialog; nothing when no build is shown. */
     | { readonly type: 'print' }
     /** Asks for the shown build's PDF, to save it as a file; the frame answers with `pdf`. */
-    | { readonly type: 'pdf?' };
+    | { readonly type: 'pdf?' }
+    /** Show the project's Markdown file `file`, rendered, in place of the document (null: the document again). It is
+     *  rendered again as it changes; `reveal`, `centre?` and clicks then concern it. */
+    | { readonly type: 'markdown'; readonly file: string | null };
 
 /** The language servers the frame can run. They read user content, so they run on the content origin; the editor, on
  *  the app's, talks to them through the frame. */
@@ -246,6 +249,12 @@ const isBool = (x: unknown): x is boolean => typeof x === 'boolean';
 const isLine = (x: unknown): x is number => isNumber(x) && Number.isInteger(x) && x >= 0;
 const isPage = (x: unknown): x is number => isLine(x) && x >= 1;
 
+/** Whether the frame renders the project file `path` as Markdown (`markdown`): `.md`, `.markdown` and their rarer
+ *  spellings, in any case. */
+export function isMarkdownPath(path: string): boolean {
+    return /\.(md|markdown|mdown|mkd|mkdn)$/i.test(path);
+}
+
 /** Whether `x` is a `Zoom`. */
 export function isZoom(x: unknown): x is Zoom {
     return x === 'page' || x === 'width' || (isNumber(x) && x >= MIN_SCALE && x <= MAX_SCALE);
@@ -354,6 +363,8 @@ function appFieldsMatch(x: Record<string, unknown>): boolean {
             return true;
         case 'pdf?':
             return true;
+        case 'markdown':
+            return x['file'] === null || isString(x['file']);
         default:
             return false;
     }

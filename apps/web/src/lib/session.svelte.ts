@@ -4,7 +4,8 @@ import type { Anchor, Branch, Commit, Cursor, Lines, PlacedSuggestion, Presence,
 import { committedText, revertedText, reviewFile, textRuns, type FileReview } from '#lib/review/model.ts';
 import type { ReviewSource } from '#lib/review/source.svelte.ts';
 import { countProblems, mergeProblems, type Problem, type ProblemSource, type Reported } from '#lib/problems/model.ts';
-import { MAX_SCALE, MIN_SCALE, type Zoom } from '@yukibana/papers-frame-protocol';
+import { MAX_SCALE, MIN_SCALE, isMarkdownPath, type Zoom } from '@yukibana/papers-frame-protocol';
+import { markdownOutline } from '#lib/model/markdown.ts';
 import { parentOf, sortPaths, within } from '#lib/model/filetree.ts';
 import type { RoomTree } from '#lib/room/tree.svelte.ts';
 import { SvelteMap } from 'svelte/reactivity';
@@ -318,10 +319,15 @@ export class Session {
         return this.roots.find(r => this.includes[r]?.includes(this.activeFile)) ?? (this.lastRoot || (this.roots[0] ?? ''));
     });
 
-    headings = $derived<Heading[]>(this.root ? outline(this.root, this.files) : []);
+    /** The Markdown file the preview shows in place of the document: the active file, when it is one and no document is
+     *  pinned; else null. */
+    markdown = $derived(this.pinnedRoot === null && isMarkdownPath(this.activeFile) && Object.hasOwn(this.files, this.activeFile) ? this.activeFile : null);
+
+    /** The headings of what the preview shows: the Markdown file, or the document. */
+    headings = $derived<Heading[]>(this.markdown !== null ? markdownOutline(this.markdown, this.files[this.markdown] ?? '') : this.root ? outline(this.root, this.files) : []);
 
     currentHeading = $derived.by(() => {
-        const order = this.includes[this.root] ?? [];
+        const order = this.markdown !== null ? [this.markdown] : (this.includes[this.root] ?? []);
         const rank = (f: string, l: number): number => order.indexOf(f) * 1e6 + l;
         if (!order.includes(this.cursor.file)) return null;
         const at = rank(this.cursor.file, this.cursor.line);

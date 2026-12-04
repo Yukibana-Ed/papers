@@ -137,6 +137,7 @@
         client.send({ type: 'theme', dark: session.dark });
         client.send({ type: 'zoom', zoom: session.zoom });
         client.send({ type: 'builder', builder: session.builder === 'computer' ? 'external' : 'browser' });
+        client.send({ type: 'markdown', file: session.markdown });
         if (reconnected) for (const lost of lspLostListeners.values()) lost();
     }
 
@@ -169,6 +170,12 @@
         if (!changes.length || !client) return;
         sent = { ...now };
         client.send({ type: 'files', changes });
+    });
+
+    // A Markdown file in front: the frame shows it, rendered, in place of the document.
+    $effect(() => {
+        const file = session.markdown;
+        client?.send({ type: 'markdown', file });
     });
 
     $effect(() => {
