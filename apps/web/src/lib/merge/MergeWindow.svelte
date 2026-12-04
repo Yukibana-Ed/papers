@@ -323,7 +323,7 @@
             <span class="gap"></span>
             <span class="head" {...tip('Result', null, 'what the session will hold')}><span>Result</span></span>
             <span class="gap"></span>
-            <span class="head" {...tip('Mine', null, 'the session, with what is not committed')}><span>Mine</span><span class="mono soft">{short(plan.from)}</span>{#if file?.mine === null}<span class="yk-chip">absent</span>{/if}</span>
+            <span class="head" {...tip('Mine', null, `${short(plan.from)} + uncommitted changes`)}><span>Mine</span><span class="soft">working tree</span>{#if file?.mine === null}<span class="yk-chip">absent</span>{/if}</span>
         </div>
         <div class="panes" bind:clientHeight={panesHeight}>
             <div class="pane" bind:this={hosts.incoming}></div>
@@ -646,6 +646,24 @@
     .gutter svg {
         position: absolute;
         inset: 0;
+    }
+    /* The edges of the editors beside it, drawn over the bands that cross them. */
+    .gutter::before,
+    .gutter::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 1px;
+        background: var(--yk-line);
+        z-index: 1;
+        pointer-events: none;
+    }
+    .gutter::before {
+        left: 0;
+    }
+    .gutter::after {
+        right: 0;
     }
     /* A little stronger than the colour behind the text, which the band joins. */
     .band.mg-modified {
