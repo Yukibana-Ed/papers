@@ -3,6 +3,7 @@ import {
     allFolders,
     childPath,
     commonFolder,
+    emptiedBy,
     entriesIn,
     foldersOf,
     moveInto,
@@ -119,5 +120,22 @@ describe('uploading and downloading', () => {
         expect(commonFolder(['ab/c', 'a/d'])).toBe('');
         expect(commonFolder(['top.tex'])).toBe('');
         expect(outermost(['a', 'a/b.tex', 'ab', 'c/d'])).toEqual(['a', 'ab', 'c/d']);
+    });
+});
+
+describe('folders left empty by a move', () => {
+    const entries = ['a/b/x.tex', 'a/y.tex', 'c/z.tex', 'main.tex'];
+
+    it('keeps the folder a last file moves out of, the deepest only', () => {
+        expect(emptiedBy(moveInto(['a/b/x.tex'], 'c', entries) ?? [], entries)).toEqual(['a/b']);
+        expect(emptiedBy(moveInto(['a/b/x.tex', 'a/y.tex'], '', entries) ?? [], entries)).toEqual(['a/b']);
+        expect(emptiedBy(moveInto(['c/z.tex'], '', entries) ?? [], entries)).toEqual(['c']);
+        expect(emptiedBy(moveInto(['a/y.tex'], 'c', entries) ?? [], entries)).toEqual([]);
+    });
+
+    it('does not keep a folder that was renamed or moved itself', () => {
+        expect(emptiedBy(renameTo('a', 'd', entries), entries)).toEqual([]);
+        expect(emptiedBy(moveInto(['a/b'], 'c', entries) ?? [], entries)).toEqual([]);
+        expect(emptiedBy(moveInto(['a'], 'c', entries) ?? [], entries)).toEqual([]);
     });
 });

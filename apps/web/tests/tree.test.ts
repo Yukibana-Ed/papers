@@ -178,4 +178,12 @@ describe('the session tree', () => {
         expect(await gitBlobSha(new Uint8Array())).toBe('e69de29bb2d1d6434b8b29ae775ad8c2e48c5391');
         expect(await gitBlobSha(new TextEncoder().encode('hello\n'))).toBe('ce013625030ba8dba906f756967f9e9ca394464a');
     });
+
+    it('keeps a folder whose last file moved out, empty', () => {
+        const { s, sync } = session();
+        s.move([[INTRO, 'intro.tex']]);
+        sync();
+        expect(s.entries).toContain('sections/');
+        expect(s.entries).toContain('intro.tex');
+    });
 });

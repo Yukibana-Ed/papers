@@ -5,7 +5,7 @@ import { committedText, revertedText, reviewFile, textRuns, type FileReview } fr
 import type { ReviewSource } from '#lib/review/source.svelte.ts';
 import { countProblems, mergeProblems, type Problem, type ProblemSource, type Reported } from '#lib/problems/model.ts';
 import { MAX_SCALE, MIN_SCALE, type Zoom } from '@yukibana/papers-frame-protocol';
-import { parentOf, sortPaths, within } from '#lib/model/filetree.ts';
+import { emptiedBy, parentOf, sortPaths, within } from '#lib/model/filetree.ts';
 import type { RoomTree } from '#lib/room/tree.svelte.ts';
 import { SvelteMap } from 'svelte/reactivity';
 
@@ -790,11 +790,14 @@ export class Session {
 
     /** Moves each `[from, to]` of `moves` (files of the tree, and empty folders ending in `/`) for everyone: open tabs,
      *  comments and the pinned document go along. A text file keeps its shared text: edits others make to it meanwhile,
-     *  online or not, land at its new path. Precondition: no `to` is a path of the tree that stays (`moveInto`). */
+     *  online or not, land at its new path; a folder left empty stays (`emptiedBy`). Precondition: no `to` is a path
+     *  of the tree that stays (`moveInto`). */
     move(moves: readonly (readonly [string, string])[]): void {
         const tree = this.tree;
         if (!tree || this.readOnly || moves.length === 0) return;
         this.#pruneFolders();
+        // A folder whose last file moves out stays, empty.
+        const emptied = emptiedBy(moves, this.entries);
         const to = new Map(moves);
         const other = this.otherTree;
         tree.transact(() => {
@@ -810,7 +813,7 @@ export class Session {
             }
         });
         const folders = new Map(moves.filter(([f]) => f.endsWith('/')).map(([f, d]) => [f.slice(0, -1), d.slice(0, -1)]));
-        this.folders = this.folders.map(f => folders.get(f) ?? f);
+        this.folders = [...this.folders.map(f => folders.get(f) ?? f), ...emptied];
         this.#follow(f => to.get(f));
     }
 
