@@ -1,5 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { allFolders, childPath, entriesIn, foldersOf, moveInto, nameProblem, parentOf, renameTo, takenIn, treeRows } from '#lib/model/filetree.ts';
+import {
+    allFolders,
+    childPath,
+    commonFolder,
+    entriesIn,
+    foldersOf,
+    moveInto,
+    nameProblem,
+    outermost,
+    parentOf,
+    renameTo,
+    takenIn,
+    treeRows,
+    uploadPaths,
+} from '#lib/model/filetree.ts';
 import { sortPaths } from '#lib/project/load.ts';
 
 const PATHS = ['paper.tex', 'refs.bib', 'docs/README.md', 'docs/notes/a.md', 'docs/notes/b.md', 'sections/intro.tex', 'sections/deep/er/x.tex'].toSorted(sortPaths);
@@ -80,5 +94,30 @@ describe('changing the tree', () => {
         expect(entriesIn('sections/old', entries)).toEqual(['sections/old/c.tex']);
         expect(parentOf('a/b/c')).toBe('a/b');
         expect(childPath('', 'x')).toBe('x');
+    });
+});
+
+describe('uploading and downloading', () => {
+    const taken = takenIn(['main.tex', 'figs/a.png', 'notes/']);
+
+    it('places uploads in the folder, replacing a file but not a folder, and refuses bad names', () => {
+        expect(uploadPaths(['b.png', 'a.png', 'x/y.tex', 'main.tex/z', 'figs', '.git/config', 'ok\\no'], 'figs', taken)).toEqual([
+            'figs/b.png',
+            'figs/a.png',
+            'figs/x/y.tex',
+            'figs/main.tex/z',
+            'figs/figs',
+            null,
+            null,
+        ]);
+        expect(uploadPaths(['main.tex', 'main.tex/z', 'notes', 'notes/n.tex'], '', taken)).toEqual(['main.tex', null, null, 'notes/n.tex']);
+    });
+
+    it('finds the folder that holds a selection, and its outermost rows', () => {
+        expect(commonFolder(['a/b/c.tex', 'a/b/d.tex'])).toBe('a/b');
+        expect(commonFolder(['a/b/c.tex', 'a/e'])).toBe('a');
+        expect(commonFolder(['ab/c', 'a/d'])).toBe('');
+        expect(commonFolder(['top.tex'])).toBe('');
+        expect(outermost(['a', 'a/b.tex', 'ab', 'c/d'])).toEqual(['a', 'ab', 'c/d']);
     });
 });

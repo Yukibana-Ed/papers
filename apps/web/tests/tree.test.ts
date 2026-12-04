@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { ReviewSource } from '#lib/review/source.svelte.ts';
 import { rejoin } from '#lib/room/rejoin.ts';
-import { Session, type CommittedFile, type SessionSeed } from '#lib/session.svelte.ts';
+import { gitBlobSha, Session, type CommittedFile, type SessionSeed } from '#lib/session.svelte.ts';
 
 const MAIN = 'main.tex';
 const INTRO = 'sections/intro.tex';
@@ -127,7 +127,7 @@ describe('the session tree', () => {
         s.remove([INTRO]);
         sync();
         const commit = vi.fn<(m: string, f: readonly CommittedFile[], c: readonly string[]) => Promise<string>>(async () => 'c'.repeat(40));
-        s.backend = { commit, blob: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn() };
         await s.commit();
         expect(commit.mock.calls[0]?.[1]).toEqual([{ path: INTRO, text: '', items: '', gone: true }]);
         expect(INTRO in s.base).toBe(false);
@@ -144,7 +144,7 @@ describe('the session tree', () => {
             { path: 'plot.png', kind: 'added', sha: FIG_SHA },
         ]);
         const commit = vi.fn<(m: string, f: readonly CommittedFile[], c: readonly string[]) => Promise<string>>(async () => 'c'.repeat(40));
-        s.backend = { commit, blob: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn() };
         await s.commit();
         expect(commit.mock.calls[0]?.[1]).toEqual([
             { path: FIG, text: '', items: '', gone: true },
@@ -155,5 +155,27 @@ describe('the session tree', () => {
         s.move([['plot.png', FIG]]);
         flushSync();
         expect(s.treeChanges.map(c => c.kind)).toEqual(['added', 'deleted']);
+    });
+
+    it('uploads text as a shared text file and anything else as a blob, replacing what is there', async () => {
+        const { s, sync } = session();
+        const enc = new TextEncoder();
+        await s.upload([
+            { path: 'appendix/b.tex', bytes: enc.encode('B.\n') },
+            { path: INTRO, bytes: enc.encode('New intro.\n') },
+            { path: 'figs/new.png', bytes: new Uint8Array([0, 1, 2]) },
+        ]);
+        sync();
+        expect(s.files['appendix/b.tex']).toBe('B.\n');
+        expect(s.files[INTRO]).toBe('New intro.\n');
+        const sha = await gitBlobSha(new Uint8Array([0, 1, 2]));
+        expect(s.treeChanges).toContainEqual({ path: 'figs/new.png', kind: 'added', sha });
+        expect(await s.fileBytes('figs/new.png')).toEqual(new Uint8Array([0, 1, 2]));
+        expect(Object.keys(s.assets)).toContain('figs/new.png');
+    });
+
+    it('names a blob as git does', async () => {
+        expect(await gitBlobSha(new Uint8Array())).toBe('e69de29bb2d1d6434b8b29ae775ad8c2e48c5391');
+        expect(await gitBlobSha(new TextEncoder().encode('hello\n'))).toBe('ce013625030ba8dba906f756967f9e9ca394464a');
     });
 });

@@ -7,6 +7,7 @@ import { countProblems, mergeProblems, type Problem, type ProblemSource, type Re
 import { MAX_SCALE, MIN_SCALE, type Zoom } from '@yukibana/papers-frame-protocol';
 import { parentOf, sortPaths, within } from '#lib/model/filetree.ts';
 import type { RoomTree } from '#lib/room/tree.svelte.ts';
+import { SvelteMap } from 'svelte/reactivity';
 
 /** The data a session starts from: a repository at a branch, and its room. */
 export interface SessionSeed {
@@ -65,6 +66,11 @@ export interface SessionBackend {
     /** The bytes of blob `sha`, a file of the repository the session does not hold (`otherFiles`, `unread`); throws
      *  when GitHub does not give it. */
     blob(sha: string): Promise<Uint8Array>;
+    /** Stores `bytes` (a file that is not text, uploaded here) in the repository, kept alive until a commit holds it,
+     *  and returns its blob SHA; throws with a message to show when GitHub refuses. */
+    upload(bytes: Uint8Array): Promise<string>;
+    /** Blobs `shas`, uploaded here, are in a commit now: they need keeping alive no longer. */
+    settled(shas: readonly string[]): void;
 }
 
 export interface FileChange {
@@ -107,6 +113,20 @@ export function settleDelay(lastEdit: number, now: number, settle = SETTLE_MS): 
 
 const short = (f: string): string => f.split('/').pop() ?? f;
 
+/** The largest upload taken as a text file, and the largest taken at all (as the project's loading does). */
+const MAX_TEXT_UPLOAD = 2 * 1024 * 1024;
+const MAX_FILE_UPLOAD = 10 * 1024 * 1024;
+
+/** The git blob SHA of `bytes`, as git computes it: SHA-1 of `blob <length>\0` and the bytes. */
+export async function gitBlobSha(bytes: Uint8Array): Promise<string> {
+    const head = new TextEncoder().encode(`blob ${bytes.length}\0`);
+    const all = new Uint8Array(head.length + bytes.length);
+    all.set(head);
+    all.set(bytes, head.length);
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-1', all));
+    return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+}
+
 /** The folders `path` is in. */
 const parentsOf = (path: string): string[] => {
     const out: string[] = [];
@@ -147,7 +167,7 @@ export class Session {
     /** Folders made here that hold nothing yet (git keeps no empty folder): each goes once a file is in it. */
     folders = $state<string[]>([]);
     /** The bytes of the build inputs that are not text, by blob SHA. */
-    readonly #bytes = new Map<string, Uint8Array>();
+    readonly #bytes = new SvelteMap<string, Uint8Array>();
     /** Why a file was not loaded, by blob SHA. */
     readonly #unreadWhy = new Map<string, string>();
     /** The room's tree beyond the texts (`RoomTree`); null while the session has no room's documents. */
@@ -622,6 +642,8 @@ export class Session {
                 else blobs[t.path] = t.sha;
             }
             this.committedBlobs = blobs;
+            const added = tree.flatMap(t => (t.kind === 'added' && t.sha !== null ? [t.sha] : []));
+            if (added.length) this.backend?.settled(added);
             for (const [f, items] of ids) this.source?.setBaseIds(f, items);
             this.commitMessage = '';
             this.popover = null;
@@ -651,6 +673,82 @@ export class Session {
         if (!this.backend) throw new Error('Not in this project');
         const bytes = await this.backend.blob(sha);
         return bytes;
+    }
+
+    /** Whether the session holds the bytes of blob `sha`. */
+    hasBytes(sha: string): boolean {
+        return this.#bytes.has(sha);
+    }
+
+    /** Reads blob `sha` from the repository into the session (a build input someone else uploaded or moved here), so
+     *  the build gets it. Throws when it cannot be read. */
+    async loadBytes(sha: string): Promise<void> {
+        if (this.#bytes.has(sha)) return;
+        const bytes = await this.#blob(sha);
+        this.#bytes.set(sha, bytes);
+    }
+
+    /** The contents of the tree's file at `path`, as they are now: a text file's text (uncommitted changes included),
+     *  else its blob. Throws when it cannot be read. Precondition: `path` is a file of the tree. */
+    async fileBytes(path: string): Promise<Uint8Array> {
+        const text = this.files[path];
+        if (text !== undefined) return new TextEncoder().encode(text);
+        const sha = this.otherTree.get(path);
+        if (sha === undefined) throw new Error(`${path} is not in the project`);
+        return this.#blob(sha);
+    }
+
+    /** Puts `files` (from the user's computer) into the tree, for everyone: UTF-8 text without NUL bytes, up to 2 MB,
+     *  becomes a text file; anything else up to 10 MB a file that is not text, stored in the repository first. A file
+     *  already at a path is replaced. Files too large are left out and named in a toast. */
+    async upload(files: readonly { readonly path: string; readonly bytes: Uint8Array }[]): Promise<void> {
+        const tree = this.tree;
+        if (!tree || this.readOnly) return;
+        const tooLarge: string[] = [];
+        const dec = new TextDecoder('utf-8', { fatal: true });
+        const placed: [string, string][] = [];
+        const texts: [string, string][] = [];
+        try {
+            for (const f of files) {
+                let text: string | null = null;
+                if (f.bytes.length <= MAX_TEXT_UPLOAD && !f.bytes.includes(0)) {
+                    try {
+                        text = dec.decode(f.bytes);
+                    } catch {
+                        text = null;
+                    }
+                }
+                if (text !== null) {
+                    texts.push([f.path, text]);
+                    continue;
+                }
+                if (f.bytes.length > MAX_FILE_UPLOAD) {
+                    tooLarge.push(short(f.path));
+                    continue;
+                }
+                const sha = this.backend ? await this.backend.upload(f.bytes) : await gitBlobSha(f.bytes);
+                this.#bytes.set(sha, f.bytes);
+                placed.push([f.path, sha]);
+            }
+        } catch (e) {
+            this.flash(e instanceof Error ? `Upload failed: ${e.message}` : 'Upload failed');
+        }
+        tree.transact(() => {
+            for (const [path, text] of texts) {
+                const there = tree.text(path);
+                if (there) this.source?.replace(path, text);
+                else {
+                    if (this.otherTree.has(path)) tree.take(path, this.committedBlobs[path]);
+                    tree.setText(path, text);
+                }
+            }
+            for (const [path, sha] of placed) {
+                if (tree.text(path)) tree.dropText(path, path in this.base);
+                tree.put(path, sha, this.committedBlobs[path]);
+            }
+        });
+        this.#pruneFolders();
+        if (tooLarge.length) this.flash(`Over 10 MB: ${tooLarge.join(', ')}`);
     }
 
     /** Takes what the branch has now of the files the session does not hold as text (after someone else's commit):

@@ -50,6 +50,23 @@ test('the Files panel makes, renames, moves and deletes files and folders', asyn
     await page.locator('.yk-toast').getByRole('button', { name: 'Undo' }).click();
     await expect(page.locator('.filelist [data-path="sections/refs.bib"]')).toBeVisible();
 
+    // Ctrl+click adds to the selection, Shift+Down extends it; the menu downloads the selection as one zip.
+    await row(page, 'paper.tex').click();
+    await row(page, 'sections/refs.bib').click({ modifiers: ['ControlOrMeta'] });
+    await expect(page.locator('.filelist li.is-selected')).toHaveCount(2);
+    const download = page.waitForEvent('download');
+    await row(page, 'sections/refs.bib').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Download 2 items' }).click();
+    expect((await download).suggestedFilename()).toMatch(/\.zip$/);
+    await row(page, 'sections/intro.tex').focus();
+    await page.keyboard.press('Shift+ArrowDown');
+    await expect(page.locator('.filelist li.is-selected')).toHaveCount(2);
+
+    // Upload into the selected file's folder, from the head.
+    await row(page, 'sections/intro.tex').click();
+    await page.locator('input.picker[multiple]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('Notes.\n') });
+    await expect(row(page, 'sections/notes.txt')).toBeVisible();
+
     // The commit sees the moves: the old paths deleted, the new ones added.
     await page
         .getByRole('button', { name: /^Commit/ })

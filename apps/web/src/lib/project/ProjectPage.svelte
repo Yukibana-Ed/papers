@@ -3,7 +3,7 @@
     import { onDestroy, onMount } from 'svelte';
     import * as Y from 'yjs';
     import type { Authors, BaseFile } from '@yukibana/papers-room-protocol';
-    import { GitHubError, blob, coAuthorTrailer, commit, compare, treeAt, wipBackup } from '#lib/github/api.ts';
+    import { GitHubError, blob, coAuthorTrailer, commit, compare, treeAt, unpinBlobs, uploadBlob, wipBackup } from '#lib/github/api.ts';
     import { GONE, PATHS, displayPaths } from '#lib/room/tree.svelte.ts';
     import { ReviewSource } from '#lib/review/source.svelte.ts';
     import { mergePush, type Theirs } from './pull.ts';
@@ -148,6 +148,16 @@
                 // The room keeps texts: a file that is not text is not its business, and a deleted one is committed empty.
                 r.committed(oid, commitFiles.filter((f) => !f.bytes).map((f) => ({ path: f.path, blob: '', text: f.text, items: f.items })));
                 return oid;
+            },
+            async upload(bytes) {
+                try {
+                    return await uploadBlob(await githubToken(), p.owner, p.repo, p.branch, bytes);
+                } catch (e) {
+                    throw new Error(e instanceof GitHubError ? refusal(e) : 'GitHub did not answer', { cause: e });
+                }
+            },
+            settled(shas) {
+                void githubToken().then((token) => unpinBlobs(token, p.owner, p.repo, p.branch, shas));
             },
             async blob(sha) {
                 const res = await gh((token) => blob(token, p.owner, p.repo, sha));

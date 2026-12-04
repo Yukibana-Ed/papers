@@ -1,16 +1,34 @@
 <script lang="ts">
     import { untrack } from 'svelte';
     import { SvelteSet } from 'svelte/reactivity';
-    import { allFolders, childPath, entriesIn, foldersOf, moveInto, nameProblem, parentOf, renameTo, takenIn, treeRows, type TreeRow } from '#lib/model/filetree.ts';
+    import {
+        allFolders,
+        childPath,
+        commonFolder,
+        entriesIn,
+        foldersOf,
+        moveInto,
+        nameProblem,
+        outermost,
+        parentOf,
+        renameTo,
+        takenIn,
+        treeRows,
+        uploadPaths,
+        type TreeRow,
+    } from '#lib/model/filetree.ts';
     import type { Session } from '#lib/session.svelte.ts';
     import Icon from '#lib/ui/Icon.svelte';
     import { dialogFocus } from '#lib/ui/focus.ts';
     import { MARGIN } from '#lib/ui/place.ts';
+    import { saveFile } from '#lib/ui/save.ts';
     import { tip } from '#lib/ui/tooltip.ts';
 
     /** The Files panel: the tree of the project's files, whose folders open and close, and, where the tree can be
-     *  changed, new files and folders (buttons, right-click menu), rename (F2), delete (Delete, with Undo) and moving
-     *  by drag and drop, onto a folder or onto a file of the folder. `head` renders more buttons in the panel's head. */
+     *  changed, new files and folders (buttons, right-click menu), rename (F2), delete (Delete, with Undo), upload
+     *  (buttons, or files dropped from the computer) and moving by drag and drop, onto a folder or onto a file of the
+     *  folder. Rows are selected as in a file manager (Ctrl+click, Shift+click, Shift+arrows, Ctrl+A); delete, download
+     *  and dragging take the whole selection. `head` renders more buttons in the panel's head. */
     let { session: s, onOpen, head }: { session: Session; onOpen: (file: string) => void; head?: import('svelte').Snippet } = $props();
 
     /** The closed folders, kept per project in this browser. Until one is toggled, a large project has its folders
@@ -87,6 +105,8 @@
             s.move(moves);
             const to = childPath(n.folder, name);
             if (selected?.path === n.from) selected = { path: to, folder: selected.folder };
+            if (selection.delete(n.from)) selection.add(to);
+            if (anchor === n.from) anchor = to;
             if (closedFolders.has(n.from)) {
                 setFolder(n.from, true);
                 setFolder(to, false);
@@ -116,11 +136,161 @@
         requestAnimationFrame(() => list?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`)?.focus());
     }
 
+    // --- the selection ------------------------------------------------------------------------------------------------
+    /** The selected rows (paths); `anchor` is where a Shift range starts. */
+    const selection = new SvelteSet<string>();
+    let anchor: string | null = null;
+    // What is gone from the list is not selected.
+    $effect(() => {
+        for (const p of selection) if (taken(p) === null) selection.delete(p);
+    });
+    /** What an action on the row `path` acts on: the selection when the row is in it, else the row; outermost only,
+     *  in the list's order. */
+    function chosen(path: string): string[] {
+        if (selection.size < 2 || !selection.has(path)) return [path];
+        const order = new Map(rows.map((r, i) => [r.path, i]));
+        return outermost([...selection]).toSorted((a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0));
+    }
+    function selectOnly(path: string): void {
+        selection.clear();
+        selection.add(path);
+        anchor = path;
+    }
+    /** Selects the rows from `anchor` to `path`, as shown, and nothing else. */
+    function selectRange(path: string): void {
+        const shown = rows.filter((r) => r.kind !== 'new').map((r) => r.path);
+        const a = shown.indexOf(anchor ?? path);
+        const b = shown.indexOf(path);
+        selection.clear();
+        for (const p of shown.slice(Math.min(a < 0 ? b : a, b), Math.max(a, b) + 1)) selection.add(p);
+    }
+    /** A click on the row `path`: Ctrl (⌘) adds or takes it, Shift selects up to it, and a plain click selects it
+     *  alone, and says so (it then opens). */
+    function pick(e: Pick<MouseEvent, 'ctrlKey' | 'metaKey' | 'shiftKey'>, path: string, folder: boolean): boolean {
+        selected = { path, folder };
+        if (e.ctrlKey || e.metaKey) {
+            if (!selection.delete(path)) selection.add(path);
+            anchor = path;
+            return false;
+        }
+        if (e.shiftKey && anchor !== null) {
+            selectRange(path);
+            return false;
+        }
+        selectOnly(path);
+        return true;
+    }
+    function onRowFocus(path: string, folder: boolean): void {
+        selected = { path, folder };
+        if (selection.size === 0) selectOnly(path);
+    }
+    const isFolder = (path: string): boolean => taken(path) === 'folder';
+
     // --- deleting -------------------------------------------------------------------------------------------------------
     function remove(path: string): void {
         if (!canChange) return;
-        s.remove(entriesIn(path, s.entries));
-        if (selected && (selected.path === path || selected.path.startsWith(`${path}/`))) selected = null;
+        const paths = chosen(path);
+        s.remove(paths.flatMap((p) => entriesIn(p, s.entries)));
+        selection.clear();
+        if (selected && paths.some((p) => selected !== null && (selected.path === p || selected.path.startsWith(`${p}/`)))) selected = null;
+    }
+
+    // --- download -------------------------------------------------------------------------------------------------------
+    /** Saves what `path` stands for (`chosen`): one file as itself, else a zip of the files in it, with their paths
+     *  from the folder that holds them all, named after the one folder or after the repository. */
+    async function download(path: string): Promise<void> {
+        const paths = chosen(path);
+        const only = paths.length === 1 ? paths[0] : undefined;
+        try {
+            if (only !== undefined && !isFolder(only)) {
+                saveFile(await s.fileBytes(only), only.split('/').at(-1) ?? only);
+                return;
+            }
+            const from = commonFolder(paths);
+            const files = paths
+                .flatMap((p) => entriesIn(p, s.entries))
+                .filter((e) => !e.endsWith('/'))
+                .map((e) => ({ path: from === '' ? e : e.slice(from.length + 1), bytes: () => s.fileBytes(e) }));
+            const { zip } = await import('#lib/project/zip.ts');
+            const archive = await zip(files);
+            saveFile(archive, `${only !== undefined ? (only.split('/').at(-1) ?? only) : s.repo.name}.zip`);
+        } catch (e) {
+            s.flash(e instanceof Error ? `Download failed: ${e.message}` : 'Download failed');
+        }
+    }
+
+    // --- upload -----------------------------------------------------------------------------------------------------------
+    /** Files a computer leaves about that no project wants. */
+    const JUNK = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
+    let uploading = $state(false);
+    /** The folder the file pickers upload into, when the menu opened them (else the head's `target`). */
+    let uploadInto: string | null = null;
+    let filePicker = $state<HTMLInputElement>();
+    let folderPicker = $state<HTMLInputElement>();
+    function pickUploads(folder: string | null, folders: boolean): void {
+        if (!canChange) return;
+        uploadInto = folder;
+        (folders ? folderPicker : filePicker)?.click();
+    }
+    /** Uploads `files` (path relative to what was chosen, and the file) into `folder`; those that cannot go there are
+     *  named in a toast. */
+    async function uploadTo(folder: string, files: readonly { readonly name: string; readonly file: File }[]): Promise<void> {
+        const wanted = files.filter((f) => !JUNK.has(f.name.split('/').at(-1) ?? ''));
+        if (!canChange || wanted.length === 0) return;
+        const paths = uploadPaths(
+            wanted.map((f) => f.name),
+            folder,
+            taken,
+        );
+        const refused = wanted.filter((_, i) => paths[i] === null).map((f) => f.name);
+        uploading = true;
+        try {
+            const read = await Promise.all(
+                wanted.flatMap((f, i) => {
+                    const at = paths[i];
+                    return at == null ? [] : [f.file.arrayBuffer().then((b) => ({ path: at, bytes: new Uint8Array(b) }))];
+                }),
+            );
+            if (read.length > 0) {
+                if (folder !== '') openFolders(folder);
+                await s.upload(read);
+                const tops = [...new Set(read.map((r) => childPath(folder, (folder === '' ? r.path : r.path.slice(folder.length + 1)).split('/')[0] ?? '')))];
+                selection.clear();
+                for (const t of tops) selection.add(t);
+                anchor = tops[0] ?? null;
+            }
+        } catch (e) {
+            s.flash(e instanceof Error ? `Upload failed: ${e.message}` : 'Upload failed');
+        } finally {
+            uploading = false;
+        }
+        if (refused.length > 0) s.flash(`Not uploaded: ${refused.slice(0, 3).join(', ')}${refused.length > 3 ? ` and ${refused.length - 3} more` : ''}`);
+    }
+    function onPicked(e: Event): void {
+        const input = e.currentTarget instanceof HTMLInputElement ? e.currentTarget : null;
+        const files = [...(input?.files ?? [])].map((file) => ({ name: file.webkitRelativePath || file.name, file }));
+        if (input) input.value = '';
+        const folder = uploadInto ?? target;
+        uploadInto = null;
+        void uploadTo(folder, files);
+    }
+    const isFileEntry = (e: FileSystemEntry): e is FileSystemFileEntry => e.isFile;
+    const isFolderEntry = (e: FileSystemEntry): e is FileSystemDirectoryEntry => e.isDirectory;
+    /** The files of `entry` (dropped from the computer), a folder's with what it holds, under `prefix`. */
+    async function entryFiles(entry: FileSystemEntry, prefix: string): Promise<{ name: string; file: File }[]> {
+        if (isFileEntry(entry)) {
+            const file = await new Promise<File>((resolve, reject) => entry.file(resolve, reject));
+            return [{ name: prefix + entry.name, file }];
+        }
+        if (!isFolderEntry(entry)) return [];
+        const reader = entry.createReader();
+        const out: { name: string; file: File }[] = [];
+        // A folder's entries come in batches, until an empty one.
+        for (;;) {
+            const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+            if (batch.length === 0) return out;
+            for (const child of batch) out.push(...(await entryFiles(child, `${prefix}${entry.name}/`)));
+        }
     }
 
     // --- the rows ---------------------------------------------------------------------------------------------------------
@@ -157,16 +327,33 @@
 
     let list = $state<HTMLElement>();
 
-    /** The list by the keyboard, as a tree: Up and Down move between rows, Left closes a folder and Right opens it; F2
-     *  renames and Delete deletes. */
+    /** The list by the keyboard, as a tree: Up and Down move between rows (and select, with Shift up to the row), Left
+     *  closes a folder and Right opens it; Ctrl+A selects every row shown, Escape only the row; F2 renames and Delete
+     *  deletes. */
     function onKey(e: KeyboardEvent): void {
         const row = e.target instanceof HTMLElement ? e.target.closest<HTMLElement>('[data-path]') : null;
-        if (row === null || !list || e.ctrlKey || e.metaKey || e.altKey || e.target instanceof HTMLInputElement) return;
+        if (row === null || !list || e.altKey || e.target instanceof HTMLInputElement) return;
         const path = row.dataset['path'] ?? '';
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+            selection.clear();
+            for (const r of rows) if (r.kind !== 'new') selection.add(r.path);
+            e.preventDefault();
+            return;
+        }
+        if (e.ctrlKey || e.metaKey) return;
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
             const all = [...list.querySelectorAll<HTMLElement>('[data-path]')];
-            all[all.indexOf(row) + (e.key === 'ArrowDown' ? 1 : -1)]?.focus();
-        } else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && row.dataset['folder'] !== undefined) setFolder(path, e.key === 'ArrowRight');
+            const next = all[all.indexOf(row) + (e.key === 'ArrowDown' ? 1 : -1)];
+            const to = next?.dataset['path'];
+            if (next && to !== undefined) {
+                if (e.shiftKey) {
+                    if (anchor === null) anchor = path;
+                    selectRange(to);
+                } else selectOnly(to);
+                next.focus();
+            }
+        } else if (e.key === 'Escape' && selection.size > 1) selectOnly(path);
+        else if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && row.dataset['folder'] !== undefined) setFolder(path, e.key === 'ArrowRight');
         else if (e.key === 'F2' && canChange) startRename(path);
         else if (e.key === 'Delete' && canChange) remove(path);
         else return;
@@ -179,7 +366,7 @@
     let menuEl = $state<HTMLElement>();
 
     function openMenu(e: MouseEvent, path: string | null, folder: boolean): void {
-        if (!canChange) return;
+        if (!canChange && path === null) return;
         e.preventDefault();
         e.stopPropagation();
         const el = e.currentTarget instanceof HTMLElement ? e.currentTarget : null;
@@ -187,7 +374,10 @@
         // From the keyboard there is no pointer: open under the row's start.
         const pointed = e.button === 2 || (e.clientX !== 0 && e.clientY !== 0);
         menu = { path, folder, x: pointed || !r ? e.clientX : r.left + 16, y: pointed || !r ? e.clientY : r.bottom };
-        if (path !== null) selected = { path, folder };
+        if (path !== null) {
+            selected = { path, folder };
+            if (!selection.has(path)) selectOnly(path);
+        }
     }
     function showMenu(el: HTMLElement): void {
         el.showPopover();
@@ -218,8 +408,8 @@
 
     // --- drag and drop ------------------------------------------------------------------------------------------------------
     const DRAG_TYPE = 'application/x-yukibana-path';
-    /** What is being dragged, from this list. */
-    let dragging = $state<string | null>(null);
+    /** What is being dragged, from this list (outermost paths); null when nothing is, or files from the computer. */
+    let dragging = $state<string[] | null>(null);
     /** The folder a drop would move it into (`''`: the top), or null where it cannot go. */
     let dropInto = $state<string | null>(null);
     let openTimer = 0;
@@ -234,24 +424,32 @@
         return row.dataset['folder'] !== undefined ? path : parentOf(path);
     }
     function movesFor(folder: string): [string, string][] | null {
-        return dragging === null ? null : moveInto([dragging], folder, s.entries);
+        return dragging === null ? null : moveInto(dragging, folder, s.entries);
     }
     function onDragStart(e: DragEvent, path: string): void {
         if (!canChange || !e.dataTransfer) return;
-        dragging = path;
+        dragging = chosen(path);
         e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData(DRAG_TYPE, path);
-        e.dataTransfer.setData('text/plain', path);
+        e.dataTransfer.setData(DRAG_TYPE, dragging.join('\n'));
+        e.dataTransfer.setData('text/plain', dragging.join('\n'));
     }
+    /** Whether `e` carries files from the computer. */
+    const fromComputer = (e: DragEvent): boolean => dragging === null && canChange && (e.dataTransfer?.types.includes('Files') ?? false);
     function onDragOver(e: DragEvent): void {
-        if (dragging === null || !e.dataTransfer) return;
+        if (!e.dataTransfer) return;
         const folder = folderAt(e);
-        const moves = movesFor(folder);
-        // Over its own folder it stays: no move, but no refusal either.
-        const allowed = moves !== null;
-        e.preventDefault();
-        e.dataTransfer.dropEffect = allowed ? 'move' : 'none';
-        dropInto = allowed && moves.length > 0 ? folder : null;
+        if (fromComputer(e)) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+            dropInto = folder;
+        } else if (dragging !== null) {
+            const moves = movesFor(folder);
+            // Over its own folder it stays: no move, but no refusal either.
+            const allowed = moves !== null;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = allowed ? 'move' : 'none';
+            dropInto = allowed && moves.length > 0 ? folder : null;
+        } else return;
         // A closed folder held under the pointer opens.
         const row = e.target instanceof Element ? e.target.closest<HTMLElement>('[data-folder]') : null;
         const closed = row && closedFolders.has(row.dataset['folder'] ?? '') ? (row.dataset['folder'] ?? null) : null;
@@ -269,6 +467,20 @@
         }
     }
     function onDrop(e: DragEvent): void {
+        if (fromComputer(e)) {
+            e.preventDefault();
+            const folder = folderAt(e);
+            endDrag();
+            // The entries are there only while the event is: taken now, read after.
+            const entries = [...(e.dataTransfer?.items ?? [])].flatMap((item) => {
+                const entry = item.kind === 'file' ? item.webkitGetAsEntry() : null;
+                return entry ? [entry] : [];
+            });
+            void Promise.all(entries.map((entry) => entryFiles(entry, '')))
+                .then((files) => uploadTo(folder, files.flat()))
+                .catch((err: unknown) => s.flash(err instanceof Error ? `Upload failed: ${err.message}` : 'Upload failed'));
+            return;
+        }
         if (dragging === null) return;
         e.preventDefault();
         const folder = folderAt(e);
@@ -276,12 +488,17 @@
         const from = dragging;
         endDrag();
         if (!moves || moves.length === 0) return;
-        const wasClosed = closedFolders.has(from);
+        const wasClosed = from.filter((p) => closedFolders.has(p));
         s.move(moves);
         openFolders(folder);
-        const to = childPath(folder, from.split('/').at(-1) ?? from);
-        if (wasClosed) setFolder(to, false);
-        selected = { path: to, folder: s.entries.some((x) => x.startsWith(`${to}/`)) };
+        const at = (p: string): string => childPath(folder, p.split('/').at(-1) ?? p);
+        for (const p of wasClosed) setFolder(at(p), false);
+        const tos = from.map(at);
+        const to = tos[0] ?? folder;
+        selection.clear();
+        for (const t of tos) selection.add(t);
+        anchor = to;
+        selected = { path: to, folder: isFolder(to) };
         focusRow(to);
     }
     function endDrag(): void {
@@ -290,6 +507,8 @@
         clearTimeout(openTimer);
         openWaiting = null;
     }
+    /** Whether more than one row is selected: only then does the selection show (one row shows as focused or open). */
+    const multi = $derived(selection.size > 1);
     const inDrop = (path: string): boolean => dropInto !== null && dropInto !== '' && (path === dropInto || path.startsWith(`${dropInto}/`));
 </script>
 
@@ -312,6 +531,11 @@
         <button type="button" class="yk-icon-btn icon-xs" onclick={() => startNew('folder', target)} {...tip('New folder', null, target === '' ? null : `in ${target}`)}>
             <Icon name="newFolder" size={14} />
         </button>
+        <button type="button" class="yk-icon-btn icon-xs" disabled={uploading} onclick={() => pickUploads(null, false)} {...tip('Upload files', null, target === '' ? null : `into ${target}`)}>
+            {#if uploading}<span class="yk-spinner zip-spin" aria-label="Uploading"></span>{:else}<Icon name="upload" size={14} />{/if}
+        </button>
+        <input class="picker" type="file" multiple tabindex="-1" aria-hidden="true" bind:this={filePicker} onchange={onPicked} />
+        <input class="picker" type="file" webkitdirectory tabindex="-1" aria-hidden="true" bind:this={folderPicker} onchange={onPicked} />
     {/if}
     {@render head?.()}
 </div>
@@ -381,22 +605,21 @@
             <li>{@render nameInput(row.depth, row.kind === 'folder' ? 'chevron' : 'files')}</li>
         {:else if row.kind === 'folder'}
             {@const worst = row.open ? undefined : folderProblem(row.path)}
-            <li class:is-drop={drop} class:is-drop-head={dropInto === row.path}>
+            <li class:is-drop={drop} class:is-drop-head={dropInto === row.path} class:is-selected={multi && selection.has(row.path)}>
                 <button
                     type="button"
                     class="row-btn folder"
                     class:is-closed={!row.open}
-                    class:is-dragged={dragging === row.path}
+                    class:is-dragged={dragging?.includes(row.path) ?? false}
                     aria-expanded={row.open}
                     style:padding-left="{10 + row.depth * 14}px"
                     data-folder={row.path}
                     data-path={row.path}
                     draggable={canChange}
-                    onclick={() => {
-                        selected = { path: row.path, folder: true };
-                        setFolder(row.path, !row.open);
+                    onclick={(e) => {
+                        if (pick(e, row.path, true)) setFolder(row.path, !row.open);
                     }}
-                    onfocus={() => (selected = { path: row.path, folder: true })}
+                    onfocus={() => onRowFocus(row.path, true)}
                     oncontextmenu={(e) => openMenu(e, row.path, true)}
                     ondragstart={(e) => onDragStart(e, row.path)}
                     ondragend={endDrag}
@@ -411,16 +634,20 @@
             </li>
         {:else if s.files[row.path] === undefined}
             {@const why = s.unread[row.path]}
-            <li class:is-drop={drop}>
+            <li class:is-drop={drop} class:is-selected={multi && selection.has(row.path)}>
                 <span
                     class="row-btn is-unread"
-                    class:is-dragged={dragging === row.path}
+                    class:is-dragged={dragging?.includes(row.path) ?? false}
                     role="button"
                     tabindex="-1"
                     style:padding-left="{10 + row.depth * 14}px"
                     data-path={row.path}
                     draggable={canChange}
-                    onfocus={() => (selected = { path: row.path, folder: false })}
+                    onclick={(e) => pick(e, row.path, false)}
+                    onkeydown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') pick(e, row.path, false);
+                    }}
+                    onfocus={() => onRowFocus(row.path, false)}
                     oncontextmenu={(e) => openMenu(e, row.path, false)}
                     ondragstart={(e) => onDragStart(e, row.path)}
                     ondragend={endDrag}
@@ -436,20 +663,19 @@
         {:else}
             {@const f = row.path}
             {@const isRoot = s.roots.includes(f)}
-            <li class:is-drop={drop}>
+            <li class:is-drop={drop} class:is-selected={multi && selection.has(row.path)}>
                 <button
                     type="button"
                     class="row-btn"
                     class:is-current={f === s.activeFile}
-                    class:is-dragged={dragging === f}
+                    class:is-dragged={dragging?.includes(f) ?? false}
                     style:padding-left="{10 + row.depth * 14}px"
                     data-path={f}
                     draggable={canChange}
-                    onclick={() => {
-                        selected = { path: f, folder: false };
-                        onOpen(f);
+                    onclick={(e) => {
+                        if (pick(e, f, false)) onOpen(f);
                     }}
-                    onfocus={() => (selected = { path: f, folder: false })}
+                    onfocus={() => onRowFocus(f, false)}
                     oncontextmenu={(e) => openMenu(e, f, false)}
                     ondragstart={(e) => onDragStart(e, f)}
                     ondragend={endDrag}
@@ -469,35 +695,54 @@
 {#if menu}
     {@const at = menu}
     {@const into = at.path === null ? '' : at.folder ? at.path : parentOf(at.path)}
+    {@const many = at.path === null ? 1 : chosen(at.path).length}
     <div class="ctx-menu" popover="manual" role="menu" tabindex="-1" aria-label="File" bind:this={menuEl} {@attach showMenu} {@attach dialogFocus}>
-        {#if at.path !== null && !at.folder && s.files[at.path] !== undefined}
+        {#if at.path !== null && many === 1 && !at.folder && s.files[at.path] !== undefined}
             {@const path = at.path}
             <button type="button" class="row-btn" role="menuitem" onclick={() => choose(() => onOpen(path))}>Open</button>
             <div class="pop-sep"></div>
         {/if}
-        <button type="button" class="row-btn" role="menuitem" onclick={() => choose(() => startNew('file', into))}>
-            <Icon name="newFile" size={14} />
-            New file
-        </button>
-        <button type="button" class="row-btn" role="menuitem" onclick={() => choose(() => startNew('folder', into))}>
-            <Icon name="newFolder" size={14} />
-            New folder
-        </button>
+        {#if canChange && many === 1}
+            <button type="button" class="row-btn" role="menuitem" onclick={() => choose(() => startNew('file', into))}>
+                <Icon name="newFile" size={14} />
+                New file
+            </button>
+            <button type="button" class="row-btn" role="menuitem" onclick={() => choose(() => startNew('folder', into))}>
+                <Icon name="newFolder" size={14} />
+                New folder
+            </button>
+            <button type="button" class="row-btn" role="menuitem" onclick={() => choose(() => pickUploads(into, false))}>
+                <Icon name="upload" size={14} />
+                Upload files
+            </button>
+            <button type="button" class="row-btn" role="menuitem" onclick={() => choose(() => pickUploads(into, true))}>
+                <Icon name="upload" size={14} />
+                Upload folder
+            </button>
+        {/if}
         {#if at.path !== null}
             {@const path = at.path}
-            <div class="pop-sep"></div>
-            <button type="button" class="row-btn" role="menuitem" onclick={() => choose(() => startRename(path))}>
-                <Icon name="edit" size={14} />
-                Rename
-                <span class="grow"></span>
-                <span class="tip-kbd">F2</span>
+            {#if canChange && many === 1}<div class="pop-sep"></div>{/if}
+            <button type="button" class="row-btn" role="menuitem" onclick={() => choose(() => void download(path))}>
+                <Icon name="download" size={14} />
+                {many > 1 ? `Download ${many} items` : 'Download'}
             </button>
-            <button type="button" class="row-btn is-danger" role="menuitem" onclick={() => choose(() => remove(path))}>
-                <Icon name="trash" size={14} />
-                Delete
-                <span class="grow"></span>
-                <span class="tip-kbd">Delete</span>
-            </button>
+            {#if canChange}
+                {#if many === 1}
+                    <button type="button" class="row-btn" role="menuitem" onclick={() => choose(() => startRename(path))}>
+                        <Icon name="edit" size={14} />
+                        Rename
+                        <span class="grow"></span>
+                        <span class="tip-kbd">F2</span>
+                    </button>
+                {/if}
+                <button type="button" class="row-btn is-danger" role="menuitem" onclick={() => choose(() => remove(path))}>
+                    <Icon name="trash" size={14} />
+                    {many > 1 ? `Delete ${many} items` : 'Delete'}
+                    <span class="grow"></span>
+                    <span class="tip-kbd">Delete</span>
+                </button>
+            {/if}
         {/if}
     </div>
 {/if}

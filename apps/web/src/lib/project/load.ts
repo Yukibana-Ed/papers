@@ -27,7 +27,8 @@ export interface LoadedProject {
 }
 
 const TEXT = /\.(tex|ltx|sty|cls|bib|bst|bbx|cbx|dtx|ins|def|cfg|clo|typ|txt|md|csv|dat|tikz|pgf|latexmkrc|lua)$|(^|\/)(latexmkrc|\.latexmkrc|Makefile|papers\.toml)$/i;
-const ASSET = /\.(png|jpe?g|pdf|eps|svg|gif|ttf|otf|woff2?)$/i;
+/** Build inputs that are not text: images and fonts. */
+export const ASSET = /\.(png|jpe?g|pdf|eps|svg|gif|ttf|otf|woff2?)$/i;
 const MAX_TEXT = 2 * 1024 * 1024;
 const MAX_ASSET = 10 * 1024 * 1024;
 const MAX_TOTAL = 64 * 1024 * 1024;

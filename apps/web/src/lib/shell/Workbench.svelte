@@ -8,6 +8,7 @@
     import { onDestroy, onMount, untrack } from 'svelte';
     import type * as Y from 'yjs';
     import { sourceFiles, sourcesName } from '#lib/project/sources.ts';
+    import { ASSET } from '#lib/project/load.ts';
     import { saveFile } from '#lib/ui/save.ts';
     import type { CommentOps } from '#lib/comments/ops.ts';
     import type { SourceEditor } from '#lib/editor/source-editor.ts';
@@ -276,6 +277,17 @@
             }
             ed.show(s.activeFile);
         });
+    });
+
+    // Build inputs that came into the tree from someone else (uploaded, or moved from where this page did not read them):
+    // their bytes are read once, so the build gets them.
+    const reading = new Set<string>();
+    $effect(() => {
+        for (const [path, sha] of s.otherTree) {
+            if (!ASSET.test(path) || s.hasBytes(sha) || reading.has(sha) || !s.backend) continue;
+            reading.add(sha);
+            void s.loadBytes(sha).catch(() => reading.delete(sha));
+        }
     });
 
     /** Saves the built PDF under the document's name: `paper/main.tex` gives `main.pdf`. */

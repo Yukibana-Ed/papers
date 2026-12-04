@@ -84,6 +84,41 @@ export function takenIn(entries: readonly string[]): Taken {
     return path => (files.has(path) ? 'file' : folders.has(path) ? 'folder' : null);
 }
 
+/** Why `part` cannot be one name of a path, as a short clause, or null when it can. */
+function partProblem(part: string): string | null {
+    if (part === '' || part.trim() !== part) return 'No empty name or edge spaces';
+    if (part === '.' || part === '..' || part === '.git') return `Not ${part}`;
+    // Control characters and backslashes make paths that some systems do not take.
+    if (Array.from({ length: part.length }, (_, i) => part.charCodeAt(i)).some(c => c === 0x5c || c < 0x20 || c === 0x7f)) return 'No \\ or control characters';
+    return null;
+}
+
+/** Where each of `names` (files from the user's computer, as `/`-separated paths relative to what was chosen) goes
+ *  when uploaded into `folder`: its path in the list, or null when it cannot go there (a bad name, a file where a
+ *  folder would be, or a folder where the file would be). A file already at the path is replaced, so it does not
+ *  count against it. */
+export function uploadPaths(names: readonly string[], folder: string, taken: Taken): (string | null)[] {
+    return names.map(name => {
+        const parts = name.split('/');
+        if (parts.some(part => partProblem(part) !== null)) return null;
+        for (let i = 1; i < parts.length; i++) if (taken(childPath(folder, parts.slice(0, i).join('/'))) === 'file') return null;
+        const path = childPath(folder, name);
+        return taken(path) === 'folder' ? null : path;
+    });
+}
+
+/** The folder that holds all of `paths`, the deepest one (`''`: the top). Precondition: `paths` is not empty. */
+export function commonFolder(paths: readonly string[]): string {
+    let folder = parentOf(paths[0] ?? '');
+    while (folder !== '' && !paths.every(p => p.startsWith(`${folder}/`))) folder = parentOf(folder);
+    return folder;
+}
+
+/** Those of `paths` not inside another of them. */
+export function outermost(paths: readonly string[]): string[] {
+    return paths.filter(p => !paths.some(q => q !== p && p.startsWith(`${q}/`)));
+}
+
 /** Why `name` cannot name a new file or folder in `folder`, as a short clause, or null when it can. With `nested`, it
  *  may name folders on the way (`figures/plot.tex`), new or already there. */
 export function nameProblem(name: string, folder: string, nested: boolean, taken: Taken): string | null {
@@ -91,10 +126,8 @@ export function nameProblem(name: string, folder: string, nested: boolean, taken
     if (name.trim() === '') return 'Name it';
     if (!nested && parts.length > 1) return 'No / in a name';
     for (const part of parts) {
-        if (part === '' || part.trim() !== part) return 'No empty name or edge spaces';
-        if (part === '.' || part === '..' || part === '.git') return `Not ${part}`;
-        // Control characters and backslashes make paths that some systems do not take.
-        if (Array.from({ length: part.length }, (_, i) => part.charCodeAt(i)).some(c => c === 0x5c || c < 0x20 || c === 0x7f)) return 'No \\ or control characters';
+        const bad = partProblem(part);
+        if (bad !== null) return bad;
     }
     for (let i = 1; i <= parts.length; i++) {
         const at = childPath(folder, parts.slice(0, i).join('/'));
