@@ -172,7 +172,7 @@
             }
         });
     });
-    $effect(() => editor?.setProjectPaths([...Object.keys(s.files), ...Object.keys(s.assets)]));
+    $effect(() => editor?.setProjectPaths([...Object.keys(s.files), ...s.otherTree.keys()]));
     // The settled build's problems (language servers mark their own); notes only when the Problems panel shows them.
     $effect(() =>
         editor?.setDiagnostics(

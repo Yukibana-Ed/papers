@@ -1,4 +1,5 @@
 import { CLASSES, COMMANDS, ENVIRONMENTS, environmentSnippet, PACKAGES, withLoaded } from './catalog.ts';
+import { pathArgumentAt, pathOffers, placeOf } from './paths.ts';
 
 /** LaTeX completion without a language server: what a project's files define (labels, bibliography entries, commands,
  *  environments) kept per file and parsed again only when that file changes, and what to offer at a position. */
@@ -95,6 +96,11 @@ export class LatexIndex {
         return this.#paths.length > 0 ? this.#paths : [...this.#files.keys()];
     }
 
+    /** The text of every file recorded, by path. */
+    texts(): Map<string, string> {
+        return new Map([...this.#files].map(([path, f]) => [path, f.text]));
+    }
+
     *#all(): Iterable<FileFacts> {
         for (const f of this.#files.values()) yield f.facts;
     }
@@ -125,12 +131,17 @@ export class LatexIndex {
 export interface Offer {
     readonly label: string;
     readonly insert: string;
-    readonly kind: 'command' | 'snippet' | 'environment' | 'label' | 'citation' | 'file' | 'package' | 'class';
+    readonly kind: 'command' | 'snippet' | 'environment' | 'label' | 'citation' | 'file' | 'folder' | 'package' | 'class';
     readonly detail: string;
     /** What typed text is matched against, when more than the label: a citation is found by its authors, year and
      *  title too. */
     readonly filter?: string;
+    /** Whether picking it should offer again at once: a folder, to go on into it. */
+    readonly again?: boolean;
 }
+
+/** `text` as literal snippet text. */
+const literal = (text: string): string => text.replace(/[$}\\]/g, '\\$&');
 
 /** `items` with the kernel's first, then those of the packages in `loaded`, then the others: each group in its order. */
 function ranked<T extends { readonly from: string }>(items: readonly T[], loaded: ReadonlySet<string>): T[] {
@@ -153,8 +164,27 @@ function environmentsOf(index: LatexIndex, first: readonly string[] = []): { nam
  *  `start` is the column (0-based) from which the offers replace. After a backslash the offers are the commands and
  *  then whole environments (`\begin{itemize}` with its `\item` and `\end`); those of the kernel and of the packages the
  *  project loads come before those of other packages, which carry their package's name as `detail`. Null when nothing applies (the editor then shows
- *  nothing, rather than words of the file). `file` is the file being edited, for paths relative to its folder. */
+ *  nothing, rather than words of the file). In an argument that names files (`\input`, `\includegraphics`, `\bibliography`
+ *  and the rest of `paths.ts`), the files and folders of the folder typed so far, from where TeX looks for them; `file`
+ *  is the file being edited. */
 export function complete(before: string, after: string, index: LatexIndex, file: string): { start: number; offers: Offer[] } | null {
+    const path = pathArgumentAt(before);
+    if (path !== null) {
+        const found: Offer[] = pathOffers(path, placeOf(file, index.texts(), index.paths), file, index.paths).map(o => ({
+            label: o.label,
+            insert: literal(o.insert),
+            kind: o.kind,
+            detail: '',
+            again: o.kind === 'folder',
+        }));
+        const start = before.length - (path.typed.length - path.typed.lastIndexOf('/') - 1);
+        // The project's own packages and classes, then those of TeX Live.
+        const kind = path.command === 'documentclass' ? 'class' : 'package';
+        const names = path.typed.includes('/') ? [] : kind === 'class' ? CLASSES : path.command === 'usepackage' || path.command === 'RequirePackage' ? PACKAGES : [];
+        const own = new Set(found.map(o => o.label));
+        const offers = [...found, ...names.filter(n => !own.has(n)).map((n): Offer => ({ label: n, insert: n, kind, detail: '' }))];
+        return { start, offers };
+    }
     const arg = /\\([A-Za-z]+\*?)(?:\[[^\]]*\])?\{([^{}]*)$/.exec(before);
     if (arg !== null) {
         const cmd = arg[1] ?? '';
@@ -194,22 +224,6 @@ export function complete(before: string, after: string, index: LatexIndex, file:
                     filter: [b.key, ...b.authors, b.year, b.title].filter(Boolean).join(' '),
                 })),
             };
-        }
-        if (cmd === 'usepackage' || cmd === 'RequirePackage') return { start, offers: PACKAGES.map(p => ({ label: p, insert: p, kind: 'package', detail: '' })) };
-        if (cmd === 'documentclass') return { start, offers: CLASSES.map(p => ({ label: p, insert: p, kind: 'class', detail: '' })) };
-        if (cmd === 'input' || cmd === 'include' || cmd === 'includegraphics' || cmd === 'bibliography' || cmd === 'addbibresource') {
-            const dir = file.includes('/') ? file.slice(0, file.lastIndexOf('/') + 1) : '';
-            const ext = cmd === 'includegraphics' ? /\.(pdf|png|jpe?g|eps|svg)$/i : cmd === 'bibliography' || cmd === 'addbibresource' ? /\.bib$/ : /\.tex$/;
-            const offers = index.paths
-                .filter(p => ext.test(p) && p !== file)
-                .map(p => {
-                    // TeX resolves paths from the root's folder; offering them relative to this file's folder is right
-                    // for the usual layout (root at the top), and the full path otherwise.
-                    const rel = dir !== '' && p.startsWith(dir) ? p.slice(dir.length) : p;
-                    const shown = cmd === 'include' || cmd === 'bibliography' ? rel.replace(/\.(tex|bib)$/, '') : rel;
-                    return { label: shown, insert: shown, kind: 'file' as const, detail: '' };
-                });
-            return { start, offers };
         }
         return null;
     }

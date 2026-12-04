@@ -139,6 +139,8 @@ export interface ServerProfile {
     readonly initializationOptions?: unknown;
     readonly requests?: Readonly<Record<string, (params: unknown, client: LanguageClient) => unknown>>;
     readonly ignoreDiagnostic?: (message: string) => boolean;
+    /** Whether the editor completes at a place itself, given its line up to the cursor: the server is not asked there. */
+    readonly completedByEditor?: (before: string) => boolean;
 }
 
 /** How long the server may take to answer `initialize`, and any other request. */
@@ -365,6 +367,7 @@ export class LanguageClient {
                 triggerCharacters: ['#', '.', '@', '(', '"', '/', '<', '$'],
                 provideCompletionItems: (model, position): Promise<languages.CompletionList> =>
                     this.answer({ suggestions: [] }, async (): Promise<languages.CompletionList> => {
+                        if (this.profile.completedByEditor?.(model.getLineContent(position.lineNumber).slice(0, position.column - 1))) return { suggestions: [] };
                         const r = await this.request<LspCompletionItem[] | { items: LspCompletionItem[] } | null>('textDocument/completion', {
                             textDocument: doc(model),
                             position: toLsp(position),

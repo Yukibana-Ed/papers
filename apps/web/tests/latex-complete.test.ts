@@ -125,9 +125,10 @@ describe('complete', () => {
     it('offers packages, classes and paths', () => {
         expect(labels(complete(String.raw`\usepackage{amsmath,gra`, '}', index(), 'main.tex'))).toContain('graphicx');
         expect(labels(complete(String.raw`\documentclass[11pt]{`, '}', index(), 'main.tex'))).toContain('article');
-        expect(labels(complete(String.raw`\includegraphics[width=3cm]{`, '}', index(), 'main.tex'))).toEqual(['figures/plot.pdf', 'figures/photo.jpg']);
-        expect(labels(complete(String.raw`\input{`, '}', index(), 'main.tex'))).toEqual(['chapters/one.tex']);
-        expect(labels(complete(String.raw`\include{`, '}', index(), 'main.tex'))).toEqual(['chapters/one']);
+        expect(labels(complete(String.raw`\includegraphics[width=3cm]{`, '}', index(), 'main.tex'))).toEqual(['figures/']);
+        expect(labels(complete(String.raw`\includegraphics[width=3cm]{figures/`, '}', index(), 'main.tex'))).toEqual(['photo.jpg', 'plot.pdf']);
+        expect(labels(complete(String.raw`\input{`, '}', index(), 'main.tex'))).toEqual(['chapters/']);
+        expect(labels(complete(String.raw`\include{chapters/`, '}', index(), 'main.tex'))).toEqual(['one']);
         expect(labels(complete(String.raw`\bibliography{`, '}', index(), 'main.tex'))).toEqual(['refs']);
     });
 
