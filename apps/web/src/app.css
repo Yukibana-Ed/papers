@@ -529,10 +529,6 @@ button {
 }
 .filelist .is-unread {
     color: var(--yk-soft);
-    cursor: default;
-}
-.filelist .is-unread:hover {
-    background: transparent;
 }
 .filelist .mod {
     font-family: var(--yk-font-family-mono);
