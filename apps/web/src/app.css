@@ -539,6 +539,114 @@ button {
     font-size: 11px;
     color: var(--yk-warn);
 }
+/* The panel's own empty space takes drops and right clicks: the list fills it. */
+.filelist {
+    flex: 1;
+    min-height: 0;
+}
+.filelist li {
+    position: relative;
+}
+/* Rename and Delete of a row, over its end while the pointer or the focus is on it. */
+.filelist .row-acts {
+    position: absolute;
+    top: 0;
+    right: 4px;
+    bottom: 0;
+    display: none;
+    align-items: center;
+    gap: 1px;
+    padding-left: 12px;
+    background: linear-gradient(to right, transparent, var(--yk-sunken) 10px);
+}
+.filelist li:is(:hover, :has(:focus-visible)) > .row-acts {
+    display: flex;
+}
+.filelist.is-dragging li > .row-acts {
+    display: none;
+}
+.filelist .row-acts .mini {
+    width: 22px;
+    height: 22px;
+}
+/* A name typed in the list: the row itself, with a field in place of the name. */
+.filelist .naming {
+    padding-top: 2px;
+    padding-bottom: 2px;
+}
+.filelist .naming:hover {
+    background: transparent;
+}
+.name-field {
+    flex: 1;
+    padding: 2px 6px;
+    border-radius: var(--yk-radius-sm);
+    font-size: inherit;
+}
+.name-field.is-invalid,
+.name-field.is-invalid:focus-visible {
+    border-color: var(--yk-danger);
+}
+.name-problem {
+    margin: 2px 8px 4px;
+    padding: 3px 8px;
+    border-radius: var(--yk-radius-sm);
+    background: var(--yk-danger-bg);
+    color: var(--yk-danger);
+    font-size: var(--yk-font-size-xs);
+}
+/* Selected rows (more than one): tinted. */
+.filelist li.is-selected > .row-btn,
+.filelist li.is-selected > .row-btn:hover {
+    background: var(--yk-accent-bg);
+}
+.filelist li.is-selected > .row-acts {
+    background: linear-gradient(to right, transparent, var(--yk-accent-bg) 10px);
+}
+input.picker {
+    display: none;
+}
+/* Dragging: the rows being dragged fade, and the folder a drop goes into is outlined with what it holds. */
+.filelist .is-dragged {
+    opacity: 0.45;
+}
+.filelist li.is-drop {
+    --edge: var(--yk-accent);
+    box-shadow:
+        inset 1px 0 var(--edge),
+        inset -1px 0 var(--edge);
+}
+.filelist li.is-drop > .row-btn,
+.filelist.is-drop-top .row-btn {
+    background: transparent;
+}
+.filelist li.is-drop:has(+ li.is-drop),
+.filelist li.is-drop > .row-btn {
+    border-radius: 0;
+}
+.filelist li.is-drop-head {
+    border-top-left-radius: var(--yk-radius-sm);
+    border-top-right-radius: var(--yk-radius-sm);
+    box-shadow:
+        inset 1px 0 var(--edge),
+        inset -1px 0 var(--edge),
+        inset 0 1px var(--edge);
+}
+.filelist li.is-drop:not(:has(+ li.is-drop)) {
+    border-bottom-left-radius: var(--yk-radius-sm);
+    border-bottom-right-radius: var(--yk-radius-sm);
+    box-shadow:
+        inset 1px 0 var(--edge),
+        inset -1px 0 var(--edge),
+        inset 0 -1px var(--edge);
+}
+.filelist li.is-drop-head:not(:has(+ li.is-drop)) {
+    box-shadow: inset 0 0 0 1px var(--edge);
+}
+.filelist.is-drop-top {
+    border-radius: var(--yk-radius-sm);
+    box-shadow: inset 0 0 0 1px var(--yk-accent);
+}
 .empty-mini {
     padding: 24px 12px;
     text-align: center;
@@ -2112,6 +2220,9 @@ button {
 }
 .row-btn.is-danger {
     color: var(--yk-danger);
+}
+.row-btn.is-danger .tip-kbd {
+    color: var(--yk-soft);
 }
 .react-pop {
     position: fixed;

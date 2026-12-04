@@ -145,7 +145,12 @@ export interface TreeEntry {
 export async function tree(token: string, owner: string, repo: string, branch: string): Promise<{ commit: string; files: TreeEntry[]; truncated: boolean }> {
     const p = repoPath(owner, repo);
     const ref = await json<{ object: { sha: string } }>(await githubFetch(`${API}/repos/${p}/git/ref/heads/${encodeURIComponent(branch)}`, { headers: headers(token) }));
-    const head = ref.object.sha;
+    return treeAt(token, owner, repo, ref.object.sha);
+}
+
+/** The files of commit `head` (blobs only), as `tree` gives them. */
+export async function treeAt(token: string, owner: string, repo: string, head: string): Promise<{ commit: string; files: TreeEntry[]; truncated: boolean }> {
+    const p = repoPath(owner, repo);
     const c = await json<{ tree: { sha: string } }>(await githubFetch(`${API}/repos/${p}/git/commits/${head}`, { headers: headers(token) }));
     const t = await json<{ tree: { path: string; type: string; sha: string; size?: number }[]; truncated: boolean }>(
         await githubFetch(`${API}/repos/${p}/git/trees/${c.tree.sha}?recursive=1`, { headers: headers(token) }),
@@ -252,4 +257,31 @@ export async function wipBackup(token: string, owner: string, repo: string, bran
         await json(await githubFetch(`${API}/repos/${p}/git/refs`, { method: 'POST', headers: h, body: JSON.stringify({ ref: `refs/${ref}`, sha: c.sha }) }));
     else await json(update);
     return c.sha;
+}
+
+/** The ref that keeps uploaded blob `sha` alive until a commit of `branch` holds it: GitHub may drop a blob no ref
+ *  reaches. Not a branch or tag: not listed, not cloned. */
+export function pendingRef(branch: string, sha: string): string {
+    return `yukibana/pending/${branch}/${sha}`;
+}
+
+/** Stores `bytes` as a blob of `owner/repo`, kept alive by `pendingRef(branch, sha)` where GitHub takes that ref,
+ *  and returns its SHA. */
+export async function uploadBlob(token: string, owner: string, repo: string, branch: string, bytes: Uint8Array): Promise<string> {
+    const p = repoPath(owner, repo);
+    const h = headers(token);
+    const b = await json<{ sha: string }>(
+        await githubFetch(`${API}/repos/${p}/git/blobs`, { method: 'POST', headers: h, body: JSON.stringify({ content: base64Bytes(bytes), encoding: 'base64' }) }),
+    );
+    // Best effort: already pinned (the same bytes uploaded before) is a 422, and an unpinned blob still lasts hours.
+    await githubFetch(`${API}/repos/${p}/git/refs`, { method: 'POST', headers: h, body: JSON.stringify({ ref: `refs/${pendingRef(branch, b.sha)}`, sha: b.sha }) }).catch(
+        () => undefined,
+    );
+    return b.sha;
+}
+
+/** Drops the refs that kept blobs `shas` alive for `branch` (after a commit holds them); failures are left alone. */
+export async function unpinBlobs(token: string, owner: string, repo: string, branch: string, shas: readonly string[]): Promise<void> {
+    const p = repoPath(owner, repo);
+    await Promise.allSettled(shas.map(sha => githubFetch(`${API}/repos/${p}/git/refs/${pendingRef(branch, sha)}`, { method: 'DELETE', headers: headers(token) })));
 }

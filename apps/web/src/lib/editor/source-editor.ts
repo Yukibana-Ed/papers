@@ -340,6 +340,27 @@ export class SourceEditor {
         this.finishChange(file, this.model(file));
     }
 
+    /** Forgets `file`, which the room no longer has (deleted or moved): its model, binding and marks go. The editor
+     *  shows another file first if it showed this one. */
+    unbind(file: string): void {
+        const m = this.models.get(file);
+        if (!m) return;
+        if (this.ed.getModel() === m) {
+            const other = [...this.models].find(([f]) => f !== file)?.[1] ?? null;
+            this.ed.setModel(other);
+        }
+        this.bindings.get(file)?.dispose();
+        this.bindings.delete(file);
+        this.suggs.delete(file);
+        this.deco.delete(file);
+        for (const [id, d] of this.threadDeco) if (d.file === file) this.threadDeco.delete(id);
+        this.latex.remove(file);
+        this.latexSeen.delete(file);
+        this.models.delete(file);
+        m.dispose();
+        this.reportSuggestions();
+    }
+
     private fileOf(m: Model | null): string | null {
         if (!m) return null;
         for (const [f, x] of this.models) if (x === m) return f;
