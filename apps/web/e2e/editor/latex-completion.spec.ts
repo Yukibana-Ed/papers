@@ -100,6 +100,16 @@ test.describe('LaTeX completion', () => {
         await openDemo(page);
         expect((await suggest(page, '\\usepackage{gra')).labels).toContain('graphicx');
         await page.keyboard.press('Escape');
-        expect((await suggest(page, '\\input{')).labels).toEqual(expect.arrayContaining(['method.tex', 'results.tex']));
+        // From the root's folder (paper.tex at the top), a folder at a time, as TeX reads them: `.tex` left out.
+        expect((await suggest(page, '\\input{')).labels).toContain('sections/');
+        await page.keyboard.press('Escape');
+        await page.keyboard.type('sec');
+        const widget = page.locator('.suggest-widget.visible .monaco-list-row');
+        await page.keyboard.press('Control+Space');
+        await expect(widget.first()).toContainText('sections/');
+        await page.keyboard.press('Enter');
+        await expect.poll(() => widget.evaluateAll(rows => rows.map(r => r.querySelector('.label-name')?.textContent ?? ''))).toEqual(['method', 'results']);
+        await page.keyboard.press('Enter');
+        expect((await state(page)).text).toContain(String.raw`\input{sections/method`);
     });
 });

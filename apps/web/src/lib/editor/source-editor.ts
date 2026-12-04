@@ -5,8 +5,15 @@ import type * as Y from 'yjs';
 import { applyTheme, followPageTheme, languageOf, modelUri, monaco, remeasureWhenFontsLoad } from './monaco.ts';
 import { LatexIndex, complete, type Offer } from '#lib/latex/complete.ts';
 import { definition, nameAt, references, rename, validName, type Place } from '#lib/latex/navigate.ts';
+import { typstPathAt, typstPathOffers } from '#lib/typst/paths.ts';
 import { FileSuggestions } from './suggestions.ts';
 import { TextBinding } from './y-binding.ts';
+
+/** `item`, offering again at once once it is picked when `again` holds (into a folder just picked). */
+function reopening(item: languages.CompletionItem, again: boolean): languages.CompletionItem {
+    if (again) item.command = { id: 'editor.action.triggerSuggest', title: '' };
+    return item;
+}
 
 type Model = Editor.ITextModel;
 type Range = InstanceType<typeof monaco.Range>;
@@ -166,7 +173,7 @@ export class SourceEditor {
         e.addCommand(K.CtrlCmd | K.Shift | C.KeyZ, () => shown()?.redo(), 'ykSuggesting');
         this.stopRemeasure = remeasureWhenFontsLoad();
         this.stopTheme = followPageTheme();
-        this.disposables.push(this.latexCompletion(), ...this.latexNavigation(), this.opener());
+        this.disposables.push(this.latexCompletion(), this.typstPathCompletion(), ...this.latexNavigation(), this.opener());
     }
 
     /** The project's LaTeX facts, for completion: each file parsed again only when its model changed. */
@@ -178,7 +185,7 @@ export class SourceEditor {
         this.ed.updateOptions({ readOnly: on });
     }
 
-    /** Every path of the project, binary files included, for the paths that LaTeX completion offers. */
+    /** Every path of the project (files not read yet included), for the paths that LaTeX completion offers. */
     setProjectPaths(paths: readonly string[]): void {
         this.latex.setPaths(paths);
     }
@@ -247,7 +254,7 @@ export class SourceEditor {
     }
 
     /** LaTeX completion in the editor itself, from the project's files (no language server): commands, environments,
-     *  labels, citations, packages, classes and paths, on `\`, `{` and `,`. Synchronous over the index, which only
+     *  labels, citations, packages, classes and paths, on `\`, `{`, `,` and `/`. Synchronous over the index, which only
      *  parses files that changed since it last looked (collaborators' edits change the models too). */
     private latexCompletion(): IDisposable {
         const KIND: Record<Offer['kind'], languages.CompletionItemKind> = {
@@ -257,11 +264,12 @@ export class SourceEditor {
             label: monaco.languages.CompletionItemKind.Reference,
             citation: monaco.languages.CompletionItemKind.Reference,
             file: monaco.languages.CompletionItemKind.File,
+            folder: monaco.languages.CompletionItemKind.Folder,
             package: monaco.languages.CompletionItemKind.Module,
             class: monaco.languages.CompletionItemKind.Class,
         };
         return monaco.languages.registerCompletionItemProvider('latex', {
-            triggerCharacters: ['\\', '{', ','],
+            triggerCharacters: ['\\', '{', ',', '/'],
             provideCompletionItems: (model, position) => {
                 const file = this.fileOf(model);
                 if (file === null) return { suggestions: [] };
@@ -276,25 +284,60 @@ export class SourceEditor {
                 if (found === null) return { suggestions: [] };
                 const range = { startLineNumber: position.lineNumber, startColumn: found.start + 1, endLineNumber: position.lineNumber, endColumn: position.column };
                 return {
-                    suggestions: found.offers.map((o, i) => ({
-                        label: o.label,
-                        // Without the backslash, which is already typed. An environment is found by its own name
-                        // too: `\item` finds `\begin{itemize}`.
-                        filterText:
-                            o.filter !== undefined
-                                ? o.filter
-                                : o.kind === 'command'
-                                  ? o.label.slice(1)
-                                  : o.kind === 'snippet'
-                                    ? `${o.label.slice(1)} ${o.label.slice(7, -1)}`
-                                    : o.label,
-                        insertText: o.insert,
-                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                        kind: KIND[o.kind],
-                        detail: o.detail,
-                        sortText: String(i).padStart(5, '0'),
-                        range,
-                    })),
+                    suggestions: found.offers.map((o, i) =>
+                        reopening(
+                            {
+                                label: o.label,
+                                // Without the backslash, which is already typed. An environment is found by its own name
+                                // too: `\item` finds `\begin{itemize}`.
+                                filterText:
+                                    o.filter !== undefined
+                                        ? o.filter
+                                        : o.kind === 'command'
+                                          ? o.label.slice(1)
+                                          : o.kind === 'snippet'
+                                            ? `${o.label.slice(1)} ${o.label.slice(7, -1)}`
+                                            : o.label,
+                                insertText: o.insert,
+                                insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                                kind: KIND[o.kind],
+                                detail: o.detail,
+                                sortText: String(i).padStart(5, '0'),
+                                range,
+                            },
+                            o.again === true,
+                        ),
+                    ),
+                };
+            },
+        });
+    }
+
+    /** File paths in Typst strings that name project files (`#include "…"`, `image("…")` and the rest of
+     *  `typst/paths.ts`), from the project's tree: the language server in the frame sees only the files opened on it.
+     *  Its own answer there is left out (`tinymistProfile`). */
+    private typstPathCompletion(): IDisposable {
+        return monaco.languages.registerCompletionItemProvider('typst', {
+            triggerCharacters: ['"', '/'],
+            provideCompletionItems: (model, position) => {
+                const file = this.fileOf(model);
+                const at = typstPathAt(model.getLineContent(position.lineNumber).slice(0, position.column - 1));
+                if (file === null || at === null) return { suggestions: [] };
+                const startColumn = position.column - (at.typed.length - at.typed.lastIndexOf('/') - 1);
+                const range = { startLineNumber: position.lineNumber, startColumn, endLineNumber: position.lineNumber, endColumn: position.column };
+                return {
+                    suggestions: typstPathOffers(at, file, this.latex.paths).map((o, i) =>
+                        reopening(
+                            {
+                                label: o.label,
+                                insertText: o.insert,
+                                kind: o.kind === 'folder' ? monaco.languages.CompletionItemKind.Folder : monaco.languages.CompletionItemKind.File,
+                                sortText: String(i).padStart(5, '0'),
+                                range,
+                            },
+                            o.kind === 'folder',
+                        ),
+                    ),
                 };
             },
         });

@@ -1,5 +1,6 @@
 import { PROJECT_ROOT_URI, monaco } from '#lib/editor/monaco.ts';
 import type { LanguageClient, ServerProfile } from './client.ts';
+import { typstPathAt } from '#lib/typst/paths.ts';
 import { fsContents, type FsContents } from './fs-contents.ts';
 
 /** tinymist as the editor runs it:
@@ -7,6 +8,7 @@ import { fsContents, type FsContents } from './fs-contents.ts';
  *    (setting `rootPath` instead fails in the web build: `Path::is_absolute` is false on wasm32-unknown-unknown);
  *  - files the server watches (bibliographies, data, images, files not open on it) are answered from the editor's
  *    models, or `asset` for binary files, base64-encoded as the server expects, and sent again when a model changes;
+ *  - file paths in strings are completed by the editor (`typst/paths.ts`), not the server;
  *  - font diagnostics are left out: the web build has no fonts, and the compiler in the frame (typst.ts, with Typst's
  *    fonts) is the authority on them. */
 export function tinymistProfile(asset: (path: string) => Uint8Array | undefined = () => undefined): ServerProfile {
@@ -33,6 +35,8 @@ export function tinymistProfile(asset: (path: string) => Uint8Array | undefined 
     };
     return {
         ignoreDiagnostic: message => /no font could be found|unknown font family/i.test(message),
+        // Paths come from the editor, which knows the project's tree; the server knows only the files opened on it.
+        completedByEditor: before => typstPathAt(before) !== null,
         requests: {
             'tinymist/fs/watch': (params: unknown, client: LanguageClient): null => {
                 const p = params as { inserts?: string[]; removes?: string[] };
