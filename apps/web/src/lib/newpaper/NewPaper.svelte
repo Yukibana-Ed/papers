@@ -4,23 +4,23 @@
         galleryTemplate,
         galleryUrl,
         kindsOf,
+        latexTemplate,
         loadGallery,
+        loadLatexCatalog,
         loadUniverseCatalog,
         parseUniverseSpec,
         planFiles,
         repoTemplate,
         repositoryName,
         safeFolder,
-        searchUniverse,
         TYPST_VERSION,
-        UNIVERSE_KINDS,
         universeTemplate,
         universeThumbnail,
         zipTemplate,
         type GalleryEntry,
+        type LatexCatalog,
         type Template,
         type UniverseCatalog,
-        type UniverseKind,
     } from '@yukibana/papers-templates';
     import { onMount } from 'svelte';
     import { githubToken, session as githubSession, SignInNeeded, type Viewer } from '#lib/github/token.ts';
@@ -29,28 +29,30 @@
     import TooltipLayer from '#lib/ui/TooltipLayer.svelte';
     import { tip } from '#lib/ui/tooltip.ts';
     import { createPaper, newRepositoryUrl, waitForRepository } from './create.ts';
+    import { droppedEntries, folderTemplate, type FolderFile } from './folder.ts';
     import { setPending } from './pending.ts';
+    import TemplateBrowser, { type BrowseItem } from './TemplateBrowser.svelte';
 
-    /** New paper: pick a template (the gallery, a repository, a Typst Universe package or a .zip), name it, choose where
-     *  it goes, Create. `initial` preselects a source: `owner/repo/folder` or `@preview/name:version`. */
+    /** New paper: pick a template (one list of the curated gallery, Typst Universe and the templates TeX Live's classes
+     *  ship) or import one (a folder, a .zip, a GitHub repository or folder), name it, choose where it goes, Create.
+     *  `initial` preselects a template: `owner/repo/folder` (imported) or `@preview/name:version`. */
     let { initial = null, signInConfigured }: { initial?: string | null; signInConfigured: boolean } = $props();
 
-    type SourceKind = 'gallery' | 'repository' | 'universe' | 'import';
     // svelte-ignore state_referenced_locally
-    let source = $state<SourceKind>(initial?.startsWith('@preview/') ? 'universe' : initial ? 'repository' : 'gallery');
+    let source = $state<'templates' | 'import'>(initial && !initial.startsWith('@preview/') ? 'import' : 'templates');
     let gallery = $state<{ commit: string; templates: GalleryEntry[] } | null>(null);
-    let formatFilter = $state<'all' | 'latex' | 'typst'>('all');
-    let selectedId = $state<string | null>(null);
+    let universe = $state<UniverseCatalog | null>(null);
+    let latex = $state<LatexCatalog | null>(null);
+    /** Sources that did not load. */
+    let failures = $state(0);
+    /** The chosen template: `gallery:<id>`, `@preview/<name>:<version>` or `texlive:<package>`. */
+    // svelte-ignore state_referenced_locally
+    let choice = $state<string | null>(initial?.startsWith('@preview/') ? initial : null);
     // svelte-ignore state_referenced_locally
     let link = $state(initial && !initial.startsWith('@preview/') ? initial : '');
-    // svelte-ignore state_referenced_locally
-    let spec = $state<string | null>(initial?.startsWith('@preview/') ? initial : null);
-    let universe = $state<UniverseCatalog | null>(null);
-    let universeFailed = $state(false);
-    let kind = $state<UniverseKind | null>(null);
-    let query = $state('');
     let loaded = $state<Template | null>(null);
     let loading = $state(false);
+    let dragging = $state(false);
     let failure = $state<string | null>(null);
 
     let title = $state('');
@@ -65,11 +67,75 @@
     let waiting = $state<{ url: string; access: string | null } | null>(null);
     let abort: AbortController | null = null;
 
-    const visible = $derived(gallery?.templates.filter((t) => formatFilter === 'all' || t.format === formatFilter) ?? []);
-    const selected = $derived(source === 'gallery' ? (gallery?.templates.find((t) => t.id === selectedId) ?? null) : null);
-    const found = $derived(universe ? searchUniverse(universe, kind, query) : []);
-    const kindCounts = $derived(new Map(UNIVERSE_KINDS.map((k) => [k, universe?.templates.filter((t) => kindsOf(t).includes(k)).length ?? 0])));
-    const chosen = $derived(source === 'gallery' ? selected : source === 'universe' ? spec : loaded);
+    /** The kinds the list groups by, in its order. */
+    const KINDS = ['thesis', 'paper', 'report', 'presentation', 'poster', 'cv', 'letter', 'book', 'exam', 'notes', 'office', 'flyer', 'fun', 'other'];
+    const KIND_NAMES: Record<string, string> = {
+        thesis: 'Thesis',
+        paper: 'Paper',
+        report: 'Report',
+        presentation: 'Presentation',
+        poster: 'Poster',
+        cv: 'CV',
+        letter: 'Letter',
+        book: 'Book',
+        exam: 'Exam',
+        notes: 'Notes',
+        office: 'Office',
+        flyer: 'Flyer',
+        fun: 'Fun',
+        other: 'Other',
+    };
+
+    /** The curated gallery first (it builds as it is), then Typst Universe, then TeX Live's classes. */
+    const items = $derived.by((): BrowseItem[] | null => {
+        if (!gallery && !universe && !latex && failures < 3) return null;
+        const g = gallery;
+        const fromGallery = (g?.templates ?? []).map(
+            (t): BrowseItem => ({
+                id: `gallery:${t.id}`,
+                name: t.name,
+                version: '',
+                description: t.description,
+                format: t.format,
+                kinds: [t.category === 'slides' ? 'presentation' : Object.hasOwn(KIND_NAMES, t.category) ? t.category : 'other'],
+                thumbnail: g ? galleryUrl(g.commit, `${t.id}/${t.thumbnail}`) : null,
+                standIn: '',
+                hint: t.licence === '0BSD' ? 'free to use, no notice' : t.licence,
+                search: `${t.name} ${t.description} ${t.category}`.toLowerCase(),
+            }),
+        );
+        const fromUniverse = (universe?.templates ?? []).map(
+            (t): BrowseItem => ({
+                id: `@preview/${t.name}:${t.version}`,
+                name: t.name,
+                version: t.version,
+                description: t.description,
+                format: 'typst',
+                kinds: kindsOf(t),
+                thumbnail: universeThumbnail(t),
+                standIn: '',
+                hint: ['Typst Universe', t.authors.join(', '), t.license].filter(Boolean).join(' · '),
+                search: [t.name, t.description, ...t.authors, ...t.keywords, ...t.categories, ...t.disciplines].join(' ').toLowerCase(),
+            }),
+        );
+        const fromTexLive = (latex?.templates ?? []).map(
+            (t): BrowseItem => ({
+                id: `texlive:${t.name}`,
+                name: t.name,
+                version: t.version,
+                description: t.description,
+                format: 'latex',
+                kinds: t.kinds,
+                thumbnail: null,
+                standIn: `\\documentclass\n{${t.class}}`,
+                hint: ['TeX Live', t.licence].join(' · '),
+                search: `${t.name} ${t.class} ${t.description}`.toLowerCase(),
+            }),
+        );
+        return [...fromGallery, ...fromUniverse, ...fromTexLive];
+    });
+    const galleryChoice = $derived(choice?.startsWith('gallery:') ? (gallery?.templates.find((t) => `gallery:${t.id}` === choice) ?? null) : null);
+    const chosen = $derived(source === 'templates' ? choice : loaded);
     const slug = $derived(repositoryName(title || 'paper').toLowerCase());
     const repo = $derived(repos.find((r) => `${r.owner}/${r.name}` === repoChoice) ?? null);
     const ready = $derived(chosen !== null && title.trim() !== '' && busy === null && (target !== 'folder' || (repo !== null && safeFolder(folder) !== null)));
@@ -79,13 +145,15 @@
     });
 
     onMount(() => {
-        void loadGallery().then(
-            (g) => {
-                gallery = g;
-                selectedId ??= g.templates[0]?.id ?? null;
-            },
-            () => (failure = 'The gallery did not load'),
-        );
+        const failed = (): void => {
+            failures++;
+        };
+        void loadGallery().then((g) => {
+            gallery = g;
+            choice ??= g.templates[0] ? `gallery:${g.templates[0].id}` : null;
+        }, failed);
+        void loadUniverseCatalog('/universe.json', TYPST_VERSION).then((c) => (universe = c), failed);
+        void loadLatexCatalog('/catalog/latex.json').then((c) => (latex = c), failed);
         void githubSession().then(
             async (s) => {
                 me = s.viewer;
@@ -97,29 +165,25 @@
                 if (!(e instanceof SignInNeeded)) failure = 'GitHub did not answer';
             },
         );
-        if (initial && source === 'repository') void load();
-        // Ahead of the Typst Universe tab, so that it shows at once.
-        void loadUniverseCatalog('/universe.json', TYPST_VERSION).then(
-            (c) => (universe = c),
-            () => (universeFailed = true),
-        );
+        if (initial && source === 'import') void read(() => repoTemplate(link, null));
     });
 
-    /** Enter in the search field: a typed `@preview/name:version` is chosen as it is. */
-    function searchEnter(): void {
+    /** Enter in the search field: a typed `@preview/name[:version]` is chosen as it is. */
+    function typedSpec(query: string): boolean {
         const s = parseUniverseSpec(query);
-        if (query.trim().startsWith('@preview/') && s) spec = `@preview/${s.name}${s.version ? `:${s.version}` : ''}`;
-        else if (found.length === 1 && found[0]) spec = `@preview/${found[0].name}:${found[0].version}`;
+        if (!query.trim().startsWith('@preview/') || !s) return false;
+        choice = `@preview/${s.name}${s.version ? `:${s.version}` : ''}`;
+        return true;
     }
 
-    async function load(file?: File): Promise<void> {
+    /** Imports a template: what `get` reads becomes the chosen one, or its failure is shown. */
+    async function read(get: () => Promise<Template>): Promise<void> {
         loading = true;
         failure = null;
         loaded = null;
         try {
-            if (source === 'repository') loaded = await repoTemplate(link, me ? await githubToken() : null);
-            else if (source === 'import' && file) loaded = await zipTemplate(new Uint8Array(await file.arrayBuffer()), file.name.replace(/\.zip$/i, ''));
-            if (loaded && !title) title = loaded.info.name;
+            loaded = await get();
+            if (!title) title = loaded.info.name;
         } catch (e) {
             failure = e instanceof Error ? e.message : 'Could not read the template';
         } finally {
@@ -127,17 +191,27 @@
         }
     }
 
+    /** A dropped or chosen .zip, or folder. */
+    function readFiles(entries: FolderFile[]): void {
+        const only = entries.length === 1 ? entries[0] : undefined;
+        if (only && /\.zip$/i.test(only.path)) void read(async () => zipTemplate(new Uint8Array(await only.file.arrayBuffer()), only.path.replace(/\.zip$/i, '')));
+        else void read(() => folderTemplate(entries));
+    }
+
     async function template(): Promise<Template> {
-        if (source === 'universe') {
-            if (!spec) throw new Error('No template');
-            return universeTemplate(spec);
-        }
-        if (source !== 'gallery') {
+        if (source === 'import') {
             if (!loaded) throw new Error('No template');
             return loaded;
         }
-        if (!selected || !gallery) throw new Error('No template');
-        return galleryTemplate(selected, gallery.commit);
+        if (!choice) throw new Error('No template');
+        if (choice.startsWith('@preview/')) return universeTemplate(choice);
+        if (choice.startsWith('texlive:')) {
+            const t = latex?.templates.find((x) => `texlive:${x.name}` === choice);
+            if (!t) throw new Error('No template');
+            return latexTemplate(t, '/catalog/');
+        }
+        if (!galleryChoice || !gallery) throw new Error('No template');
+        return galleryTemplate(galleryChoice, gallery.commit);
     }
 
     async function create(): Promise<void> {
@@ -187,21 +261,6 @@
         busy = null;
     }
 
-    const formatName = (f: string): string => (f === 'typst' ? 'Typst' : 'LaTeX');
-    const KIND_NAMES: Record<UniverseKind, string> = {
-        thesis: 'Thesis',
-        paper: 'Paper',
-        report: 'Report',
-        presentation: 'Presentation',
-        poster: 'Poster',
-        cv: 'CV',
-        book: 'Book',
-        office: 'Office',
-        flyer: 'Flyer',
-        fun: 'Fun',
-        other: 'Other',
-    };
-    const kindName = (k: UniverseKind): string => KIND_NAMES[k];
 </script>
 
 <div class="np">
@@ -210,156 +269,96 @@
         <h1 class="np-title">New paper</h1>
         <span class="grow"></span>
         <div class="yk-segmented seg-xs" role="group" aria-label="Template from">
-            <button type="button" aria-pressed={source === 'gallery'} onclick={() => (source = 'gallery')} {...tip('Gallery', null, 'templates that build as they are')}>Gallery</button>
-            <button type="button" aria-pressed={source === 'repository'} onclick={() => (source = 'repository')} {...tip('Repository', null, 'any GitHub repository or folder')}>Repository</button>
-            <button type="button" aria-pressed={source === 'universe'} onclick={() => (source = 'universe')} {...tip('Typst Universe', null, 'a template package')}>Typst Universe</button>
-            <button type="button" aria-pressed={source === 'import'} onclick={() => (source = 'import')} {...tip('Import', null, 'a .zip, such as an Overleaf export')}>Import</button>
+            <button type="button" aria-pressed={source === 'templates'} onclick={() => (source = 'templates')} {...tip('Templates', null, 'the gallery, Typst Universe and TeX Live')}>Templates</button>
+            <button type="button" aria-pressed={source === 'import'} onclick={() => (source = 'import')} {...tip('Import', null, 'a folder, a .zip or a GitHub repository')}>Import</button>
         </div>
     </header>
 
     <main class="np-body">
-        {#if source === 'gallery'}
-            <div class="np-filter">
-                <div class="yk-segmented seg-xs" role="group" aria-label="Format">
-                    <button type="button" aria-pressed={formatFilter === 'all'} onclick={() => (formatFilter = 'all')} {...tip('All')}>All</button>
-                    <button type="button" aria-pressed={formatFilter === 'latex'} onclick={() => (formatFilter = 'latex')} {...tip('LaTeX')}>LaTeX</button>
-                    <button type="button" aria-pressed={formatFilter === 'typst'} onclick={() => (formatFilter = 'typst')} {...tip('Typst')}>Typst</button>
-                </div>
-            </div>
-            {#if !gallery}
-                <div class="np-empty"><span class="yk-spinner" role="status" aria-label="Loading"></span></div>
-            {:else}
-                <ul class="np-grid" aria-label="Templates">
-                    {#each visible as t (t.id)}
-                        <li>
-                            <button
-                                type="button"
-                                class="np-card"
-                                aria-pressed={t.id === selectedId}
-                                onclick={() => {
-                                    selectedId = t.id;
-                                }}
-                                ondblclick={() => void create()}
-                                {...tip(t.name, null, t.licence === '0BSD' ? 'free to use, no notice' : t.licence)}
-                            >
-                                <span class="np-thumb" class:wide={t.category === 'slides'}><img src={galleryUrl(gallery.commit, `${t.id}/${t.thumbnail}`)} alt="" crossorigin="anonymous" loading="lazy" /></span>
-                                <span class="np-card-row">
-                                    <span class="np-card-name">{t.name}</span>
-                                    <span class="yk-chip {t.format === 'typst' ? 'yk-chip--teal' : 'yk-chip--blue'}">{formatName(t.format)}</span>
-                                </span>
-                                <span class="np-card-desc">{t.description}</span>
-                            </button>
-                        </li>
+        {#if source === 'templates'}
+            <TemplateBrowser
+                {items}
+                kinds={KINDS}
+                kindNames={KIND_NAMES}
+                selected={choice}
+                failed={failures === 3}
+                searchHint="or @preview/name:version"
+                onselect={(id) => (choice = id)}
+                onopen={() => void create()}
+                ontyped={typedSpec}
+            />
+            {#if galleryChoice?.seeAlso.length}
+                <div class="np-see">
+                    {#each galleryChoice.seeAlso as s (s.url)}
+                        <a href={s.url} target="_blank" rel="noopener noreferrer" {...tip(s.name, null, 'the publisher’s own template')}>{s.name} <Icon name="link" size={12} /></a>
                     {/each}
-                </ul>
-                {#if selected?.seeAlso.length}
-                    <div class="np-see">
-                        {#each selected.seeAlso as s (s.url)}
-                            <a href={s.url} target="_blank" rel="noopener noreferrer" {...tip(s.name, null, 'the publisher’s own template')}>{s.name} <Icon name="link" size={12} /></a>
-                        {/each}
-                    </div>
-                {/if}
+                </div>
             {/if}
-        {:else if source === 'universe'}
-            <div class="np-uni">
-                <nav class="np-kinds" aria-label="Kind">
-                    <button type="button" class="np-kind" aria-pressed={kind === null} onclick={() => (kind = null)}>
-                        <span>All</span><span class="np-count">{universe?.templates.length ?? ''}</span>
-                    </button>
-                    {#each UNIVERSE_KINDS as k (k)}
-                        {#if (kindCounts.get(k) ?? 0) > 0}
-                            <button type="button" class="np-kind" aria-pressed={kind === k} onclick={() => (kind = k)}>
-                                <span>{kindName(k)}</span><span class="np-count">{kindCounts.get(k)}</span>
-                            </button>
-                        {/if}
-                    {/each}
-                </nav>
-                <div class="np-uni-main">
-                    <form
-                        class="np-search"
-                        onsubmit={(e) => {
-                            e.preventDefault();
-                            searchEnter();
-                        }}
-                    >
-                        <!-- svelte-ignore a11y_autofocus -->
-                        <input autofocus class="yk-input" type="search" placeholder="Search" aria-label="Search Typst Universe" bind:value={query} spellcheck="false" {...tip('Search', null, 'or @preview/name:version')} />
-                    </form>
-                    {#if universeFailed}
-                        <div class="np-empty np-failure" role="alert">Typst Universe did not load</div>
-                    {:else if !universe}
-                        <div class="np-empty"><span class="yk-spinner" role="status" aria-label="Loading"></span></div>
-                    {:else}
-                        {#if spec && !universe.templates.some((t) => spec === `@preview/${t.name}:${t.version}`)}
-                            <div class="np-loaded">
-                                <Icon name="doc" size={18} />
-                                <span class="mono">{spec}</span>
-                            </div>
-                        {/if}
-                        <ul class="np-grid" aria-label="Templates">
-                            {#each found as t (t.name)}
-                                {@const s = `@preview/${t.name}:${t.version}`}
-                                <li>
-                                    <button
-                                        type="button"
-                                        class="np-card"
-                                        aria-pressed={spec === s}
-                                        onclick={() => (spec = s)}
-                                        ondblclick={() => void create()}
-                                        {...tip(t.name, null, [t.authors.join(', '), t.license].filter(Boolean).join(' · '))}
-                                    >
-                                        <span class="np-thumb"><img src={universeThumbnail(t)} alt="" crossorigin="anonymous" loading="lazy" /></span>
-                                        <span class="np-card-row">
-                                            <span class="np-card-name">{t.name}</span>
-                                            <span class="mono muted np-version">{t.version}</span>
-                                        </span>
-                                        <span class="np-card-desc">{t.description}</span>
-                                    </button>
-                                </li>
-                            {/each}
-                        </ul>
-                    {/if}
-                </div>
-            </div>
         {:else}
-            <form
-                class="np-source"
-                onsubmit={(e) => {
-                    e.preventDefault();
-                    void load();
-                }}
-            >
-                {#if source === 'repository'}
-                    <!-- svelte-ignore a11y_autofocus -->
-                    <input autofocus class="yk-input mono" placeholder="github.com/owner/repository/tree/main/folder" aria-label="Repository" bind:value={link} spellcheck="false" />
-                    <button type="submit" class="yk-btn yk-btn--secondary" disabled={loading || !link.trim()} {...tip('Read', 'Enter')}>Read</button>
-                {:else}
-                    <label class="np-drop" {...tip('Choose a .zip', null, 'an Overleaf export or a source archive')}>
-                        <Icon name="files" size={18} />
-                        <span>.zip</span>
+            <div class="np-import">
+                <div
+                    class="np-drop"
+                    class:over={dragging}
+                    role="region"
+                    aria-label="Drop a folder or a .zip"
+                    ondragover={(e) => {
+                        e.preventDefault();
+                        dragging = true;
+                    }}
+                    ondragleave={() => (dragging = false)}
+                    ondrop={(e) => {
+                        e.preventDefault();
+                        dragging = false;
+                        if (e.dataTransfer) void droppedEntries(e.dataTransfer.items).then(readFiles);
+                    }}
+                >
+                    <Icon name="files" size={18} />
+                    <label class="yk-btn yk-btn--secondary btn-sm" {...tip('Folder', null, 'a paper’s source folder')}>
+                        Folder
+                        <input
+                            type="file"
+                            webkitdirectory
+                            onchange={(e) => {
+                                const files = [...(e.currentTarget.files ?? [])];
+                                if (files.length) readFiles(files.map((file) => ({ path: file.webkitRelativePath || file.name, file })));
+                            }}
+                        />
+                    </label>
+                    <label class="yk-btn yk-btn--secondary btn-sm" {...tip('.zip', null, 'an Overleaf export or a source archive')}>
+                        .zip
                         <input
                             type="file"
                             accept=".zip,application/zip"
                             onchange={(e) => {
-                                const f = e.currentTarget.files?.[0];
-                                if (f) void load(f);
+                                const file = e.currentTarget.files?.[0];
+                                if (file) readFiles([{ path: file.name, file }]);
                             }}
                         />
                     </label>
-                {/if}
-            </form>
-            {#if loading}
-                <div class="np-empty"><span class="yk-spinner" role="status" aria-label="Reading"></span></div>
-            {:else if loaded}
-                <div class="np-loaded">
-                    <Icon name="doc" size={18} />
-                    <span class="np-card-name">{loaded.info.name}</span>
-                    <span class="yk-chip {loaded.info.format === 'typst' ? 'yk-chip--teal' : 'yk-chip--blue'}">{formatName(loaded.info.format)}</span>
-                    <span class="mono muted">{loaded.info.root}</span>
-                    <span class="grow"></span>
-                    <span class="muted">{loaded.files.size} files</span>
                 </div>
-            {/if}
+                <form
+                    class="np-source"
+                    onsubmit={(e) => {
+                        e.preventDefault();
+                        void read(async () => repoTemplate(link, me ? await githubToken() : null));
+                    }}
+                >
+                    <input class="yk-input mono" placeholder="github.com/owner/repository/tree/main/folder" aria-label="Repository" bind:value={link} spellcheck="false" />
+                    <button type="submit" class="yk-btn yk-btn--secondary" disabled={loading || !link.trim()} {...tip('Read', 'Enter')}>Read</button>
+                </form>
+                {#if loading}
+                    <div class="np-empty"><span class="yk-spinner" role="status" aria-label="Reading"></span></div>
+                {:else if loaded}
+                    <div class="np-loaded">
+                        <Icon name="doc" size={18} />
+                        <span class="np-card-name">{loaded.info.name}</span>
+                        <span class="yk-chip {loaded.info.format === 'typst' ? 'yk-chip--teal' : 'yk-chip--blue'}">{loaded.info.format === 'typst' ? 'Typst' : 'LaTeX'}</span>
+                        <span class="mono muted">{loaded.info.root}</span>
+                        <span class="grow"></span>
+                        <span class="muted">{loaded.files.size} files</span>
+                    </div>
+                {/if}
+            </div>
         {/if}
     </main>
 
@@ -410,7 +409,7 @@
 <svelte:window
     onkeydown={(e) => {
         if (e.key === 'Escape' && waiting) cancelWait();
-        else if (e.key === 'Enter' && ready && !(e.target instanceof HTMLInputElement && (e.target.type === 'file' || e.target.type === 'search')) && (source === 'gallery' || source === 'universe')) void create();
+        else if (e.key === 'Enter' && ready && !(e.target instanceof HTMLInputElement && (e.target.type === 'file' || e.target.type === 'search')) && source === 'templates') void create();
     }}
 />
 
@@ -440,145 +439,11 @@
         overflow: auto;
         padding: 16px 20px 24px;
     }
-    .np-filter {
-        display: flex;
-        justify-content: center;
-        margin-bottom: 14px;
-    }
-    .np-grid {
-        list-style: none;
-        margin: 0 auto;
-        padding: 0;
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-        gap: 16px;
-        max-width: 1100px;
-    }
-    .np-card {
-        display: grid;
-        gap: 6px;
-        width: 100%;
-        padding: 8px;
-        border: 1px solid var(--yk-line);
-        border-radius: var(--yk-radius-md);
-        background: var(--yk-surface);
-        color: var(--yk-ink);
-        text-align: left;
-        cursor: pointer;
-        transition:
-            box-shadow var(--yk-motion-fast) var(--yk-motion-ease),
-            border-color var(--yk-motion-fast) var(--yk-motion-ease);
-    }
-    .np-card:hover {
-        border-color: var(--yk-line-strong);
-    }
-    .np-card[aria-pressed='true'] {
-        border-color: var(--yk-ink);
-        box-shadow: 0 0 0 1px var(--yk-ink);
-    }
-    .np-thumb {
-        display: grid;
-        place-items: center;
-        aspect-ratio: 4 / 3;
-        overflow: hidden;
-        border-radius: var(--yk-radius-sm);
-        background: var(--yk-sunken);
-    }
     /* The page's top, where the title is, filling the card: a whole A4 page at this size is unreadable. */
-    .np-thumb img {
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        object-position: top;
-        background: #fff;
-    }
-    .np-thumb.wide img {
-        height: auto;
-        object-fit: contain;
-        box-shadow: 0 1px 3px oklch(0% 0 0 / 0.15);
-    }
-    .np-card-row {
-        display: flex;
-        align-items: center;
-        gap: 6px;
-    }
     .np-card-name {
         font-weight: var(--yk-font-weight-semibold);
         font-size: var(--yk-font-size-sm);
         flex: 1;
-    }
-    .np-card-desc {
-        color: var(--yk-soft);
-        font-size: var(--yk-font-size-xs);
-        line-height: 1.35;
-    }
-    .np-uni {
-        display: grid;
-        grid-template-columns: 160px minmax(0, 1fr);
-        gap: 20px;
-        max-width: 1280px;
-        margin: 0 auto;
-    }
-    .np-kinds {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        position: sticky;
-        top: 0;
-        align-self: start;
-    }
-    .np-kind {
-        display: flex;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 5px 8px;
-        border: 0;
-        border-radius: var(--yk-radius-sm);
-        background: none;
-        color: var(--yk-soft);
-        font: inherit;
-        font-size: var(--yk-font-size-sm);
-        text-align: left;
-        cursor: pointer;
-    }
-    .np-kind:hover {
-        color: var(--yk-ink);
-        background: var(--yk-sunken);
-    }
-    .np-kind[aria-pressed='true'] {
-        color: var(--yk-ink);
-        background: var(--yk-sunken);
-        font-weight: var(--yk-font-weight-semibold);
-    }
-    .np-count {
-        color: var(--yk-soft);
-        font-variant-numeric: tabular-nums;
-        font-weight: normal;
-    }
-    .np-uni-main {
-        display: grid;
-        gap: 14px;
-        align-content: start;
-    }
-    .np-search .yk-input {
-        width: min(420px, 100%);
-    }
-    .np-uni .np-grid {
-        max-width: none;
-        margin: 0;
-    }
-    .np-uni .np-loaded {
-        margin: 0;
-    }
-    .np-version {
-        font-size: var(--yk-font-size-xs);
-    }
-    .np-uni .np-card-desc {
-        display: -webkit-box;
-        -webkit-line-clamp: 3;
-        line-clamp: 3;
-        -webkit-box-orient: vertical;
-        overflow: hidden;
     }
     .np-see {
         display: flex;
@@ -593,11 +458,15 @@
         align-items: center;
         gap: 4px;
     }
+    .np-import {
+        display: grid;
+        gap: 16px;
+        max-width: 640px;
+        margin: 24px auto 0;
+    }
     .np-source {
         display: flex;
         gap: 8px;
-        max-width: 640px;
-        margin: 24px auto 16px;
     }
     .np-source .yk-input {
         flex: 1;
@@ -606,17 +475,16 @@
         display: flex;
         align-items: center;
         justify-content: center;
-        gap: 8px;
-        width: 100%;
-        min-height: 120px;
+        gap: 10px;
+        min-height: 140px;
         border: 1px dashed var(--yk-line-strong);
         border-radius: var(--yk-radius-md);
         color: var(--yk-soft);
-        cursor: pointer;
     }
-    .np-drop:hover {
+    .np-drop.over {
         border-color: var(--yk-ink);
         color: var(--yk-ink);
+        background: var(--yk-sunken);
     }
     .np-drop input {
         position: absolute;
@@ -628,8 +496,6 @@
         display: flex;
         align-items: center;
         gap: 8px;
-        max-width: 640px;
-        margin: 0 auto;
         padding: 10px 12px;
         border: 1px solid var(--yk-line);
         border-radius: var(--yk-radius-md);
@@ -688,14 +554,7 @@
         box-shadow: 0 16px 40px -20px oklch(0% 0 0 / 0.45);
     }
     @media (max-width: 640px) {
-        .np-uni {
-            grid-template-columns: minmax(0, 1fr);
-        }
-        .np-kinds {
-            position: static;
-            flex-direction: row;
-            flex-wrap: wrap;
-        }
+
         .np-bar .yk-segmented button {
             padding: 3px 6px;
         }

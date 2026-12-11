@@ -398,6 +398,8 @@ export class Session {
      *  out lasts until they are ticked again or committed, across opening and closing the review; a change that appears
      *  while everything is ticked is ticked, otherwise it is not. */
     included = $derived.by((): ReadonlyMap<string, readonly boolean[]> => {
+        // Reads for Svelte to track: the read is the point, not its value.
+        // oxlint-disable-next-line typescript/no-meaningless-void-operator
         void this.#selectionTick;
         const out = new Map<string, boolean[]>();
         const seen = new Set<string>();

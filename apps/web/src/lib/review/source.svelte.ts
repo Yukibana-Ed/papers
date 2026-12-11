@@ -106,8 +106,11 @@ export class ReviewSource {
     /** `path`'s runs against `baseText`, its committed text, or null when the room has no ids for that state (then the
      *  caller compares texts). Reads `version`. */
     runs(path: string, baseText: string): Run[] | null {
+        // Reads for Svelte to track: the read is the point, not its value.
+        /* oxlint-disable typescript/no-meaningless-void-operator */
         void this.version;
         void this.tree.textPaths;
+        /* oxlint-enable typescript/no-meaningless-void-operator */
         const text = this.tree.text(path);
         const ids = this.base.get(path);
         if (!text || !ids) return null;
