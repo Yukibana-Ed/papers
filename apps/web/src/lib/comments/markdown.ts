@@ -1,5 +1,4 @@
-import MarkdownIt from 'markdown-it';
-import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
+import MarkdownIt, { type StateInline } from 'markdown-it';
 import { Schema, type Node as PMNode, type Mark } from 'prosemirror-model';
 import { MarkdownParser, MarkdownSerializer, defaultMarkdownSerializer } from 'prosemirror-markdown';
 

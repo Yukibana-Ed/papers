@@ -632,42 +632,18 @@
                 </button>
                 {@render actions(row.path, 'folder')}
             </li>
-        {:else if s.files[row.path] === undefined}
-            {@const why = s.unread[row.path]}
-            <li class:is-drop={drop} class:is-selected={multi && selection.has(row.path)}>
-                <button
-                    type="button"
-                    class="row-btn"
-                    class:is-unread={why !== undefined}
-                    class:is-current={row.path === s.activeFile}
-                    class:is-dragged={dragging?.includes(row.path) ?? false}
-                    style:padding-left="{10 + row.depth * 14}px"
-                    data-path={row.path}
-                    draggable={canChange}
-                    onclick={(e) => {
-                        if (pick(e, row.path, false)) onOpen(row.path);
-                    }}
-                    onfocus={() => onRowFocus(row.path, false)}
-                    oncontextmenu={(e) => openMenu(e, row.path, false)}
-                    ondragstart={(e) => onDragStart(e, row.path)}
-                    ondragend={endDrag}
-                    {...tip(row.path, null, why === undefined ? null : `not loaded: ${why}`)}
-                >
-                    <Icon name="files" size={14} />
-                    <span class:strong={row.depth === 0}>{row.name}</span>
-                    <span class="grow"></span>
-                    {@render marks(row.path, undefined)}
-                </button>
-                {@render actions(row.path, 'file')}
-            </li>
         {:else}
             {@const f = row.path}
             {@const isRoot = s.roots.includes(f)}
+            <!-- A file that is not text (or not loaded) is the same row: it opens in a view tab, and says what it is. -->
+            {@const text = s.files[f] !== undefined}
+            {@const why = s.unread[f]}
             <li class:is-drop={drop} class:is-selected={multi && selection.has(row.path)}>
                 <button
                     type="button"
                     class="row-btn"
                     class:is-current={f === s.activeFile}
+                    class:is-unread={why !== undefined}
                     class:is-dragged={dragging?.includes(f) ?? false}
                     style:padding-left="{10 + row.depth * 14}px"
                     data-path={f}
@@ -679,12 +655,12 @@
                     oncontextmenu={(e) => openMenu(e, f, false)}
                     ondragstart={(e) => onDragStart(e, f)}
                     ondragend={endDrag}
-                    {...isRoot ? tip(f, null, 'compiles by itself') : tip(f)}
+                    {...why !== undefined ? tip(f, null, `not loaded: ${why}`) : isRoot ? tip(f, null, 'compiles by itself') : tip(f)}
                 >
                     <Icon name={isRoot ? 'doc' : 'files'} size={14} />
                     <span class:strong={row.depth === 0}>{row.name}</span>
                     <span class="grow"></span>
-                    {@render marks(f, problemFiles.get(f))}
+                    {@render marks(f, text ? problemFiles.get(f) : undefined)}
                 </button>
                 {@render actions(f, 'file')}
             </li>
