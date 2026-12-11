@@ -73,6 +73,8 @@ export function syncReview(session: Session, room: RoomClient): () => void {
         });
     });
 
+    /** Lists the other windows' presence. Runs once now, for the states the room sent before this was set up, and then
+     *  on every change but this window's own: those are made from within the effect above, and change nothing here. */
     const onAwareness = (): void => {
         const list: Presence[] = [];
         // Every other window in the room, the user's own other windows among them.
@@ -86,11 +88,16 @@ export function syncReview(session: Session, room: RoomClient): () => void {
         }
         session.presence = list;
     };
-    room.awareness.on('change', onAwareness);
+    const onChange = ({ added, updated, removed }: { added: number[]; updated: number[]; removed: number[] }): void => {
+        const mine = room.awareness.clientID;
+        if ([...added, ...updated, ...removed].some(id => id !== mine)) onAwareness();
+    };
+    room.awareness.on('change', onChange);
+    onAwareness();
 
     return () => {
         map.unobserve(pull);
-        room.awareness.off('change', onAwareness);
+        room.awareness.off('change', onChange);
         stopActivity();
         stopPush();
     };
