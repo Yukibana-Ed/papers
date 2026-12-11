@@ -34,9 +34,15 @@ export async function makeRepo(name: string, files: Record<string, string>, read
     if (!r.ok) throw new Error(`fake GitHub answered ${r.status}`);
 }
 
-/** Adds a commit to `name` on the stand-in GitHub that sets `files` (path → text): a push from someone's clone. */
-export async function pushTo(name: string, files: Record<string, string>, message = 'Push from a clone'): Promise<void> {
-    const r = await fetch(`${E2E_GITHUB}/__repos/${name}`, { method: 'POST', body: JSON.stringify({ files, message }) });
+/** Adds a commit to `name` on the stand-in GitHub that sets `files` (path → text) and deletes `more.deleted`: a push from
+ *  someone's clone; with `more.rewrite` (n), a force push that puts it on the commit n before the head instead. */
+export async function pushTo(
+    name: string,
+    files: Record<string, string>,
+    message = 'Push from a clone',
+    more: { deleted?: readonly string[]; rewrite?: number } = {},
+): Promise<void> {
+    const r = await fetch(`${E2E_GITHUB}/__repos/${name}`, { method: 'POST', body: JSON.stringify({ files, message, ...more }) });
     if (!r.ok) throw new Error(`fake GitHub answered ${r.status}`);
 }
 
@@ -57,11 +63,18 @@ export async function signedInToFake(page: Page, login: string): Promise<void> {
         const request = route.request();
         const u = new URL(request.url());
         const body = request.postData();
+        const tag = await request.headerValue('if-none-match');
         const r = await fetch(`${E2E_GITHUB}${u.pathname}${u.search}`, {
             method: request.method(),
-            headers: { Authorization: (await request.headerValue('authorization')) ?? '' },
+            headers: { Authorization: (await request.headerValue('authorization')) ?? '', ...(tag === null ? {} : { 'If-None-Match': tag }) },
             ...(body === null ? {} : { body }),
         });
-        await route.fulfill({ status: r.status, contentType: r.headers.get('Content-Type') ?? 'application/json', body: Buffer.from(await r.arrayBuffer()) });
+        const etag = r.headers.get('ETag');
+        await route.fulfill({
+            status: r.status,
+            contentType: r.headers.get('Content-Type') ?? 'application/json',
+            headers: { 'Access-Control-Expose-Headers': 'ETag', ...(etag === null ? {} : { ETag: etag }) },
+            body: Buffer.from(await r.arrayBuffer()),
+        });
     });
 }

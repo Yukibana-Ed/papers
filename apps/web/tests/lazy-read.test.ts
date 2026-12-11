@@ -48,6 +48,8 @@ function session(): { s: Session; sync: () => void; openText: ReturnType<typeof 
         commit: vi.fn(async () => 'c'.repeat(40)),
         blob: vi.fn(async () => new TextEncoder().encode(NOTES_TEXT)),
         upload: vi.fn(),
+        prepareMerge: vi.fn(),
+        applyMerge: vi.fn(),
         settled: vi.fn(),
         openText,
         remember: vi.fn(),
