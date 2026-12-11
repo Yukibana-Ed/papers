@@ -1,8 +1,5 @@
-import MarkdownIt from 'markdown-it';
+import MarkdownIt, { type MarkdownIt as Markdown, type StateBlock, type StateCore, type StateInline } from 'markdown-it';
 import footnote from 'markdown-it-footnote';
-import type StateBlock from 'markdown-it/lib/rules_block/state_block.mjs';
-import type StateCore from 'markdown-it/lib/rules_core/state_core.mjs';
-import type StateInline from 'markdown-it/lib/rules_inline/state_inline.mjs';
 
 /** GitHub's alert kinds (`> [!NOTE]`), with their titles. */
 const ALERTS: Readonly<Record<string, string>> = { note: 'Note', tip: 'Tip', important: 'Important', warning: 'Warning', caution: 'Caution' };
@@ -123,7 +120,7 @@ function taskLists(state: StateCore): void {
         for (let j = i - 3; j >= 0; j--) {
             const list = tokens[j]!;
             if ((list.type === 'bullet_list_open' || list.type === 'ordered_list_open') && list.level === item.level - 1) {
-                if (!(list.attrGet('class') ?? '').includes('md-task-list')) list.attrJoin('class', 'md-task-list');
+                if (!String(list.attrGet('class') ?? '').includes('md-task-list')) list.attrJoin('class', 'md-task-list');
                 break;
             }
         }
@@ -180,7 +177,7 @@ export function slugOf(text: string): string {
         .replace(/ /g, '-');
 }
 
-function makeRenderer(): MarkdownIt {
+function makeRenderer(): Markdown {
     const md = new MarkdownIt({ html: true, linkify: true, typographer: false });
     md.use(footnote);
     md.inline.ruler.after('escape', 'math_inline', mathInline);
@@ -205,7 +202,7 @@ function makeRenderer(): MarkdownIt {
     return md;
 }
 
-let renderer: MarkdownIt | null = null;
+let renderer: Markdown | null = null;
 
 /** The HTML of the Markdown `text`, in GitHub's dialect: tables, strikethrough, autolinks, task lists, footnotes,
  *  alerts, front matter (as a code block), maths (`$…$`, `$$…$$`, ```` ```math ````) and Mermaid diagrams

@@ -21,12 +21,11 @@ allowBuilds:
 
 # Every dependency of every package is named here, and only here, with its version (catalogMode: strict).
 catalog:
-  '@cloudflare/workers-types': 5.20261112.1
+  '@cloudflare/workers-types': 5.20261127.1
   '@modelcontextprotocol/sdk': 1.32.2
-  '@sveltejs/adapter-cloudflare': 8.0.2
-  '@sveltejs/kit': 3.2.0
-  '@sveltejs/vite-plugin-svelte': 7.3.1
-  '@types/markdown-it': 14.2.0
+  '@sveltejs/adapter-cloudflare': 8.0.3
+  '@sveltejs/kit': 3.4.1
+  '@sveltejs/vite-plugin-svelte': 7.3.2
   '@types/node': 24.19.2
   '@types/ws': 8.18.2
   # The design system, pinned to a commit of Yukibana-Ed/Yukibana main.
@@ -40,43 +39,43 @@ catalog:
   '@yukibana/papers-runner': workspace:*
   '@yukibana/papers-tex': workspace:*
   '@yukibana/papers-sandbox': workspace:*
-  dockview: 8.6.1
-  dompurify: 3.4.18
+  dockview: 8.10.0
+  dompurify: 3.5.0
   esbuild: 0.28.2
-  fast-check: 4.10.2
+  fast-check: 4.11.0
   happy-dom: 21.0.4
   katex: 0.19.1
   lib0: 0.2.120
-  markdown-it: 14.3.3
+  markdown-it: 15.0.3
   markdown-it-footnote: 4.0.0
   mermaid: 12.3.0
-  monaco-editor: 0.57.0
-  oxfmt: 0.75.0
-  oxlint: 1.90.0
-  oxlint-tsgolint: 7.0.2005
+  monaco-editor: 0.58.0
+  oxfmt: 0.80.0
+  oxlint: 1.95.0
+  oxlint-tsgolint: 7.0.2009
   pdfjs-dist: 6.5.438
   prosemirror-commands: 1.7.2
-  prosemirror-history: 1.5.1
-  prosemirror-inputrules: 1.5.1
+  prosemirror-history: 1.5.2
+  prosemirror-inputrules: 1.7.0
   prosemirror-keymap: 1.2.3
-  prosemirror-markdown: 1.13.9
+  prosemirror-markdown: 1.14.0
   prosemirror-model: 1.25.13
-  prosemirror-schema-list: 1.6.0
+  prosemirror-schema-list: 1.6.1
   prosemirror-state: 1.4.4
-  prosemirror-transform: 1.12.5
-  prosemirror-view: 1.42.9
+  prosemirror-transform: 1.12.7
+  prosemirror-view: 1.44.0
   shiki: 4.6.0
   smol-toml: 1.9.1
-  svelte: 5.57.3
+  svelte: 5.59.2
   svelte-check: 4.7.8
   texlyre-busytex: 1.4.1
   typescript: 7.0.2
-  vite: 8.3.8
-  vitest: 5.0.5
-  wrangler: 4.156.0
+  vite: 8.4.0
+  vitest: 5.1.2
+  wrangler: 4.168.0
   y-protocols: 1.0.7
   yjs: 13.6.33
-  ws: 8.22.2
+  ws: 8.23.0
   zod: 4.6.7
   '@myriaddreamin/typst-ts-web-compiler': https://github.com/Yukibana-Ed/papers/releases/download/typst-wasm-0.8.0-rc4-yb.1/typst-ts-web-compiler-0.8.0-rc4-yb.1.tgz
   '@myriaddreamin/typst.ts': 0.8.0-rc4
@@ -85,7 +84,7 @@ catalog:
   '@yukibana/luatex-wasm': https://github.com/Yukibana-Ed/papers/releases/download/luatex-wasm-1.24.0-yb.1/luatex-wasm-1.24.0-yb.1.tgz
   '@yukibana/xetex-wasm': https://github.com/Yukibana-Ed/papers/releases/download/xetex-wasm-0.999998-yb.1/xetex-wasm-0.999998-yb.1.tgz
   '@yukibana/pdftex-wasm': https://github.com/Yukibana-Ed/papers/releases/download/pdftex-wasm-1.40.29-yb.2/pdftex-wasm-1.40.29-yb.2.tgz
-  '@playwright/test': 1.65.0
+  '@playwright/test': 1.65.1
   # Rewrites the built pdfTeX module so that it marks the pages it writes (packages/pdftex-wasm/src/dirty.mjs).
   binaryen: 132.0.0
 catalogs:
