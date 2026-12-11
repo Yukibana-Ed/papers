@@ -324,6 +324,8 @@ export class MarkdownView {
         this.#element.scrollTo({ top: this.#element.scrollTop + y - view.height / 3, behavior: pending.mode === 'jump' ? 'instant' : 'smooth' });
         if (pending.mode === 'jump') {
             block.el.classList.remove('md-flash');
+            // Reading the layout restarts the animation; the read is the point, not its value.
+            // oxlint-disable-next-line typescript/no-meaningless-void-operator
             void block.el.offsetWidth;
             block.el.classList.add('md-flash');
         }
