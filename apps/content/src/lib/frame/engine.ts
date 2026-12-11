@@ -13,6 +13,8 @@ export interface BuildOutput {
     readonly ms: number;
     /** Set when the engine itself could not start (its files did not load): not a problem with the document. */
     readonly failure?: string;
+    /** The TeX Live files the engine fetched one at a time so far (our pdfTeX's), from TeX Live's root. */
+    readonly fetched?: readonly string[];
 }
 
 /** Where the engine's files and the TeX Live store are served, on this origin. */

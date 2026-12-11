@@ -75,8 +75,9 @@ export type Zoom = 'page' | 'width' | number;
 
 /** What the app sends the frame. */
 export type AppMessage =
-    /** The whole project, once, and again when the user switches branch: replaces every file the frame holds. */
-    | { readonly type: 'project'; readonly files: Readonly<Record<string, FileContents>>; readonly root: string; readonly engine: Engine }
+    /** The whole project, once, and again when the user switches branch: replaces every file the frame holds. `key`
+     *  names the project and branch: the frame keeps its last PDF under it, and shows that at once until it built. */
+    | { readonly type: 'project'; readonly files: Readonly<Record<string, FileContents>>; readonly root: string; readonly engine: Engine; readonly key?: string }
     /** Files changed, added (`contents` set) or removed (`contents` null) since the last message. */
     | { readonly type: 'files'; readonly changes: readonly { readonly path: string; readonly contents: FileContents | null }[] }
     /** Which file compiles: the frame builds it now and after every later change. */
@@ -123,6 +124,12 @@ export type AppMessage =
     | { readonly type: 'print' }
     /** Asks for the shown build's PDF, to save it as a file; the frame answers with `pdf`. */
     | { readonly type: 'pdf?' }
+    /** TeX Live files (paths from its root) the last builds of the project fetched one at a time: the frame fetches
+     *  them together before its next first build. */
+    | { readonly type: 'ahead'; readonly paths: readonly string[] }
+    /** For the frame at `/view`: shows `bytes`, a project file that is not text, as what they are (a PDF's pages, an
+     *  image), in place of what it showed; the frame answers with `viewed`. */
+    | { readonly type: 'view'; readonly bytes: Uint8Array }
     /** Show the project's Markdown file `file`, rendered, in place of the document (null: the document again). It is
      *  rendered again as it changes; `reveal`, `centre?` and clicks then concern it. */
     | { readonly type: 'markdown'; readonly file: string | null };
@@ -152,6 +159,8 @@ export type FrameMessage =
           readonly log?: string;
           /** A Typst build's Typst Universe packages so far, each with its archive's SHA-256, for papers.lock. */
           readonly packages?: readonly { readonly namespace: string; readonly name: string; readonly version: string; readonly sha256: string }[];
+          /** The TeX Live files (paths from its root) the frame's engine has fetched one at a time so far, for `ahead`. */
+          readonly fetched?: readonly string[];
       }
     /** The engine is loading or running, for the status in the preview's bar. */
     | { readonly type: 'status'; readonly status: 'loading' | 'compiling' | 'idle' }
@@ -192,7 +201,10 @@ export type FrameMessage =
     | { readonly type: 'key'; readonly key: string; readonly code: string; readonly ctrl: boolean; readonly shift: boolean; readonly alt: boolean }
     /** A JSON-RPC message from `server`: a response, a notification, or a request of its own for the editor. */
     | { readonly type: 'lsp'; readonly server: LanguageServer; readonly message: unknown }
-    | { readonly type: 'lsp-status'; readonly server: LanguageServer; readonly status: 'starting' | 'ready' | 'failed'; readonly detail?: string };
+    | { readonly type: 'lsp-status'; readonly server: LanguageServer; readonly status: 'starting' | 'ready' | 'failed'; readonly detail?: string }
+    /** The answer to `view`: what the file was shown as, or null when it is neither a PDF nor an image the browser
+     *  reads (nothing is shown then). */
+    | { readonly type: 'viewed'; readonly kind: 'pdf' | 'image' | null };
 
 /** The handshake, over `window.postMessage`: the app sends `hello` to the frame's origin; the frame answers `welcome`
  *  to the app's origin with the port that carries every later message. */
@@ -320,7 +332,13 @@ function isChange(x: unknown): boolean {
 function appFieldsMatch(x: Record<string, unknown>): boolean {
     switch (x['type']) {
         case 'project':
-            return isRecord(x['files']) && Object.values(x['files']).every(isContents) && isString(x['root']) && oneOf(x['engine'], 'pdflatex', 'xelatex', 'lualatex', 'typst');
+            return (
+                isRecord(x['files']) &&
+                Object.values(x['files']).every(isContents) &&
+                isString(x['root']) &&
+                oneOf(x['engine'], 'pdflatex', 'xelatex', 'lualatex', 'typst') &&
+                (x['key'] === undefined || isString(x['key']))
+            );
         case 'files':
             return arrayOf(x['changes'], isChange);
         case 'root':
@@ -363,6 +381,10 @@ function appFieldsMatch(x: Record<string, unknown>): boolean {
             return true;
         case 'pdf?':
             return true;
+        case 'view':
+            return isBytes(x['bytes']);
+        case 'ahead':
+            return arrayOf(x['paths'], isString);
         case 'markdown':
             return x['file'] === null || isString(x['file']);
         default:
@@ -380,7 +402,8 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
                 isNumber(x['ms']) &&
                 arrayOf(x['diagnostics'], isDiagnostic) &&
                 (x['packages'] === undefined || arrayOf(x['packages'], isPackage)) &&
-                (x['log'] === undefined || isString(x['log']))
+                (x['log'] === undefined || isString(x['log'])) &&
+                (x['fetched'] === undefined || arrayOf(x['fetched'], isString))
             );
         case 'service':
             return x['failure'] === null || isServiceFailure(x['failure']);
@@ -405,6 +428,8 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
             return isString(x['url']) && isOpenableUrl(x['url']);
         case 'pdf':
             return x['pdf'] === null || isBytes(x['pdf']);
+        case 'viewed':
+            return x['kind'] === null || oneOf(x['kind'], 'pdf', 'image');
         case 'scale':
             return isNumber(x['scale']) && x['scale'] > 0;
         case 'zoomed':

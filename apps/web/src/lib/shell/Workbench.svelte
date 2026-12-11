@@ -8,7 +8,7 @@
     import { onDestroy, onMount, untrack } from 'svelte';
     import type * as Y from 'yjs';
     import { sourceFiles, sourcesName } from '#lib/project/sources.ts';
-    import { ASSET } from '#lib/project/load.ts';
+    import { FileIndex, neededFiles, scanText } from '#lib/model/needed.ts';
     import { saveFile } from '#lib/ui/save.ts';
     import type { CommentOps } from '#lib/comments/ops.ts';
     import type { SourceEditor } from '#lib/editor/source-editor.ts';
@@ -29,6 +29,7 @@
     import type { Command } from './commands.ts';
     import { createDock, type Dock, type Front } from './dock.svelte.ts';
     import FilesPanel from './FilesPanel.svelte';
+    import FileView from './FileView.svelte';
     import Header from './Header.svelte';
     import { CommentHover } from '#lib/comments/hover.svelte.ts';
     import Palette from './Palette.svelte';
@@ -172,7 +173,7 @@
             }
         });
     });
-    $effect(() => editor?.setProjectPaths([...Object.keys(s.files), ...Object.keys(s.assets)]));
+    $effect(() => editor?.setProjectPaths([...Object.keys(s.files), ...s.otherTree.keys()]));
     // The settled build's problems (language servers mark their own); notes only when the Problems panel shows them.
     $effect(() =>
         editor?.setDiagnostics(
@@ -279,15 +280,38 @@
         });
     });
 
-    // Build inputs that came into the tree from someone else (uploaded, or moved from where this page did not read them):
-    // their bytes are read once, so the build gets them.
-    const reading = new Set<string>();
+    // The files the documents need (`neededFiles`): one not held yet is read, as the documents come to name it.
+    let needTimer = 0;
+    const asScanned = (p: string): string | null | undefined => {
+        const bytes = s.assets[p];
+        return bytes === undefined ? undefined : scanText(p, bytes);
+    };
+    /** The tree's files, indexed once per change of the tree, not per keystroke. */
+    const treeIndex = $derived.by(() => {
+        const paths = [...Object.keys(s.files), ...s.otherTree.keys()];
+        return { paths, index: new FileIndex(paths) };
+    });
     $effect(() => {
-        for (const [path, sha] of s.otherTree) {
-            if (!ASSET.test(path) || s.hasBytes(sha) || reading.has(sha) || !s.backend) continue;
-            reading.add(sha);
-            void s.loadBytes(sha).catch(() => reading.delete(sha));
-        }
+        const files = { ...s.files };
+        const other = s.otherTree;
+        const { paths, index } = treeIndex;
+        clearTimeout(needTimer);
+        needTimer = window.setTimeout(() => {
+            untrack(() => {
+                for (const path of neededFiles(paths, (p) => files[p] ?? asScanned(p), index)) {
+                    if (other.has(path) && !(path in s.unread)) void s.read(path);
+                }
+            });
+        }, 400);
+    });
+    onDestroy(() => clearTimeout(needTimer));
+
+    // A file held as text outside the room (a reader's, read after the session began) gets a model of its own.
+    $effect(() => {
+        const ed = editor;
+        if (!ed) return;
+        for (const [path, text] of Object.entries(s.files)) ed.ensure(path, text);
+        untrack(() => ed.show(s.activeFile));
     });
 
     /** Saves the built PDF under the document's name: `paper/main.tex` gives `main.pdf`. */
@@ -627,6 +651,11 @@
 {#snippet editorPart(_: null)}
     <div class="editor-host-wrap">
         <div class="editor-host" bind:this={host}></div>
+        {#if s.activeFile !== '' && !(s.activeFile in s.files) && s.otherTree.has(s.activeFile)}
+            {#key s.activeFile}
+                <FileView session={s} path={s.activeFile} {contentOrigin} />
+            {/key}
+        {/if}
         {#if selButton !== null}
             <button type="button" class="sel-comment yk-icon-btn" style:top="{selButton}px" onmousedown={(e) => e.preventDefault()} onclick={newComment} {...tip('Comment', 'Ctrl+Alt+M', null, 'right')}>
                 <Icon name="comment" />

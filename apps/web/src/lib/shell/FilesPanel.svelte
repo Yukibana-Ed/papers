@@ -635,7 +635,7 @@
         {:else}
             {@const f = row.path}
             {@const isRoot = s.roots.includes(f)}
-            <!-- A file that is not text (or not loaded) is the same row: it does not open, and says why. -->
+            <!-- A file that is not text (or not loaded) is the same row: it opens in a view tab, and says what it is. -->
             {@const text = s.files[f] !== undefined}
             {@const why = s.unread[f]}
             <li class:is-drop={drop} class:is-selected={multi && selection.has(row.path)}>
@@ -643,19 +643,19 @@
                     type="button"
                     class="row-btn"
                     class:is-current={f === s.activeFile}
-                    class:is-unread={!text}
+                    class:is-unread={why !== undefined}
                     class:is-dragged={dragging?.includes(f) ?? false}
                     style:padding-left="{10 + row.depth * 14}px"
                     data-path={f}
                     draggable={canChange}
                     onclick={(e) => {
-                        if (pick(e, f, false) && text) onOpen(f);
+                        if (pick(e, f, false)) onOpen(f);
                     }}
                     onfocus={() => onRowFocus(f, false)}
                     oncontextmenu={(e) => openMenu(e, f, false)}
                     ondragstart={(e) => onDragStart(e, f)}
                     ondragend={endDrag}
-                    {...!text ? tip(f, null, why === undefined ? 'not text' : `not loaded: ${why}`) : isRoot ? tip(f, null, 'compiles by itself') : tip(f)}
+                    {...why !== undefined ? tip(f, null, `not loaded: ${why}`) : isRoot ? tip(f, null, 'compiles by itself') : tip(f)}
                 >
                     <Icon name={isRoot ? 'doc' : 'files'} size={14} />
                     <span class:strong={row.depth === 0}>{row.name}</span>
@@ -673,7 +673,7 @@
     {@const into = at.path === null ? '' : at.folder ? at.path : parentOf(at.path)}
     {@const many = at.path === null ? 1 : chosen(at.path).length}
     <div class="ctx-menu" popover="manual" role="menu" tabindex="-1" aria-label="File" bind:this={menuEl} {@attach showMenu} {@attach dialogFocus}>
-        {#if at.path !== null && many === 1 && !at.folder && s.files[at.path] !== undefined}
+        {#if at.path !== null && many === 1 && !at.folder}
             {@const path = at.path}
             <button type="button" class="row-btn" role="menuitem" onclick={() => choose(() => onOpen(path))}>Open</button>
             <div class="pop-sep"></div>

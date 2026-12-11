@@ -4,6 +4,7 @@ import { parseSynctex } from '@yukibana/papers-tex';
 import { parseTexLog } from '#lib/texlog.ts';
 import { Bridge } from './bridge.ts';
 import { bibliographyTool, TexEngine, type BuildOutput } from './engine.ts';
+import { keepBuild, lastBuild } from './last-build.ts';
 import { IncrementalTex } from './incremental.ts';
 import { FORMAT_FILE, pdftexUrl } from '#lib/pdftex-assets.ts';
 import { LUA_FORMAT_FILE, luatexUrl } from '#lib/luatex-assets.ts';
@@ -30,6 +31,10 @@ export class Frame {
     #engine = new TexEngine();
     /** Our pdfTeX, which keeps a pdfLaTeX document built while it is typed; `#engine` builds what it cannot. */
     #incremental = new IncrementalTex();
+    /** The project's key (`project`), under which its last PDF is kept in this browser; null when the app named none. */
+    #key: string | null = null;
+    /** Whether a build of this frame showed pages: a kept PDF is not shown after that. */
+    #shownBuilt = false;
     /** Whether the user wants builds to go on from where the last one was: the app says so. */
     #incrementalOn = false;
     #typst = new TypstEngine();
@@ -82,8 +87,10 @@ export class Frame {
                 for (const [path, contents] of Object.entries(m.files)) this.#files.set(path, contents);
                 this.#root = m.root;
                 this.#engineName = m.engine;
+                this.#key = m.key ?? null;
                 this.#markdown.changed(this.#files, Object.keys(m.files));
                 this.#schedule(0);
+                if (m.key !== undefined) void this.#showKept(m.key, m.root);
                 return;
             case 'files':
                 for (const c of m.changes) {
@@ -126,6 +133,9 @@ export class Frame {
             case 'theme':
                 document.documentElement.dataset['theme'] = m.dark ? 'dark' : 'light';
                 this.#markdown.setDark(m.dark);
+                return;
+            case 'ahead':
+                if (this.#incrementalOn) this.#incremental.fetchAhead(m.paths);
                 return;
             case 'builder':
                 this.#builder = m.builder;
@@ -279,8 +289,17 @@ export class Frame {
         }
     }
 
+    /** The pages document `root` of the project of `key` last built in this browser, until a build of this frame shows
+     *  its own. */
+    async #showKept(key: string, root: string): Promise<void> {
+        const kept = await lastBuild(`${key}\0${root}`);
+        if (kept === null || this.#shownBuilt || this.#key !== key || this.#root !== root) return;
+        await this.#viewer.show(kept.pdf, kept.synctex === null ? null : syncTexMap(parseSynctex(kept.synctex)), null, false);
+    }
+
     /** A pass that is not the build's last: its pages are shown, and the build's report waits for the last. */
     async #showPass(out: BuildOutput): Promise<void> {
+        if (out.pdf !== null) this.#shownBuilt = true;
         if (out.pdf !== null) await this.#viewer.show(out.pdf, out.synctex === null ? null : syncTexMap(parseSynctex(out.synctex)), null, false);
     }
 
@@ -289,6 +308,8 @@ export class Frame {
         this.#recovered();
         const diagnostics = parseTexLog(out.log, root, p => files.has(p));
         if (out.ok && out.pdf !== null) {
+            this.#shownBuilt = true;
+            if (this.#key !== null) void keepBuild(`${this.#key}\0${root}`, { pdf: out.pdf, synctex: out.synctex });
             await this.#viewer.show(out.pdf, out.synctex === null ? null : syncTexMap(parseSynctex(out.synctex)));
         }
         this.#bridge.send({
@@ -297,6 +318,7 @@ export class Frame {
             pages: this.#viewer.pageCount,
             ms: Math.round(out.ms),
             log: out.log.slice(-256 * 1024),
+            ...(out.fetched === undefined ? {} : { fetched: out.fetched }),
             diagnostics: out.ok
                 ? diagnostics
                 : diagnostics.some(d => d.severity === 'error')
@@ -337,6 +359,8 @@ export class Frame {
         }
         this.#recovered();
         if (out.ok && out.pdf !== null) {
+            this.#shownBuilt = true;
+            if (this.#key !== null) void keepBuild(`${this.#key}\0${root}`, { pdf: out.pdf, synctex: null });
             // To the character from the compiler's own record of each glyph's source; the text map stays for lines.
             await this.#viewer.show(out.pdf, null, out.spans === null ? null : spansMap(out.spans, textSources(files)));
             const sources = new Map<string, string>();

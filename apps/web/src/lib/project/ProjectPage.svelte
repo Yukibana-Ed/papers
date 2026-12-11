@@ -13,11 +13,17 @@
     import type { User } from '#lib/model/types.ts';
     import { RoomClient, TicketRefused } from '#lib/room/client.ts';
     import { keepLocal, localKey, readLocal } from '#lib/room/local.ts';
+    import { keepBlobs, keptBlobs } from '#lib/github/cache.ts';
     import { rejoin } from '#lib/room/rejoin.ts';
     import { syncReview } from '#lib/room/sync.svelte.ts';
     import { Session } from '#lib/session.svelte.ts';
     import Workbench from '#lib/shell/Workbench.svelte';
     import { LoadError, gh, loadProject, resolveRef, sortPaths, type LoadedProject } from './load.ts';
+
+    /** The room's map (in its review document) of what the project's builds read that nothing fetched ahead, and how
+     *  many paths of each kind it keeps. */
+    const BUILD_READS = 'build-reads';
+    const KEPT_READS = 2000;
 
     /** A repository's branch in the editor: read it from GitHub, join its room, then show the workbench.
      *
@@ -119,6 +125,17 @@
             otherFiles: p.order.filter((path) => !(path in files) && !p.unread.has(path) && !p.assets.has(path) && !at.texts.has(path)),
             blobs: Object.fromEntries([...p.blobs].filter(([path]) => !(path in files) && !at.texts.has(path))),
         });
+        // What the project's builds read that nothing fetched ahead, as the room keeps it (`SessionBackend.remember`).
+        const reads = r.review.getMap<string>(BUILD_READS);
+        const keptList = (key: string): string[] => {
+            try {
+                const v: unknown = JSON.parse(reads.get(key) ?? '[]');
+                return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+            } catch {
+                return [];
+            }
+        };
+        s.ahead = keptList('tex-live');
         const source = new ReviewSource(r.text, r.review, me.login);
         source.setBase(baseFiles);
         source.addAuthors(authors);
@@ -154,7 +171,9 @@
             },
             async prepareMerge() {
                 const from = head;
-                const fresh = await loadProject(p.owner, p.repo, p.branch, () => {});
+                // The texts the session holds are read too, wherever the loading rule stands on them: a file opened later is
+                // merged, not taken for deleted.
+                const fresh = await loadProject(p.owner, p.repo, p.branch, () => {}, Object.keys(s.base));
                 const { status, mergeBase } = await gh(token => comparison(token, p.owner, p.repo, from, fresh.commit));
                 remote = fresh.commit;
                 if (status === 'identical') {
@@ -200,11 +219,36 @@
                 void githubToken().then((token) => unpinBlobs(token, p.owner, p.repo, p.branch, shas));
             },
             async blob(sha) {
+                const kept = (await keptBlobs([sha])).get(sha);
+                if (kept !== undefined) return kept;
                 const res = await gh((token) => blob(token, p.owner, p.repo, sha));
-                return new Uint8Array(await res.arrayBuffer());
+                const bytes = new Uint8Array(await res.arrayBuffer());
+                void keepBlobs([[sha, bytes]]);
+                return bytes;
+            },
+            remember(texLive, project) {
+                r.review.transact(() => {
+                    for (const [key, add] of [['tex-live', texLive], ['project', project]] as const) {
+                        if (add.length === 0) continue;
+                        const now = keptList(key);
+                        const more = add.filter((x) => !now.includes(x));
+                        if (more.length > 0) reads.set(key, JSON.stringify([...now, ...more].slice(-KEPT_READS)));
+                    }
+                });
+            },
+            openText(path, sha, text) {
+                if (p.access !== 'write') return s.addText(path, text);
+                // The room puts the file in for everyone at the commit it stands on, and says so (`opened`), which makes
+                // it committed here; until then the session holds nothing of it. Without the room it is put in here,
+                // and reaches the room with the rest of the work done away from it.
+                if (r === live) return r.open(path, sha, text, head);
+                s.opened(path, text);
+                r.text.transact(() => r.files.set(path, new Y.Text(text)));
             },
         };
         stopSync = syncReview(s, r);
+        // The project files earlier builds looked for: read now, before the build asks.
+        for (const path of keptList('project')) void s.read(path);
         // A new paper opens on its root file (the preview builds it at once).
         if (root !== null && root in files) s.openFile(root);
         room = r;
@@ -457,6 +501,8 @@
                         welcome = { base, files, authors };
                         if (room !== r) return;
                         reviewSource?.setBase(files);
+                        // Files opened in the room while this page was away from it: committed here too.
+                        for (const f of files) if (f.text !== '' && session && !(f.path in session.base)) session.opened(f.path, f.text);
                         reviewSource?.addAuthors(authors);
                         // After a reconnection: what was committed while this page was away is the head now.
                         if (session && base !== null && base !== head && !mine.has(base)) {
@@ -466,6 +512,7 @@
                         }
                     },
                     opened: (file) => {
+                        if (room === r) session?.opened(file.path, file.text);
                         if (room === r && reviewSource) reviewSource.setBase([file]);
                         else pendingOpened.push(file);
                     },

@@ -127,7 +127,7 @@ describe('the session tree', () => {
         s.remove([INTRO]);
         sync();
         const commit = vi.fn<(m: string, f: readonly CommittedFile[], c: readonly string[]) => Promise<string>>(async () => 'c'.repeat(40));
-        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn(), openText: vi.fn(), remember: vi.fn() };
         await s.commit();
         expect(commit.mock.calls[0]?.[1]).toEqual([{ path: INTRO, text: '', items: '', gone: true }]);
         expect(INTRO in s.base).toBe(false);
@@ -144,7 +144,7 @@ describe('the session tree', () => {
             { path: 'plot.png', kind: 'added', sha: FIG_SHA },
         ]);
         const commit = vi.fn<(m: string, f: readonly CommittedFile[], c: readonly string[]) => Promise<string>>(async () => 'c'.repeat(40));
-        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn(), openText: vi.fn(), remember: vi.fn() };
         await s.commit();
         expect(commit.mock.calls[0]?.[1]).toEqual([
             { path: FIG, text: '', items: '', gone: true },
