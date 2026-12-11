@@ -1,6 +1,6 @@
 <script lang="ts">
     import type { FileContents, FrameMessage, LanguageServer, PreviewMark, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
-    import type { Session } from '#lib/session.svelte.ts';
+    import type { BuildState, Session } from '#lib/session.svelte.ts';
     import { onDestroy } from 'svelte';
     import { RunnerClient } from '#lib/runner/client.ts';
     import { FrameClient } from './frame-client.ts';
@@ -38,6 +38,8 @@
     let zoomed: Zoom | null = null;
     let frame = $state<HTMLIFrameElement | null>(null);
     let client: FrameClient | null = null;
+    /** How many builds came: a failed one held back for files being read is shown only if no later one came. */
+    let builds = 0;
     let sent: Record<string, FileContents> = {};
     let centreWaiter: ((at: SourcePoint | null) => void) | null = null;
 
@@ -47,12 +49,10 @@
 
     function handle(m: FrameMessage): void {
         switch (m.type) {
-            case 'built':
-                // A build that looked for files of the project not read yet: they are read, and it runs again; a build
-                // that failed for them is not shown meanwhile.
-                if (m.fetched !== undefined) session.rememberFetched(m.fetched.map(String));
-                if (session.readMissing(m.diagnostics.map((d) => ({ message: String(d.message) }))) && !m.ok) break;
-                session.acceptBuild({
+            case 'built': {
+                const n = ++builds;
+                if (m.fetched !== undefined) session.rememberFetched(m.fetched);
+                const build: BuildState = {
                     status: 'idle',
                     ok: m.ok,
                     pages: m.pages,
@@ -67,8 +67,17 @@
                         ...(d.excerpt === undefined ? {} : { excerpt: String(d.excerpt) }),
                     })),
                     log: typeof m.log === 'string' ? m.log : '',
-                });
+                };
+                // A build that looked for files of the project not read yet: they are read, and it runs again; a build
+                // that failed for them is shown only if none of them came.
+                const reading = session.readMissing(build.diagnostics);
+                if (reading !== null && !m.ok)
+                    void reading.then((came) => {
+                        if (!came && n === builds) session.acceptBuild(build);
+                    });
+                else session.acceptBuild(build);
                 break;
+            }
             case 'service':
                 session.service = m.failure === null ? null : { what: m.failure.what, detail: String(m.failure.detail) };
                 break;

@@ -5,7 +5,7 @@ import { writeSyncStep1, writeSyncStep2 } from 'y-protocols/sync';
 import { Awareness, applyAwarenessUpdate, encodeAwarenessUpdate, removeAwarenessStates } from 'y-protocols/awareness';
 import * as Y from 'yjs';
 import { DOC_REVIEW, DOC_TEXT, HEARTBEAT_MS, MSG_AWARENESS, MSG_SYNC, PING, PONG, SILENT_MS, type ServerMessage } from '@yukibana/papers-room-protocol';
-import { PRESENCE_MS, RoomClient, SOLO_MS, TicketRefused, type RoomEvents } from '#lib/room/client.ts';
+import { OPEN_MS, PRESENCE_MS, RoomClient, SOLO_MS, TicketRefused, type RoomEvents } from '#lib/room/client.ts';
 import type { TabChannel, TabMessage } from '#lib/room/tabs.ts';
 
 /** A binary message the client sent, decoded far enough to tell them apart. */
@@ -497,5 +497,56 @@ describe('RoomClient alone in the room', () => {
         await vi.advanceTimersByTimeAsync(0);
         expect(b.client.awareness.getStates().has(aId)).toBe(false);
         b.client.close();
+    });
+});
+
+describe('RoomClient.open', () => {
+    const file = { path: 'notes.md', blob: 'b'.repeat(40), text: '# Notes\n', items: '' };
+    const asks = (ws: FakeSocket): number => ws.sent.filter(d => typeof d === 'string' && d.includes('"type":"open"')).length;
+
+    it('is sent once connected, and answered when the room says the file is in', async () => {
+        const on = events();
+        const client = new RoomClient(async () => 'wss://app/room?ticket=t', on);
+        const answer = vi.fn();
+        void client.open(file.path, file.blob, file.text, 'c'.repeat(40)).then(answer);
+        await vi.advanceTimersByTimeAsync(0);
+        const ws = FakeSocket.all.at(-1);
+        if (!ws) throw new Error('no socket');
+        ws.open();
+        expect(asks(ws)).toBe(1);
+        expect(answer).not.toHaveBeenCalled();
+        ws.control({ type: 'opened', file });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(answer).toHaveBeenCalledWith(true);
+        client.close();
+    });
+
+    it('is answered when the file arrives from someone else, and asked once however often it is asked', async () => {
+        const { client, ws } = await connected();
+        const a = client.open(file.path, file.blob, file.text, 'c'.repeat(40));
+        const b = client.open(file.path, file.blob, file.text, 'c'.repeat(40));
+        expect(asks(ws)).toBe(1);
+        const room = new Y.Doc();
+        room.getMap<Y.Text>('files').set(file.path, new Y.Text(file.text));
+        ws.receive(step(DOC_TEXT, room, 2));
+        expect(await a).toBe(true);
+        expect(await b).toBe(true);
+        expect(await client.open(file.path, file.blob, file.text, 'c'.repeat(40))).toBe(true);
+        expect(asks(ws)).toBe(1);
+        client.close();
+    });
+
+    it('is answered no when the room refuses, does not answer in time, or the client closes', async () => {
+        const { client, ws } = await connected();
+        const refused = client.open('a.md', file.blob, file.text, 'c'.repeat(40));
+        ws.control({ type: 'refused', reason: 'invalid' });
+        expect(await refused).toBe(false);
+        const late = client.open('b.md', file.blob, file.text, 'c'.repeat(40));
+        await vi.advanceTimersByTimeAsync(OPEN_MS);
+        expect(await late).toBe(false);
+        const closing = client.open('c.md', file.blob, file.text, 'c'.repeat(40));
+        client.close();
+        expect(await closing).toBe(false);
+        expect(await client.open('d.md', file.blob, file.text, 'c'.repeat(40))).toBe(false);
     });
 });

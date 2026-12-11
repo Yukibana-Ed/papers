@@ -29,6 +29,7 @@ function session(): { s: Session; sync: () => void; openText: ReturnType<typeof 
         presence: [],
         otherFiles: [NOTES],
         blobs: { [NOTES]: NOTES_SHA },
+        sizes: { [NOTES_SHA]: NOTES_TEXT.length },
     });
     s.source = new ReviewSource(doc, new Y.Doc(), 'me');
     const sync = (): void => {
@@ -40,7 +41,7 @@ function session(): { s: Session; sync: () => void; openText: ReturnType<typeof 
         for (const path of Object.keys(s.files)) if (!now.has(path)) s.dropped(path);
         flushSync();
     };
-    const openText = vi.fn((path: string, _sha: string, text: string) => {
+    const openText = vi.fn(async (path: string, _sha: string, text: string) => {
         doc.getMap<Y.Text>('files').set(path, new Y.Text(text));
         s.opened(path, text);
     });
@@ -94,5 +95,86 @@ describe('a file read after the session began', () => {
         await Promise.resolve();
         sync();
         expect(s.files[NOTES]).toBe(NOTES_TEXT);
+    });
+
+    it('stays as committed when the room does not take it, and is asked for again on the next open', async () => {
+        const { s, sync, openText } = session();
+        // The room refused, or never answered: nothing comes.
+        openText.mockResolvedValueOnce(undefined);
+        await s.read(NOTES);
+        sync();
+        expect(s.files[NOTES]).toBeUndefined();
+        expect(s.otherTree.get(NOTES)).toBe(NOTES_SHA);
+        expect(s.changes).toEqual([]);
+        expect(s.treeChanges).toEqual([]);
+        expect(s.unread).toEqual({});
+        s.openFile(NOTES);
+        await vi.waitFor(() => expect(openText).toHaveBeenCalledTimes(2));
+        sync();
+        expect(s.files[NOTES]).toBe(NOTES_TEXT);
+        expect(s.changes).toEqual([]);
+    });
+
+    it('tells a build whether the files it looked for came', async () => {
+        const { s, sync, openText } = session();
+        openText.mockResolvedValueOnce(undefined);
+        const missing = [{ message: `File \`${NOTES}' not found.` }];
+        expect(s.readMissing([{ message: 'Undefined control sequence.' }])).toBeNull();
+        expect(await s.readMissing(missing)).toBe(false);
+        const again = s.readMissing(missing);
+        expect(again).not.toBeNull();
+        expect(await again).toBe(true);
+        sync();
+        expect(s.files[NOTES]).toBe(NOTES_TEXT);
+    });
+
+    it('is not opened while the files of a newer head are still being listed, and is once they are', async () => {
+        const { s, sync, openText } = session();
+        s.committedElsewhere('d'.repeat(40), []);
+        flushSync();
+        await s.read(NOTES);
+        expect(openText).not.toHaveBeenCalled();
+        s.setCommitted('d'.repeat(40), [{ path: NOTES, sha: NOTES_SHA, size: NOTES_TEXT.length }]);
+        flushSync();
+        await s.read(NOTES);
+        sync();
+        expect(s.files[NOTES]).toBe(NOTES_TEXT);
+    });
+
+    it('is not read on a guess when it is larger than a guess is worth', async () => {
+        const { s } = session();
+        const blob = vi.fn(async () => new TextEncoder().encode(NOTES_TEXT));
+        if (s.backend) s.backend = { ...s.backend, blob };
+        s.setCommitted(s.head.hash, [
+            { path: MAIN, sha: 'a'.repeat(40), size: 1 },
+            { path: NOTES, sha: NOTES_SHA, size: 17 * 1024 * 1024 },
+        ]);
+        flushSync();
+        await s.read(NOTES, { guess: true });
+        expect(blob).not.toHaveBeenCalled();
+        await s.read(NOTES);
+        expect(blob).toHaveBeenCalledOnce();
+    });
+});
+
+describe('an empty file', () => {
+    it('committed empty and opened by another tab is no change', () => {
+        const s = new Session({
+            repo: { owner: 'o', name: 'r' },
+            me: 'me',
+            users: {},
+            files: { 'empty.tex': '' },
+            order: ['empty.tex'],
+            base: {},
+            branches: { main: { name: 'main', users: [], pr: null } },
+            branch: 'main',
+            commits: [],
+            threads: [],
+            presence: [],
+            blobs: { 'empty.tex': 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391' },
+        });
+        flushSync();
+        expect(s.treeChanges).toEqual([]);
+        expect(s.changes).toEqual([]);
     });
 });

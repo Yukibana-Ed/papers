@@ -4,7 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import { ReviewSource } from '#lib/review/source.svelte.ts';
 import { rejoin } from '#lib/room/rejoin.ts';
-import { gitBlobSha, Session, type CommittedFile, type SessionSeed } from '#lib/session.svelte.ts';
+import { Session, type CommittedFile, type SessionSeed } from '#lib/session.svelte.ts';
+import { gitBlobSha } from '#lib/model/blob-sha.ts';
 
 const MAIN = 'main.tex';
 const INTRO = 'sections/intro.tex';

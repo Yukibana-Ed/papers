@@ -171,6 +171,10 @@ export function scanText(path: string, bytes: Uint8Array): string | null {
 /** The largest text file held as text (a shared text in the room); a larger one is held as bytes. */
 export const MAX_TEXT = 2 * 1024 * 1024;
 
+/** The largest file read because a document seems to name it (up front, or as it is typed): a larger one is read when
+ *  it is opened, or a build looks for it. */
+export const MAX_GUESS = 16 * 1024 * 1024;
+
 /** `bytes` as the session holds a file: its text when it is text (`isText`) of at most `MAX_TEXT` bytes, else null. */
 export function asText(bytes: Uint8Array): string | null {
     return bytes.length <= MAX_TEXT && isText(bytes) ? new TextDecoder().decode(bytes) : null;
