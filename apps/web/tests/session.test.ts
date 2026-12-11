@@ -210,7 +210,7 @@ describe('syncReview', () => {
 });
 
 describe('the merge of a moved branch', () => {
-    const plan = (): MergePlan => new MergePlan('h1', 'h2', 'ahead', [{ path: MAIN, base: 'a\n', incoming: 'b\n', mine: 'a\n' }], new Uint8Array());
+    const plan = (): MergePlan => new MergePlan('h1', 'h2', 'ahead', [{ path: MAIN, from: null, binary: false, base: 'a\n', incoming: 'b\n', mine: 'a\n' }], new Uint8Array());
 
     it('reads the merge through the backend once, and keeps it while its window is closed', async () => {
         const s = new Session(seed());

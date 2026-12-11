@@ -42,7 +42,7 @@ export class LoadError extends Error {
 }
 
 /** Runs `f` over `items`, `n` at a time. */
-async function pool<T, R>(items: readonly T[], n: number, f: (t: T) => Promise<R>): Promise<R[]> {
+export async function pool<T, R>(items: readonly T[], n: number, f: (t: T) => Promise<R>): Promise<R[]> {
     const out: R[] = [];
     let next = 0;
     await Promise.all(
@@ -76,25 +76,27 @@ export async function gh<T>(f: (token: string) => Promise<T>): Promise<T> {
  *  files the project needs (`neededFiles`: the document sources and what they name), 24 at a time, and the files of
  *  `also`. Every other file is listed but not read until it is used: the same rule for every repository, whatever its
  *  size or layout. A file is text when its bytes are (`asText`), whatever its name. A file GitHub did not give is in
- *  `unread`, with why. Throws a `LoadError` when GitHub cut the tree listing short. */
+ *  `unread`, with why. With `at`, a commit of the branch's history, the files are read at that commit instead of the
+ *  branch's head. Throws a `LoadError` when GitHub cut the tree listing short. */
 export async function loadProject(
     owner: string,
     repo: string,
     branch: string | null,
     onProgress: (done: number, total: number) => void,
     also: readonly string[] = [],
+    at: string | null = null,
 ): Promise<LoadedProject> {
     // The branch's head is asked for beside the repository when the branch is known: one round trip.
-    const [info, known] = await Promise.all([gh(token => repoInfo(token, owner, repo)), branch === null ? null : gh(token => headOf(token, owner, repo, branch))]);
+    const [info, known] = await Promise.all([gh(token => repoInfo(token, owner, repo)), branch === null || at !== null ? null : gh(token => headOf(token, owner, repo, branch))]);
     const b = branch ?? info.defaultBranch;
-    const commit = known ?? (await gh(token => headOf(token, owner, repo, b)));
-    // The files of a commit this browser listed before are kept (`cache.ts`).
+    const commit = at ?? known ?? (await gh(token => headOf(token, owner, repo, b)));
+    // The files of the branch's head this browser listed before are kept (`cache.ts`).
     const key = `${owner}/${repo}#${b}`.toLowerCase();
-    const kept = await keptTree(key, commit);
+    const kept = at === null ? await keptTree(key, commit) : null;
     const t = kept === null ? await gh(token => treeAt(token, owner, repo, commit)) : { commit, files: kept, truncated: false };
     // GitHub lists at most 100,000 entries in one tree: a project that opened without the rest would look complete.
     if (t.truncated) throw new LoadError('failed', 'Too many files to open');
-    if (kept === null) void keepTree(key, commit, t.files);
+    if (kept === null && at === null) void keepTree(key, commit, t.files);
     const read = await readNeeded(owner, repo, t.files, also, onProgress);
     const order = t.files.map(f => f.path).toSorted(sortPaths);
     const blobs = new Map(t.files.map(f => [f.path, f.sha]));

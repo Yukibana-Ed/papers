@@ -6,6 +6,7 @@
     import type { MergeFile, MergePlan } from './model.svelte.ts';
     import { kindOf, resolveSimple, resolved, simpleLines, type Change, type Side } from './state.ts';
     import type { Pane, Place, ThreeWay } from './three-way.ts';
+    import type { WholeView } from './whole-view.ts';
 
     /** The merge window: the files the branch's new head changed on the left, each to take from one side or to open,
      *  and the three-way merge editor of the open file on the right (incoming, result, mine). Apply makes the results
@@ -25,6 +26,8 @@
     let editor = $state.raw<ThreeWay | null>(null);
     let places = $state.raw<readonly Place[]>([]);
     let panesHeight = $state(0);
+    let wholeHost = $state<HTMLElement | null>(null);
+    let whole = $state.raw<WholeView | null>(null);
 
     const file = $derived<MergeFile | undefined>(plan.file(plan.current));
     const short = (sha: string): string => sha.slice(0, 7);
@@ -67,7 +70,33 @@
 
     $effect(() => {
         const f = file;
-        if (editor && f) editor.show(f);
+        if (editor && f && !f.entire) editor.show(f);
+    });
+
+    $effect(() => {
+        const host = wholeHost;
+        if (!host) return;
+        let gone = false;
+        let made: WholeView | null = null;
+        void import('./whole-view.ts').then(({ WholeView }) => {
+            if (gone) return;
+            made = new WholeView(host);
+            whole = made;
+        });
+        return () => {
+            gone = true;
+            made?.dispose();
+            whole = null;
+        };
+    });
+
+    /** The side a file taken whole shows: the one taken, else the one that has it, the new head's first. */
+    const shown = (f: MergeFile): Side => f.whole ?? (f.incoming !== null ? 'incoming' : 'mine');
+    $effect(() => {
+        const f = file;
+        if (!whole || !f || !f.entire || f.binary) return;
+        const at = shown(f);
+        whole.show(at === 'incoming' || f.from === null ? f.path : f.from, f[at] ?? f.base ?? '');
     });
 
     function open(path: string): void {
@@ -79,7 +108,7 @@
     function takeFile(f: MergeFile, from: Side): void {
         open(f.path);
         // `show` runs from the effect; the file's models must be shown before the whole result is replaced.
-        if (!editor) return f.takeWhole(from);
+        if (!editor || f.entire) return f.takeWhole(from);
         editor.show(f);
         editor.takeAll(from);
     }
@@ -206,8 +235,17 @@
     /** Whether "Resolve simple conflict" resolves change `c` of the open file. */
     const simpleAt = (c: Change): boolean => (file ? simpleLines(c, file.lines) !== null : false);
 
-    const letter = (k: ReturnType<MergeFile['kind']>): string => (k === 'added' ? 'A' : k === 'deleted' ? 'D' : k === 'modified' ? 'M' : '');
-    const kindName = (k: ReturnType<MergeFile['kind']>): string => (k === 'added' ? 'added' : k === 'deleted' ? 'deleted' : 'modified');
+    const letter = (k: ReturnType<MergeFile['kind']>): string => (k === 'added' ? 'A' : k === 'deleted' ? 'D' : k === 'modified' ? 'M' : k === 'moved' ? 'R' : '');
+    const kindName = (k: ReturnType<MergeFile['kind']>): string => (k === 'added' ? 'added' : k === 'deleted' ? 'deleted' : k === 'moved' ? 'renamed' : 'modified');
+    /** What a side did to a file taken whole, in git's words; null when it left it as it was. */
+    const did = (f: MergeFile, by: Side): string | null => {
+        const k = f.kind(by);
+        if (k === null) return null;
+        if (k === 'moved') return f.incoming === f.base ? 'renamed' : 'renamed, modified';
+        return kindName(k);
+    };
+    /** Whether the open file's merge editor works: a file merged by lines. */
+    const lines = $derived(file !== undefined && !file.entire);
 </script>
 
 {#snippet path(f: string)}
@@ -250,12 +288,14 @@
                     aria-selected={plan.current === f.path}
                     onclick={() => open(f.path)}
                     onkeydown={(e) => onRowKey(e, f.path)}
-                    {...tip(f.path, 'Enter', mineChanged ? `${kindName(k)} in ${s.branch} and in the session` : `${kindName(k)} in ${s.branch}`)}
+                    {...tip(f.from === null ? f.path : `${f.from} → ${f.path}`, 'Enter', mineChanged ? `${kindName(k)} in ${s.branch} and in the session` : `${kindName(k)} in ${s.branch}`)}
                 >
                     <span class="st st-{letter(k)}">{letter(k)}</span>
-                    <span class="path">{@render path(f.path)}</span>
+                    <span class="path">{#if f.from !== null}<span class="dir">{`${f.from} → `}</span>{/if}{@render path(f.path)}</span>
                     {#if f.done}
                         <span class="ok"><Icon name="check" size={13} /></span>
+                    {:else if f.entire}
+                        <span class="nums"><span class={f.kind('mine') === null ? 'soft' : 'd'}>1</span></span>
                     {:else}
                         <span class="nums">
                             {#if f.conflicts}<span class="d">{f.conflicts}</span>{/if}
@@ -297,36 +337,66 @@
     <div class="main">
         <div class="bar">
             {#if file}
-                <span class="fname">{@render path(file.path)}</span>
+                <span class="fname">{#if file.from !== null}<span class="dir">{`${file.from} → `}</span>{/if}{@render path(file.path)}</span>
                 {#if file.left}<span class="soft mono">{file.left} left</span>{/if}
             {/if}
             <span class="grow"></span>
-            <button type="button" class="yk-icon-btn mini" onclick={() => editor?.go(-1)} {...tip('Previous change', 'Shift+F7')}><Icon name="up" size={15} /></button>
-            <button type="button" class="yk-icon-btn mini" onclick={() => editor?.go(1)} {...tip('Next change', 'F7')}><Icon name="down" size={15} /></button>
+            <button type="button" class="yk-icon-btn mini" disabled={!lines} onclick={() => editor?.go(-1)} {...tip('Previous change', 'Shift+F7')}><Icon name="up" size={15} /></button>
+            <button type="button" class="yk-icon-btn mini" disabled={!lines} onclick={() => editor?.go(1)} {...tip('Next change', 'F7')}><Icon name="down" size={15} /></button>
             <span class="sep"></span>
-            <button type="button" class="yk-icon-btn mini" disabled={!waiting('incoming')} onclick={() => editor?.takeNonConflicting('incoming')} {...tip('Accept non-conflicting incoming')}
+            <button type="button" class="yk-icon-btn mini" disabled={!lines || !waiting('incoming')} onclick={() => editor?.takeNonConflicting('incoming')} {...tip('Accept non-conflicting incoming')}
                 ><Icon name="takeRight" size={15} /></button
             >
-            <button type="button" class="yk-icon-btn mini" disabled={!waiting(null)} onclick={() => editor?.takeNonConflicting()} {...tip('Accept all non-conflicting changes')}
+            <button type="button" class="yk-icon-btn mini" disabled={!lines || !waiting(null)} onclick={() => editor?.takeNonConflicting()} {...tip('Accept all non-conflicting changes')}
                 ><Icon name="takeBoth" size={15} /></button
             >
-            <button type="button" class="yk-icon-btn mini" disabled={!waiting('mine')} onclick={() => editor?.takeNonConflicting('mine')} {...tip('Accept non-conflicting mine')}
+            <button type="button" class="yk-icon-btn mini" disabled={!lines || !waiting('mine')} onclick={() => editor?.takeNonConflicting('mine')} {...tip('Accept non-conflicting mine')}
                 ><Icon name="takeLeft" size={15} /></button
             >
-            <button type="button" class="yk-icon-btn mini" disabled={!simple} onclick={() => editor?.resolveSimple()} {...tip('Resolve simple conflicts', null, 'both sides’ words')}
+            <button type="button" class="yk-icon-btn mini" disabled={!lines || !simple} onclick={() => editor?.resolveSimple()} {...tip('Resolve simple conflicts', null, 'both sides’ words')}
                 ><Icon name="wand" size={15} /></button
             >
             <span class="sep"></span>
             <button type="button" class="yk-icon-btn mini" onclick={close} {...tip('Close', 'Esc', 'keeps the merge')}><Icon name="x" size={15} /></button>
         </div>
-        <div class="heads">
+        <div class="stage">
+        <div class="whole" class:hidden={!file?.entire}>
+        {#if file?.entire}
+            {@const f = file}
+            <div class="whole-head">
+                <span class="head" {...tip('Incoming', null, `${s.branch} at ${short(plan.to)}`)}
+                    ><span>Incoming</span><span class="mono soft">{short(plan.to)}</span>{#if did(f, 'incoming')}<span class="yk-chip">{did(f, 'incoming')}</span>{/if}</span
+                >
+                <span class="head" {...tip('Mine', null, `${short(plan.from)} + uncommitted changes`)}
+                    ><span>Mine</span><span class="soft">working tree</span>{#if f.mine === null}<span class="yk-chip">absent</span>{:else if did(f, 'mine')}<span class="yk-chip">{did(f, 'mine')}</span>{/if}</span
+                >
+                <span class="grow"></span>
+                <span class="choice" role="group" aria-label="Take">
+                    <button type="button" class="yk-btn btn-sm {f.whole === 'incoming' ? 'yk-btn--primary' : 'yk-btn--secondary'}" aria-pressed={f.whole === 'incoming'} onclick={() => takeFile(f, 'incoming')} {...tip('Accept incoming', null, f.incoming === null ? 'deletes the file' : f.from !== null ? `renames it to ${f.path}` : 'whole file')}
+                        >Accept incoming</button
+                    >
+                    <button type="button" class="yk-btn btn-sm {f.whole === 'mine' ? 'yk-btn--primary' : 'yk-btn--secondary'}" aria-pressed={f.whole === 'mine'} onclick={() => takeFile(f, 'mine')} {...tip('Accept mine', null, f.mine === null ? 'leaves the file out' : f.from !== null ? `keeps it at ${f.from}` : 'whole file')}
+                        >Accept mine</button
+                    >
+                </span>
+            </div>
+            {#if f.binary}
+                <div class="whole-blob">
+                    <Icon name="doc" size={28} />
+                    <span class="mono soft">{short(f[shown(f)] ?? f.base ?? '')}</span>
+                </div>
+            {/if}
+        {/if}
+        <div class="whole-body" class:hidden={!file?.entire || file.binary} bind:this={wholeHost}></div>
+        </div>
+        <div class="heads" class:covered={!lines}>
             <span class="head" {...tip('Incoming', null, `${s.branch} at ${short(plan.to)}`)}><span>Incoming</span><span class="mono soft">{short(plan.to)}</span>{#if file?.incoming === null}<span class="yk-chip">deleted</span>{/if}</span>
             <span class="gap"></span>
             <span class="head" {...tip('Result', null, 'what the session will hold')}><span>Result</span></span>
             <span class="gap"></span>
             <span class="head" {...tip('Mine', null, `${short(plan.from)} + uncommitted changes`)}><span>Mine</span><span class="soft">working tree</span>{#if file?.mine === null}<span class="yk-chip">absent</span>{/if}</span>
         </div>
-        <div class="panes" bind:clientHeight={panesHeight}>
+        <div class="panes" class:covered={!lines} bind:clientHeight={panesHeight}>
             <div class="pane" bind:this={hosts.incoming}></div>
             <div class="gutter">
                 <svg width={GAP} height={panesHeight} aria-hidden="true">
@@ -382,6 +452,7 @@
                 {/each}
             </div>
             <div class="pane" bind:this={hosts.mine}></div>
+        </div>
         </div>
     </div>
 </div>
@@ -494,6 +565,60 @@
     }
     .st-D {
         color: var(--yk-danger);
+    }
+    .st-R {
+        color: var(--yk-info);
+    }
+    .hidden {
+        display: none !important;
+    }
+    /* The merge editor stays laid out under a file taken whole, so that it is ready, at its size, for the next. */
+    .stage {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+    }
+    .covered {
+        visibility: hidden;
+    }
+    .whole {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        display: flex;
+        flex-direction: column;
+        background: var(--yk-surface);
+    }
+    .whole-head {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 8px 12px;
+        border-bottom: 1px solid var(--yk-line);
+        font-size: var(--yk-font-size-xs);
+    }
+    .whole-head .head {
+        flex: none;
+        padding: 0;
+    }
+    .choice {
+        display: inline-flex;
+        gap: 6px;
+    }
+    .whole-body {
+        flex: 1;
+        min-height: 0;
+    }
+    .whole-blob {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        color: var(--yk-soft);
     }
     .nums {
         font-family: var(--yk-font-family-mono);
