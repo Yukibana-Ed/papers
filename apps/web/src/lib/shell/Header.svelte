@@ -17,7 +17,15 @@
         onGoTo,
         onPalette,
         onShowReview,
-    }: { session: Session; onOpenFile: (f: string) => void; onGoTo: (file: string, line: number, column: number) => void; onPalette: () => void; onShowReview: () => void } = $props();
+        contentOrigin,
+    }: {
+        session: Session;
+        onOpenFile: (f: string) => void;
+        onGoTo: (file: string, line: number, column: number) => void;
+        onPalette: () => void;
+        onShowReview: () => void;
+        contentOrigin: string;
+    } = $props();
 </script>
 
 <header class="bar">
@@ -140,6 +148,6 @@
         <CommitReview session={s} {onOpenFile} />
     {/if}
     {#if s.mergeOpen && s.merge}
-        <MergeWindow session={s} plan={s.merge} />
+        <MergeWindow session={s} plan={s.merge} {contentOrigin} />
     {/if}
 </header>

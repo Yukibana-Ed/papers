@@ -101,7 +101,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
             const rewrite = field(b, 'rewrite');
             const head = history(repo, repo.head)[typeof rewrite === 'number' ? rewrite : 0];
             const files = new Map(head?.files);
-            for (const [p, text] of Object.entries((field(b, 'files') ?? {}) as Record<string, string>)) files.set(p, Buffer.from(text));
+            for (const [p, text] of Object.entries((field(b, 'files') ?? {}) as Record<string, string>))
+                files.set(p, text.startsWith('base64:') ? Buffer.from(text.slice(7), 'base64') : Buffer.from(text));
             for (const p of (field(b, 'deleted') ?? []) as string[]) files.delete(p);
             const text = (k: string, otherwise: string): string => {
                 const v = field(b, k);

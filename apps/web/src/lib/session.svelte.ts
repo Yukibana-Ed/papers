@@ -711,6 +711,12 @@ export class Session {
         this.source?.setBase(files);
     }
 
+    /** The bytes of blob `sha` of the repository (a version of a file a merge shows, say): held, or read. Throws when it
+     *  cannot be read, with why. */
+    blobBytes(sha: string): Promise<Uint8Array> {
+        return this.#blob(sha);
+    }
+
     /** The bytes of blob `sha`: held, or read from the repository. */
     async #blob(sha: string): Promise<Uint8Array> {
         const held = this.#bytes.get(sha);

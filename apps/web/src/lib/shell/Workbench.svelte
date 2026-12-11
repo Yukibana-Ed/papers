@@ -826,6 +826,7 @@
             s.commentFilter = 'github';
             s.panel = 'comments';
         }}
+        {contentOrigin}
     />
 
     <nav class="rail" aria-label="Panels">
