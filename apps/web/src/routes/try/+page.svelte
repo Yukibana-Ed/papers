@@ -53,5 +53,5 @@
 <svelte:head><title>{pending?.name ?? 'New paper'} · Yukibana Papers</title></svelte:head>
 
 {#if session}
-    <Workbench {session} contentOrigin={data.contentOrigin} />
+    <Workbench {session} contentOrigin={data.contentOrigin} account={null} />
 {/if}

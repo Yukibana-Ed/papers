@@ -117,6 +117,16 @@ export async function claim(login: string): Promise<void> {
     ]);
 }
 
+/** Forgets everything kept, for signing out: the next person in this browser starts from nothing. */
+export async function forget(): Promise<void> {
+    await run([BLOBS, USE, TREES, META], 'readwrite', tx => [
+        tx.objectStore(BLOBS).clear(),
+        tx.objectStore(USE).clear(),
+        tx.objectStore(TREES).clear(),
+        tx.objectStore(META).clear(),
+    ]);
+}
+
 /** Brings what is kept within its budget: once blobs are over `BLOB_BUDGET` bytes, those used longest ago go until
  *  `BLOB_AFTER_SWEEP` are left; file lists used longest ago go until `TREE_BUDGET` are left. */
 export async function sweep(): Promise<void> {

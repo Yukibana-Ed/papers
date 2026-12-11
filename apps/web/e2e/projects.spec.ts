@@ -102,3 +102,15 @@ test('many repositories: the pages after the first are asked at once, and the ne
     await expect(rows).toHaveCount(250);
     await expect(rows.nth(0)).toContainText('big/r249');
 });
+
+test('sign out from the account menu: the session cookie goes, and what this browser kept of GitHub with it', async ({ page }) => {
+    await signedIn(page, 'ada', API);
+    await page.goto('/');
+    await expect(page.locator('.projects .row')).toHaveCount(4);
+    expect(await page.evaluate(() => Object.keys(localStorage).some(k => k.startsWith('yukibana-papers/projects/')))).toBe(true);
+    await page.getByRole('button', { name: 'ada' }).first().click();
+    await page.getByRole('menuitem', { name: 'Sign out' }).click();
+    await expect(page.getByRole('link', { name: 'Sign in with GitHub' })).toBeVisible();
+    expect((await page.context().cookies()).some(c => c.name === 'yk_session')).toBe(false);
+    expect(await page.evaluate(() => Object.keys(localStorage).some(k => k.startsWith('yukibana-papers/projects/')))).toBe(false);
+});

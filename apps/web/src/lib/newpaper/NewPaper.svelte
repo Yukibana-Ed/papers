@@ -25,6 +25,7 @@
     import { onMount } from 'svelte';
     import { githubToken, session as githubSession, SignInNeeded, type Viewer } from '#lib/github/token.ts';
     import { ownInstallation, writableRepos, type RepoSummary } from '#lib/github/repos.ts';
+    import AccountButton from '#lib/account/AccountButton.svelte';
     import Icon from '#lib/ui/Icon.svelte';
     import TooltipLayer from '#lib/ui/TooltipLayer.svelte';
     import { tip } from '#lib/ui/tooltip.ts';
@@ -272,6 +273,7 @@
             <button type="button" aria-pressed={source === 'templates'} onclick={() => (source = 'templates')} {...tip('Templates', null, 'the gallery, Typst Universe and TeX Live')}>Templates</button>
             <button type="button" aria-pressed={source === 'import'} onclick={() => (source = 'import')} {...tip('Import', null, 'a folder, a .zip or a GitHub repository')}>Import</button>
         </div>
+        {#if me}<AccountButton login={me.login} name={me.name} />{/if}
     </header>
 
     <main class="np-body">

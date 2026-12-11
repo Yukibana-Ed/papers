@@ -42,6 +42,7 @@
     let progress = $state<{ done: number; total: number } | null>(null);
     let failure = $state<string | null>(null);
     let session = $state<Session | null>(null);
+    let account = $state<Viewer | null>(null);
     /** The client the session runs on: the room's, or one of no room while the room cannot be reached. */
     let room: RoomClient | null = null;
     /** The room's client: it keeps trying to connect for as long as the page is open. */
@@ -372,6 +373,7 @@
                 await claim(me.login);
                 const p = await loadProject(owner, repo, branch ?? ref.branch, (done, total) => (progress = { done, total }), blobs);
                 if (cancelled) return;
+                account = me;
                 branchName = p.branch;
                 remote = p.commit;
                 // Where the branch is on GitHub, asked every 30 s and when the page comes back: what moved it is
@@ -671,7 +673,7 @@
 {#if session}
     <!-- A session that moves to the room is another session: the workbench starts again on it. -->
     {#key session}
-        <Workbench {session} {contentOrigin} room={roomState} />
+        <Workbench {session} {contentOrigin} room={roomState} {account} />
     {/key}
 {:else}
     <main class="loading">

@@ -21,6 +21,7 @@
     import PageField from '#lib/preview/PageField.svelte';
     import ZoomField from '#lib/preview/ZoomField.svelte';
     import type { RoomClient } from '#lib/room/client.ts';
+    import type { Viewer } from '#lib/github/token.ts';
     import type { Session } from '#lib/session.svelte.ts';
     import Icon from '#lib/ui/Icon.svelte';
     import type { IconName } from '#lib/ui/icons.ts';
@@ -35,7 +36,12 @@
     import Palette from './Palette.svelte';
 
     /** The editor: header, rail and panels, source, preview. */
-    let { session: s, contentOrigin, room = null }: { session: Session; contentOrigin: string; room?: RoomClient | null } = $props();
+    let {
+        session: s,
+        contentOrigin,
+        room = null,
+        account,
+    }: { session: Session; contentOrigin: string; room?: RoomClient | null; account: Viewer | null } = $props();
 
     let host = $state<HTMLDivElement | null>(null);
     let dockEl = $state<HTMLDivElement | null>(null);
@@ -827,6 +833,7 @@
             s.panel = 'comments';
         }}
         {contentOrigin}
+        {account}
     />
 
     <nav class="rail" aria-label="Panels">

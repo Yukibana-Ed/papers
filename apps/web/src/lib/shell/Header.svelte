@@ -1,4 +1,6 @@
 <script lang="ts">
+    import AccountButton from '#lib/account/AccountButton.svelte';
+    import type { Viewer } from '#lib/github/token.ts';
     import CommitReview from '#lib/review/CommitReview.svelte';
     import MergeWindow from '#lib/merge/MergeWindow.svelte';
     import { dialogFocus } from '#lib/ui/focus.ts';
@@ -18,6 +20,7 @@
         onPalette,
         onShowReview,
         contentOrigin,
+        account,
     }: {
         session: Session;
         onOpenFile: (f: string) => void;
@@ -25,6 +28,8 @@
         onPalette: () => void;
         onShowReview: () => void;
         contentOrigin: string;
+        /** Who is signed in, for the account menu; null in the demo. */
+        account: Viewer | null;
     } = $props();
 </script>
 
@@ -143,6 +148,7 @@
     <button type="button" class="yk-icon-btn" onclick={onPalette} {...tip('Commands', 'Ctrl+K')}>
         <Icon name="command" />
     </button>
+    {#if account}<AccountButton login={account.login} name={account.name} />{/if}
 
     {#if s.popover === 'commit'}
         <CommitReview session={s} {onOpenFile} />

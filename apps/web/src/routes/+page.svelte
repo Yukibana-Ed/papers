@@ -1,4 +1,5 @@
 <script lang="ts">
+    import AccountButton from '#lib/account/AccountButton.svelte';
     import MyProjects from '#lib/home/MyProjects.svelte';
     import type { PageProps } from './$types';
 
@@ -6,6 +7,7 @@
 </script>
 
 <main class="home">
+    {#if data.me}<div class="me"><AccountButton login={data.me.login} name={data.me.name} /></div>{/if}
     <img src="/logo.svg" alt="" width="44" height="44" />
     <h1>Yukibana Papers</h1>
     <p class="tagline">LaTeX and Typst papers in your GitHub repository, written together.</p>
@@ -25,7 +27,13 @@
 </main>
 
 <style>
+    .me {
+        position: absolute;
+        top: 12px;
+        right: 16px;
+    }
     .home {
+        position: relative;
         display: grid;
         place-content: center;
         justify-items: center;
