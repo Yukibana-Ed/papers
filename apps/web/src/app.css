@@ -74,6 +74,23 @@ button {
     letter-spacing: -0.01em;
     margin-left: 4px;
 }
+/* The branch moved on GitHub: the update button, in the colour of incoming changes. */
+.bar .update {
+    color: var(--yk-info);
+    width: 26px;
+    height: 26px;
+}
+.bar .update[data-merging] {
+    background: oklch(from var(--yk-info) l c h / 0.12);
+}
+.bar .update.busy {
+    animation: yk-update-wait 1s var(--yk-motion-ease) infinite alternate;
+}
+@keyframes yk-update-wait {
+    to {
+        opacity: 0.4;
+    }
+}
 .chip-btn {
     display: inline-flex;
     align-items: center;
