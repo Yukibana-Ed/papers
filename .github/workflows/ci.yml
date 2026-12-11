@@ -133,7 +133,7 @@ jobs:
           pnpm --filter @yukibana/papers-cli run build
           node packages/cli/lib/index.js doctor .
 
-  # The core flows in Chromium against the built app and content Workers (wrangler dev, workerd): typing in the
+  # The core flows in Chromium, and a smoke test in Firefox, against the built app and content Workers (wrangler dev, workerd): typing in the
   # editor, a comment typed and sent, the theme switch, tooltips at every edge, the new-paper dialog.
   e2e:
     name: Browser tests
@@ -154,9 +154,9 @@ jobs:
       - name: Build
         run: pnpm --filter @yukibana/papers-web --filter @yukibana/papers-content run build
 
-      - name: Install Chromium
+      - name: Install Chromium and Firefox
         working-directory: apps/web
-        run: pnpm exec playwright install --with-deps chromium
+        run: pnpm exec playwright install --with-deps chromium firefox
 
       # The engine and TeX Live come from the deployed content origin (ASSETS_FALLBACK in playwright.config.ts) into the
       # local Worker's cache, kept between runs; a new engine release or snapshot (wrangler.jsonc) starts it afresh.

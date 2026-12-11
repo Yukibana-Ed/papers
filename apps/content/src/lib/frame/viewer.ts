@@ -1,9 +1,18 @@
-import { getDocument, GlobalWorkerOptions, PDFWorker, TextLayer, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from 'pdfjs-dist';
+import {
+    getDocument,
+    GlobalWorkerOptions,
+    PDFWorker,
+    TextLayer,
+    type PDFDocumentLoadingTask,
+    type PDFDocumentProxy,
+    type PDFPageProxy,
+    type RenderTask,
+} from 'pdfjs-dist/legacy/build/pdf.mjs';
 // Vite's `?url` import: the worker's own URL, emitted as an asset. The import plugin cannot see Vite's default export.
 // oxlint-disable-next-line import/default
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 // oxlint-disable-next-line import/default
-import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?url';
+import rendererUrl from 'pdfjs-dist/legacy/build/pdf.renderer.min.mjs?url';
 import { MAX_SCALE, MIN_SCALE, type PreviewMark, type PreviewPresence, type SourceLines, type SourcePoint, type ViewportRect, type Zoom } from '@yukibana/papers-frame-protocol';
 import { charBoxes, pageGlyphs } from '#lib/glyphs.ts';
 import { extendByWord, wordBeside } from '#lib/word-motion.ts';
@@ -32,6 +41,8 @@ import { LinkPreviews } from './link-preview.ts';
 import type { PageText, SourceMap } from '#lib/sourcemap.ts';
 import type { PageBox } from '@yukibana/papers-tex';
 
+// PDF.js's legacy build: the modern one calls JavaScript added in late 2025 (Map's getOrInsertComputed) unchecked, and
+// a browser without it draws pages with no text. The lint config keeps the modern build out; e2e/smoke.spec.ts checks.
 GlobalWorkerOptions.workerSrc = workerUrl;
 // PDF.js draws pages in a worker of its own where the browser has OffscreenCanvas (else on the main thread), so that
 // drawing does not hold up the frames of a zoom or a scroll.
