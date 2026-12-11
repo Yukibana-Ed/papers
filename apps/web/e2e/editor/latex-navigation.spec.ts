@@ -62,7 +62,10 @@ test.describe('LaTeX navigation', () => {
         const line = page.locator('.view-line', { hasText: '\\input{sections/method}' });
         await expect(line).toBeVisible();
         // The link is the path: the middle of `\input{sections/method}` is in it.
-        const box = await line.locator(':scope > span').boundingBox();
+        // The line is drawn again as the editor settles: its box is the one it has once it stays.
+        const seen: { box: { x: number; y: number; width: number; height: number } | null } = { box: null };
+        await expect.poll(async () => (seen.box = await line.locator(':scope > span').boundingBox()) !== null).toBe(true);
+        const box = seen.box;
         if (!box) throw new Error('no line box');
         const x = box.x + (box.width * 14) / '\\input{sections/method}'.length;
         await page.mouse.move(x, box.y + box.height / 2);

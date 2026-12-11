@@ -24,7 +24,7 @@
 
 use super::Server;
 use crate::analyze::{MarkKind, Ns};
-use crate::aux::AuxLabel;
+use crate::aux_file::AuxLabel;
 use std::collections::{HashMap, HashSet};
 
 impl<H: crate::host::Host> Server<H> {
@@ -80,7 +80,7 @@ impl<H: crate::host::Host> Server<H> {
     pub(super) fn aux_only_labels(&self, prefix: &str, seen: &HashSet<&str>) -> Vec<(String, String)> {
         let Some((aux, compiled)) = self.oracle.aux.as_ref().and_then(|a| Some((a, a.compiled.as_ref()?))) else { return vec![] };
         let mut v: Vec<(String, String)> = aux.labels.iter().filter(|(n, _)| n.starts_with(prefix) && !seen.contains(n.as_str()) && !compiled.labels.contains(*n)).map(|(n, l)| {
-            let kind = crate::aux::display(&AuxLabel { number: String::new(), ..l.clone() });
+            let kind = crate::aux_file::display(&AuxLabel { number: String::new(), ..l.clone() });
             let what = [kind.trim(), l.title.as_str()].iter().filter(|x| !x.is_empty()).cloned().collect::<Vec<_>>().join(" · ");
             (n[prefix.len()..].to_string(), what)
         }).collect();
@@ -90,7 +90,7 @@ impl<H: crate::host::Host> Server<H> {
 
     /// The label's number in the last compile, when the structure compiled is the structure now.
     pub(super) fn label_number(&mut self, name: &str) -> Option<String> {
-        self.current()?.labels.get(name).map(crate::aux::display)
+        self.current()?.labels.get(name).map(crate::aux_file::display)
     }
 
     /// The last compile defined `name` in `ns`, whether the source does or not.
@@ -118,7 +118,7 @@ impl<H: crate::host::Host> Server<H> {
     #[cfg(test)]
     pub fn aux_compiled_now(&mut self, aux: &str, log: &str) -> Vec<serde_json::Value> {
         let compiled = self.compiled_now();
-        self.oracle.aux = Some(Aux { labels: crate::aux::parse(aux).0, warned: warned(log), compiled });
+        self.oracle.aux = Some(Aux { labels: crate::aux_file::parse(aux).0, warned: warned(log), compiled });
         self.index = None;
         self.published.clear();
         self.publish();

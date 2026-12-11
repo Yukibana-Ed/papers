@@ -11,7 +11,8 @@ pub mod lsp;
 pub mod paths;
 pub mod labels;
 pub mod names;
-pub mod aux;
+/// Named so because `aux` is a name Windows reserves for a device: a file `aux.rs` cannot be checked out there.
+pub mod aux_file;
 pub mod bib;
 pub mod cite;
 pub mod outline;
