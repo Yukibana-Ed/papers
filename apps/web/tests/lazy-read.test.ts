@@ -53,8 +53,6 @@ function session(): { s: Session; sync: () => void; openText: ReturnType<typeof 
         settled: vi.fn(),
         openText,
         remember: vi.fn(),
-        prepareMerge: vi.fn(),
-        applyMerge: vi.fn(),
     };
     s.backend = backend;
     return { s, sync, openText };
