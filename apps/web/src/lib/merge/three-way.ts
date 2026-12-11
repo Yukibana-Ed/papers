@@ -67,7 +67,6 @@ export class ThreeWay {
     /** Set while an edit made here is applied: its result is known, so the change listener leaves the changes be. */
     private planned: { changes: Change[]; whole: Side | null } | null = null;
     /** Whether the result's text changed for `planned`. */
-    private plannedTaken = false;
     private syncing = false;
     private frame = 0;
     /** The frame that moves to a newly shown file's first change. */
@@ -169,7 +168,6 @@ export class ThreeWay {
                     if (this.planned) {
                         f.changes = this.planned.changes;
                         f.whole = this.planned.whole;
-                        this.plannedTaken = true;
                         v.undone.length = 0;
                     } else if (known) {
                         // Undo or redo: the changes as they were at that version.
@@ -312,8 +310,10 @@ export class ThreeWay {
         const v = this.view;
         if (!v) return;
         const m = v.models.result;
+        const f = this.file;
+        const before = f ? { changes: f.changes, whole: f.whole } : null;
+        const version = m.getAlternativeVersionId();
         this.planned = after;
-        this.plannedTaken = false;
         try {
             m.pushStackElement();
             for (const e of edits) m.pushEditOperations([], [lineOperation(m, e)], () => null);
@@ -321,12 +321,12 @@ export class ThreeWay {
         } finally {
             this.planned = null;
         }
-        // Edits that leave the text as it was (taking a side that reads as the result does) still decide.
-        const f = this.file;
-        if (!this.plannedTaken && f) {
-            f.changes = after.changes;
-            f.whole = after.whole;
-            this.decorate();
+        // Edits that leave the text as it was (taking a side that reads as the result does) still decide, as a step
+        // of its own, as Ignore is.
+        if (m.getAlternativeVersionId() === version && before) {
+            v.done.push({ at: version, before, after });
+            v.undone.length = 0;
+            this.decide(after);
         }
         this.editors.result.focus();
     }

@@ -92,8 +92,8 @@
         };
     });
 
-    /** The two sides of the open file when it is not text: each side's bytes once read, or why they were not. */
-    type Preview = { readonly bytes?: Uint8Array; readonly why?: string } | null;
+    /** A side of the open file when it is not text: absent from that side, being read, read, or why it was not. */
+    type Preview = 'absent' | 'loading' | { readonly bytes: Uint8Array; readonly why: undefined } | { readonly bytes: undefined; readonly why: string };
     let previews = $state.raw<{ readonly path: string; readonly incoming: Preview; readonly mine: Preview } | null>(null);
     $effect(() => {
         const f = file;
@@ -101,12 +101,12 @@
         const path = f.path;
         const load = (sha: string | null): Promise<Preview> =>
             sha === null
-                ? Promise.resolve(null)
+                ? Promise.resolve('absent')
                 : s.blobBytes(sha).then(
-                      (bytes) => ({ bytes }),
-                      (e: unknown) => ({ why: e instanceof Error && e.message !== '' ? e.message : 'GitHub did not give it' }),
+                      (bytes) => ({ bytes, why: undefined }),
+                      (e: unknown) => ({ bytes: undefined, why: e instanceof Error && e.message !== '' ? e.message : 'GitHub did not give it' }),
                   );
-        previews = { path, incoming: f.incoming === null ? null : {}, mine: f.mine === null ? null : {} };
+        previews = { path, incoming: f.incoming === null ? 'absent' : 'loading', mine: f.mine === null ? 'absent' : 'loading' };
         void Promise.all([load(f.incoming), load(f.mine)]).then(([incoming, mine]) => {
             if (previews?.path === path) previews = { path, incoming, mine };
         });
@@ -408,11 +408,11 @@
                     {#each ['incoming', 'mine'] as const as at (at)}
                         {@const p = previews?.path === f.path ? previews[at] : undefined}
                         <div class="whole-side" class:taken={f.whole === at} data-side={at}>
-                            {#if p === null}
+                            {#if p === 'absent'}
                                 <div class="whole-blob"><span class="yk-chip">{at === 'incoming' ? 'deleted' : 'absent'}</span></div>
                             {:else if p !== undefined}
                                 {#key `${f.path}\0${at}`}
-                                    <BytesView bytes={p.bytes} {name} why={p.why} dark={s.dark} {contentOrigin} />
+                                    <BytesView bytes={p === 'loading' ? undefined : p.bytes} {name} why={p === 'loading' ? undefined : p.why} dark={s.dark} {contentOrigin} />
                                 {/key}
                             {/if}
                         </div>

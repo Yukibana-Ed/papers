@@ -167,6 +167,11 @@ describe('MergeFile', () => {
         byChange.changes = take(byChange.changes, 0, 'incoming', byChange.lines)?.changes ?? [];
         byChange.result = '';
         expect(byChange.resolvedText()).toBeNull();
+        // A file added on GitHub whose lines are left out: it stays out.
+        const left = new MergeFile({ path: 'n.tex', from: null, binary: false, base: null, incoming: 'n\n', mine: null });
+        left.changes = ignore(left.changes, 0, 'incoming');
+        expect(left.done).toBe(true);
+        expect(left.resolvedText()).toBeNull();
     });
 });
 

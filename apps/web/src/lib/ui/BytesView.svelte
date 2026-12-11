@@ -12,10 +12,10 @@
     let {
         bytes,
         name,
-        why = undefined,
+        why,
         dark,
         contentOrigin,
-    }: { bytes: Uint8Array | undefined; name: string; why?: string | undefined; dark: boolean; contentOrigin: string } = $props();
+    }: { bytes: Uint8Array | undefined; name: string; why: string | undefined; dark: boolean; contentOrigin: string } = $props();
 
     let frame: HTMLIFrameElement | undefined = $state();
     let client: FrameClient | null = null;
@@ -76,7 +76,7 @@
             <Icon name="files" size={32} />
             <span class="bv-name">{name}</span>
             {#if bytes !== undefined}<span class="bv-size">{size(bytes.length)}</span>{/if}
-            {#if why !== undefined}<span class="bv-why" {...tip('Not loaded', null, why)}><Icon name="warning" size={14} /></span>{/if}
+            {#if why !== undefined}<button type="button" class="yk-icon-btn bv-why" aria-label="Not loaded: {why}" {...tip('Not loaded', null, why)}><Icon name="warning" size={14} /></button>{/if}
             {#if bytes !== undefined}
                 <button type="button" class="yk-btn yk-btn--secondary" onclick={() => saveFile(bytes, name)} {...tip('Download')}>
                     <Icon name="download" size={14} />Download

@@ -3,7 +3,7 @@ import { place, type Side } from './place.ts';
 
 /** An attachment for a manual popover opened from `anchor` (a menu, a picker): shows it in the top layer on `prefer`'s
  *  side of the anchor, inside the viewport (`place`). The arrow keys along `axis` move the focus among its own items
- *  (its child buttons; a nested popup's are its own), Home and End to the ends. It asks to close (`onClose`) on Escape
+ *  (its child buttons and menu items; a nested popup's are its own), Home and End to the ends. It asks to close (`onClose`) on Escape
  *  (handled here: a popup nested in it closes alone), on Tab, on a press outside it and the anchor, and when the window
  *  loses focus or resizes. Pair it with `dialogFocus` to move the focus in and back. */
 export function popup(anchor: HTMLElement, prefer: Side, onClose: () => void, axis: 'block' | 'inline' = 'block'): Attachment<HTMLElement> {
@@ -24,7 +24,7 @@ export function popup(anchor: HTMLElement, prefer: Side, onClose: () => void, ax
                 return;
             }
             if (e.key === 'Tab') return onClose();
-            const items = [...el.querySelectorAll<HTMLElement>(':scope > button:not([disabled])')];
+            const items = [...el.querySelectorAll<HTMLElement>(':scope > :is(button, [role=menuitem]):not([disabled])')];
             const i = items.findIndex(x => x === document.activeElement);
             if (i < 0) return;
             const to = e.key === next ? i + 1 : e.key === prev ? i - 1 : e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1 : null;

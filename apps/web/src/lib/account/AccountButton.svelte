@@ -13,6 +13,8 @@
     const user = $derived(githubUser(login, name));
     let btn = $state<HTMLButtonElement>();
     let form = $state<HTMLFormElement>();
+    /** The form's id: it stays when the menu closes, so a sign out under way is not lost with it. */
+    const formId = `sign-out-${Math.random().toString(36).slice(2)}`;
     let open = $state(false);
     let leaving = $state(false);
 
@@ -22,7 +24,8 @@
         leaving = true;
         await forget();
         try {
-            for (const key of Object.keys(localStorage)) if (key.startsWith('yukibana-papers/projects/')) localStorage.removeItem(key);
+            // The project list and each project's closed folders: names of repositories.
+            for (const key of Object.keys(localStorage)) if (key.startsWith('yukibana-papers/projects/') || key.startsWith('papers.folders.')) localStorage.removeItem(key);
         } catch {
             // Storage switched off: nothing was kept.
         }
@@ -42,14 +45,13 @@
             <span class="muted">@{login}</span>
         </a>
         <div class="pop-sep"></div>
-        <form method="POST" action="/auth/logout" bind:this={form} onsubmit={(e) => void signOut(e)}>
-            <button type="submit" class="row-btn" role="menuitem" disabled={leaving}>
-                <Icon name="signout" size={14} />
-                Sign out
-            </button>
-        </form>
+        <button type="submit" form={formId} class="row-btn" role="menuitem" disabled={leaving}>
+            <Icon name="signout" size={14} />
+            Sign out
+        </button>
     </div>
 {/if}
+<form id={formId} method="POST" action="/auth/logout" hidden bind:this={form} onsubmit={(e) => void signOut(e)}></form>
 
 <style>
     .account {

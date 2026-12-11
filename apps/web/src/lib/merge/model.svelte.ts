@@ -74,7 +74,10 @@ export class MergeFile {
      *  left empty with a side that lacks it taken. */
     resolvedText(): string | null {
         if (this.whole !== null && this[this.whole] === null) return null;
-        const gone = (side: Side): boolean => this[side] === null && this.changes.some(c => c.sides[side] === 'applied');
+        // A side that lacks the file is taken when its part of a change is, or when the other side's is left out.
+        const gone = (side: Side): boolean =>
+            this[side] === null &&
+            this.changes.some(c => c.sides[side] === 'applied' || (c.sides[side] === 'none' && c.sides[side === 'mine' ? 'incoming' : 'mine'] === 'ignored'));
         if (this.result === '' && (gone('incoming') || gone('mine'))) return null;
         return this.result;
     }
