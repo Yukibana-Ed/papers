@@ -1,0 +1,47 @@
+[package]
+name = "cleveref"
+[cmd.cref]
+args = "s m:label-ref"
+pure = true
+[cmd.Cref]
+args = "s m:label-ref"
+pure = true
+[cmd.crefrange]
+args = "s m:label-ref m:label-ref"
+pure = true
+[cmd.Crefrange]
+args = "s m:label-ref m:label-ref"
+pure = true
+[cmd.labelcref]
+args = "m:label-ref"
+pure = true
+[cmd.cpageref]
+args = "s m:label-ref"
+pure = true
+[cmd.Cpageref]
+args = "s m:label-ref"
+pure = true
+[cmd.cpagerefrange]
+args = "s m:label-ref m:label-ref"
+pure = true
+[cmd.Cpagerefrange]
+args = "s m:label-ref m:label-ref"
+pure = true
+[cmd.labelcpageref]
+args = "m:label-ref"
+pure = true
+[cmd.namecref]
+args = "m:label-ref"
+pure = true
+[cmd.nameCref]
+args = "m:label-ref"
+pure = true
+[cmd.lcnamecref]
+args = "m:label-ref"
+pure = true
+[cmd.namecrefs]
+args = "m:label-ref"
+pure = true
+[cmd.label]
+args = "o m:label-def"
+pure = true

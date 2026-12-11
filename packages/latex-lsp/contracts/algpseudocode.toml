@@ -1,0 +1,6 @@
+# What exists only inside algorithmic is the engine's answer (oracle/envprobe.sh article
+# algpseudocode, variant 10, with an \item): no public name (\State and the rest are defined at load).
+[package]
+name = "algpseudocode"
+[env.algorithmic]
+closed = true

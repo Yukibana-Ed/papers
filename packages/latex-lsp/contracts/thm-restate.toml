@@ -1,0 +1,9 @@
+# thm-restate: \begin{restatable}[opt]{env}{name} defines \name globally, which restates the theorem.
+[package]
+name = "thm-restate"
+[env.restatable]
+args = "o m m"
+effect = ["name #3 global=1"]
+[env."restatable*"]
+args = "o m m"
+effect = ["name #3 global=1"]

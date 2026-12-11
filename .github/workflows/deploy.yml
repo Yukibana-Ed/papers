@@ -90,6 +90,20 @@ jobs:
             pnpm exec wrangler r2 bucket create yukibana-papers-assets
           fi
 
+      # The LaTeX language server of this commit, into the bucket before the content origin that asks for it by the
+      # name of its sources (apps/content/scripts/latex-lsp.ts).
+      - name: Build the LaTeX language server
+        run: |
+          (cd packages/latex-lsp && rustup toolchain install)
+          node apps/content/scripts/latex-lsp.ts build apps/content/.engine/latex-lsp
+
+      - name: Upload the LaTeX language server
+        working-directory: apps/content
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/latex-lsp.ts upload .engine/latex-lsp
+
       # The rooms first: the app binds their Durable Object class by script name, and a new app may expect a new room.
       - name: Deploy the rooms
         working-directory: apps/room

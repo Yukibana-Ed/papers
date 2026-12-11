@@ -1,0 +1,35 @@
+[package]
+name = "hyperref"
+complete = true
+closed_keys = ["Hyp"]
+options = "Hyp"
+[cmd.hypersetup]
+args = "m:keys=Hyp"
+pure = true
+[cmd.href]
+args = "o m:verbatim m:text"
+pure = true
+[cmd.url]
+args = "v"
+pure = true
+[cmd.nolinkurl]
+args = "m:verbatim"
+pure = true
+[cmd.ref]
+args = "s m:label-ref"
+pure = true
+[cmd.pageref]
+args = "s m:label-ref"
+pure = true
+[cmd.autoref]
+args = "s m:label-ref"
+pure = true
+[cmd.nameref]
+args = "s m:label-ref"
+pure = true
+[cmd.texorpdfstring]
+args = "m:text m:text"
+pure = true
+[cmd.hyperref]
+args = "o:label-ref m:text"
+pure = true

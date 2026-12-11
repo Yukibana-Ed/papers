@@ -134,9 +134,9 @@ export type AppMessage =
      *  rendered again as it changes; `reveal`, `centre?` and clicks then concern it. */
     | { readonly type: 'markdown'; readonly file: string | null };
 
-/** The language servers the frame can run. They read user content, so they run on the content origin; the editor, on
- *  the app's, talks to them through the frame. */
-export type LanguageServer = 'tinymist';
+/** The language servers the frame can run: tinymist for Typst, ours for LaTeX (packages/latex-lsp). They read user
+ *  content, so they run on the content origin; the editor, on the app's, talks to them through the frame. */
+export type LanguageServer = 'tinymist' | 'latex';
 
 /** A box in a window's viewport, in CSS pixels. */
 export interface ViewportRect {
@@ -373,9 +373,9 @@ function appFieldsMatch(x: Record<string, unknown>): boolean {
             );
         case 'lsp-start':
         case 'lsp-stop':
-            return oneOf(x['server'], 'tinymist');
+            return oneOf(x['server'], 'tinymist', 'latex');
         case 'lsp':
-            return oneOf(x['server'], 'tinymist') && 'message' in x;
+            return oneOf(x['server'], 'tinymist', 'latex') && 'message' in x;
         case 'retry':
         case 'print':
             return true;
@@ -439,9 +439,9 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
         case 'key':
             return isString(x['key']) && isString(x['code']) && isBool(x['ctrl']) && isBool(x['shift']) && isBool(x['alt']);
         case 'lsp':
-            return oneOf(x['server'], 'tinymist') && 'message' in x;
+            return oneOf(x['server'], 'tinymist', 'latex') && 'message' in x;
         case 'lsp-status':
-            return oneOf(x['server'], 'tinymist') && oneOf(x['status'], 'starting', 'ready', 'failed') && (x['detail'] === undefined || isString(x['detail']));
+            return oneOf(x['server'], 'tinymist', 'latex') && oneOf(x['status'], 'starting', 'ready', 'failed') && (x['detail'] === undefined || isString(x['detail']));
         default:
             return false;
     }

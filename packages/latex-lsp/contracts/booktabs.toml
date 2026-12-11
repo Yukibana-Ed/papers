@@ -1,0 +1,14 @@
+[package]
+name = "booktabs"
+[cmd.toprule]
+args = "o"
+pure = true
+[cmd.midrule]
+args = "o"
+pure = true
+[cmd.bottomrule]
+args = "o"
+pure = true
+[cmd.cmidrule]
+args = "o d() m"
+pure = true

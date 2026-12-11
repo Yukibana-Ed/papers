@@ -2,9 +2,8 @@ import type { editor as Editor, IDisposable, IPosition, languages } from 'monaco
 import type { ViewportRect } from '@yukibana/papers-frame-protocol';
 import type { Anchor, Cursor, Lines, PlacedSuggestion, Presence, Suggestion, TextRange, Thread, User } from '#lib/model/types.ts';
 import type * as Y from 'yjs';
-import { applyTheme, followPageTheme, languageOf, modelUri, monaco, remeasureWhenFontsLoad } from './monaco.ts';
-import { LatexIndex, complete, type Offer } from '#lib/latex/complete.ts';
-import { definition, nameAt, references, rename, validName, type Place } from '#lib/latex/navigate.ts';
+import { PROJECT_ROOT_URI, applyTheme, followPageTheme, languageOf, modelUri, monaco, remeasureWhenFontsLoad } from './monaco.ts';
+import { nameAt, references, rename, validName, type Place } from '#lib/latex/navigate.ts';
 import { FileSuggestions } from './suggestions.ts';
 import { TextBinding } from './y-binding.ts';
 
@@ -26,8 +25,8 @@ export interface SourceEditorEvents {
     suggestions(list: readonly PlacedSuggestion[]): void;
     /** Where the selection's comment button goes, in pixels from the editor's top; null hides it. */
     selectionButton(top: number | null): void;
-    /** Go to definition (or a reference) leads to another file: show it at this position. */
-    open(file: string, line: number, col: number): void;
+    /** Go to definition, a reference or a link leads to another file: show it, at this position if given. */
+    open(file: string, line?: number, col?: number): void;
     /** The pointer, at `x` in the window, is on the text of these threads (smallest anchor first), on the line box `at`;
      *  or on none (`ids` empty, `at` null). */
     hoverThreads(ids: readonly string[], at: ViewportRect | null, x?: number): void;
@@ -166,30 +165,36 @@ export class SourceEditor {
         e.addCommand(K.CtrlCmd | K.Shift | C.KeyZ, () => shown()?.redo(), 'ykSuggesting');
         this.stopRemeasure = remeasureWhenFontsLoad();
         this.stopTheme = followPageTheme();
-        this.disposables.push(this.latexCompletion(), ...this.latexNavigation(), this.opener());
+        this.disposables.push(...this.latexNavigation(), this.opener());
     }
 
-    /** The project's LaTeX facts, for completion: each file parsed again only when its model changed. */
-    private readonly latex = new LatexIndex();
-    private readonly latexSeen = new Map<string, number>();
+    /** Every path of the project, binary files included, for links to files that have no model. */
+    private projectPaths = new Set<string>();
 
     /** Whether typing changes the text: off for someone with read access. Text still changes as others edit it. */
     setReadOnly(on: boolean): void {
         this.ed.updateOptions({ readOnly: on });
     }
 
-    /** Every path of the project, binary files included, for the paths that LaTeX completion offers. */
+    /** Every path of the project, binary files included: a link may lead to any of them. */
     setProjectPaths(paths: readonly string[]): void {
-        this.latex.setPaths(paths);
+        this.projectPaths = new Set(paths);
     }
 
-    /** Lets Monaco's own navigation (go to definition, a reference picked in the peek view) lead to another file of
-     *  the project, through the workbench, so its tab opens too. */
+    /** Lets Monaco's own navigation (go to definition, a reference picked in the peek view, a document link followed)
+     *  lead to another file of the project, through the workbench, so its tab opens too; a file without a model (an
+     *  image) as well. */
     private opener(): IDisposable {
         return monaco.editor.registerEditorOpener({
             openCodeEditor: (_source, resource, at) => {
+                const root = `${monaco.Uri.parse(PROJECT_ROOT_URI).path}/`;
+                const path = resource.scheme === 'file' && resource.path.startsWith(root) ? resource.path.slice(root.length) : null;
                 const file = [...this.models].find(([, m]) => m.uri.toString() === resource.toString())?.[0];
-                if (file === undefined) return false;
+                if (file === undefined) {
+                    if (path === null || !this.projectPaths.has(path)) return false;
+                    this.on.open(path);
+                    return true;
+                }
                 const line = at === undefined ? 1 : 'lineNumber' in at ? at.lineNumber : at.startLineNumber;
                 const col = at === undefined ? 1 : 'column' in at ? at.column : at.startColumn;
                 this.on.open(file, line, col);
@@ -198,9 +203,10 @@ export class SourceEditor {
         });
     }
 
-    /** Go to definition, find references and rename for LaTeX and BibTeX files, from the project's text (no language
-     *  server): labels, citation keys, the project's own commands and environments, included files. A rename is
-     *  refused for someone who cannot edit and while suggesting, since it changes other files directly. */
+    /** Find references of commands and environments, and rename, for LaTeX and BibTeX files, from the project's text:
+     *  what the LaTeX language server does not do (it finds the references of labels and citation keys, and goes to
+     *  definitions). A rename is refused for someone who cannot edit and while suggesting, since it changes other files
+     *  directly. */
     private latexNavigation(): IDisposable[] {
         const texts = (): Map<string, string> => new Map([...this.models].filter(([f]) => /\.(tex|sty|cls|ltx|bib)$/.test(f)).map(([f, m]) => [f, m.getValue()]));
         const locations = (places: readonly Place[]): languages.Location[] =>
@@ -213,11 +219,12 @@ export class SourceEditor {
             return file === null ? empty : f(texts(), file, model.getOffsetAt(position));
         };
         return ['latex', 'bibtex'].flatMap(language => [
-            monaco.languages.registerDefinitionProvider(language, {
-                provideDefinition: (model, position) => at(model, position, [], (files, file, offset) => locations(definition(files, file, offset))),
-            }),
             monaco.languages.registerReferenceProvider(language, {
-                provideReferences: (model, position) => at(model, position, [], (files, file, offset) => locations(references(files, file, offset))),
+                provideReferences: (model, position) =>
+                    at(model, position, [], (files, file, offset) => {
+                        const kind = nameAt(files, file, offset)?.kind;
+                        return kind === 'command' || kind === 'environment' ? locations(references(files, file, offset)) : [];
+                    }),
             }),
             monaco.languages.registerRenameProvider(language, {
                 resolveRenameLocation: (model, position) =>
@@ -244,60 +251,6 @@ export class SourceEditor {
                     }),
             }),
         ]);
-    }
-
-    /** LaTeX completion in the editor itself, from the project's files (no language server): commands, environments,
-     *  labels, citations, packages, classes and paths, on `\`, `{` and `,`. Synchronous over the index, which only
-     *  parses files that changed since it last looked (collaborators' edits change the models too). */
-    private latexCompletion(): IDisposable {
-        const KIND: Record<Offer['kind'], languages.CompletionItemKind> = {
-            command: monaco.languages.CompletionItemKind.Function,
-            snippet: monaco.languages.CompletionItemKind.Snippet,
-            environment: monaco.languages.CompletionItemKind.Module,
-            label: monaco.languages.CompletionItemKind.Reference,
-            citation: monaco.languages.CompletionItemKind.Reference,
-            file: monaco.languages.CompletionItemKind.File,
-            package: monaco.languages.CompletionItemKind.Module,
-            class: monaco.languages.CompletionItemKind.Class,
-        };
-        return monaco.languages.registerCompletionItemProvider('latex', {
-            triggerCharacters: ['\\', '{', ','],
-            provideCompletionItems: (model, position) => {
-                const file = this.fileOf(model);
-                if (file === null) return { suggestions: [] };
-                for (const [path, m] of this.models) {
-                    const v = m.getAlternativeVersionId();
-                    if (this.latexSeen.get(path) === v) continue;
-                    this.latexSeen.set(path, v);
-                    this.latex.update(path, m.getValue());
-                }
-                const line = model.getLineContent(position.lineNumber);
-                const found = complete(line.slice(0, position.column - 1), line.slice(position.column - 1), this.latex, file);
-                if (found === null) return { suggestions: [] };
-                const range = { startLineNumber: position.lineNumber, startColumn: found.start + 1, endLineNumber: position.lineNumber, endColumn: position.column };
-                return {
-                    suggestions: found.offers.map((o, i) => ({
-                        label: o.label,
-                        // Without the backslash, which is already typed. An environment is found by its own name
-                        // too: `\item` finds `\begin{itemize}`.
-                        filterText:
-                            o.filter !== undefined
-                                ? o.filter
-                                : o.kind === 'command'
-                                  ? o.label.slice(1)
-                                  : o.kind === 'snippet'
-                                    ? `${o.label.slice(1)} ${o.label.slice(7, -1)}`
-                                    : o.label,
-                        insertText: o.insert,
-                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                        kind: KIND[o.kind],
-                        detail: o.detail,
-                        sortText: String(i).padStart(5, '0'),
-                        range,
-                    })),
-                };
-            },
-        });
     }
 
     dispose(): void {
@@ -359,8 +312,6 @@ export class SourceEditor {
         this.suggs.delete(file);
         this.deco.delete(file);
         for (const [id, d] of this.threadDeco) if (d.file === file) this.threadDeco.delete(id);
-        this.latex.remove(file);
-        this.latexSeen.delete(file);
         this.models.delete(file);
         m.dispose();
         this.reportSuggestions();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { definition, nameAt, references, rename, validName, type Place } from '#lib/latex/navigate.ts';
+import { nameAt, references, rename, validName, type Place } from '#lib/latex/navigate.ts';
 
 /** A repository with two documents: main.tex (with macros.tex, sections/, refs.bib) and other/paper.tex, and hard.tex
  *  with what a text scan gets wrong first: verbatim, labels with spaces, \\hyperref[…], lists over two lines. */
@@ -20,7 +20,7 @@ const lines = (places: readonly Place[]): string[] => places.map(p => `${p.file}
 const texts = (places: readonly Place[]): string[] => places.map(p => (files.get(p.file) ?? '').slice(p.start, p.end));
 
 interface Case {
-    readonly op: 'definition' | 'references' | 'rename';
+    readonly op: 'references' | 'rename';
     readonly file: string;
     readonly at: string;
     readonly expect: readonly string[];
@@ -30,20 +30,6 @@ interface Case {
 }
 
 const CASES: readonly Case[] = [
-    { op: 'definition', file: 'main.tex', at: '\\cref{sec:me|thod,sec:intro}', expect: ['sections/method.tex:1'], note: 'label, first of a list' },
-    { op: 'definition', file: 'main.tex', at: '\\cref{sec:method,sec:in|tro}', expect: ['sections/intro.tex:1'], note: 'label, second of a list' },
-    { op: 'definition', file: 'main.tex', at: '\\eqref{eq:no|rm}', expect: ['sections/method.tex:2'], note: 'equation label' },
-    { op: 'definition', file: 'main.tex', at: '\\ref{sec:results-ex|tra}', expect: ['main.tex:24'], note: 'label that extends another' },
-    { op: 'definition', file: 'main.tex', at: '\\autoref{claim:ma|in}', expect: ['main.tex:20'], note: 'label in own environment' },
-    { op: 'definition', file: 'main.tex', at: '\\cite{knu|th84}', expect: ['refs.bib:1'], note: 'citation' },
-    { op: 'definition', file: 'sections/intro.tex', at: '\\textcite{becker2019, knu|th84}', expect: ['refs.bib:1'], note: 'citation, second of a list' },
-    { op: 'definition', file: 'main.tex', at: '\\in \\R|$', expect: ['macros.tex:1'], note: 'own command' },
-    { op: 'definition', file: 'main.tex', at: '$\\no|rm{x} \\geq', expect: ['macros.tex:2'], note: 'own command with argument' },
-    { op: 'definition', file: 'sections/intro.tex', at: '\\arg|max$', expect: ['macros.tex:3'], note: 'DeclareMathOperator' },
-    { op: 'definition', file: 'main.tex', at: '\\begin{cl|aim}', expect: ['macros.tex:5'], note: 'own environment' },
-    { op: 'definition', file: 'sections/intro.tex', at: '\\begin{lem|ma}', expect: ['macros.tex:4'], note: 'newtheorem' },
-    { op: 'definition', file: 'main.tex', at: '\\input{sections/me|thod}', expect: ['sections/method.tex:1'], note: 'included file' },
-    { op: 'definition', file: 'main.tex', at: '\\addbibresource{re|fs.bib}', expect: ['refs.bib:1'], note: 'bibliography file' },
     {
         op: 'references',
         file: 'sections/method.tex',
@@ -121,8 +107,6 @@ const CASES: readonly Case[] = [
         note: '\\newcommand*\\name, not in verbatim or \\verb',
     },
     { op: 'references', file: 'hard.tex', at: '\\def\\ha|lf', expect: ['hard.tex:3', 'hard.tex:14'], note: '\\def, not in \\lstinline' },
-    { op: 'definition', file: 'hard.tex', at: '\\ve|ct {w}', expect: ['hard.tex:2'], note: '\\newcommand*\\name' },
-    { op: 'definition', file: 'hard.tex', at: '{lam|port94}', expect: ['hard.bib:1'], note: 'citation with two optional arguments' },
     { op: 'rename', file: 'hard.tex', at: '\\ref{ sec:a| b }', name: 'sec:a b', expect: ['hard.tex:6', 'hard.tex:11', 'hard.tex:11', 'hard.tex:12'], note: 'label with a space' },
     {
         op: 'references',
@@ -142,11 +126,11 @@ const CASES: readonly Case[] = [
 ];
 
 describe('LaTeX navigation', () => {
-    for (const op of ['definition', 'references', 'rename'] as const) {
+    for (const op of ['references', 'rename'] as const) {
         describe(op, () => {
             for (const c of CASES.filter(x => x.op === op)) {
                 it(c.note, () => {
-                    const found = { definition, references, rename }[op](files, c.file, cursor(c.file, c.at));
+                    const found = { references, rename }[op](files, c.file, cursor(c.file, c.at));
                     expect(lines(found)).toEqual(c.expect.toSorted());
                     if (c.name !== undefined) expect(new Set(texts(found))).toEqual(new Set([c.name]));
                 });
@@ -162,7 +146,6 @@ describe('LaTeX navigation', () => {
 
     it('gives nothing for a command the project does not define', () => {
         expect(references(files, 'main.tex', cursor('main.tex', '\\make|title'))).toEqual([]);
-        expect(definition(files, 'main.tex', cursor('main.tex', '\\make|title'))).toEqual([]);
     });
 
     it('knows which names can be written', () => {

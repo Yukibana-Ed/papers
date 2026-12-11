@@ -1,0 +1,23 @@
+[package]
+name = "varioref"
+[cmd.vref]
+args = "s m:label-ref"
+pure = true
+[cmd.Vref]
+args = "s m:label-ref"
+pure = true
+[cmd.vpageref]
+args = "s o o m:label-ref"
+pure = true
+[cmd.Vpageref]
+args = "s o o m:label-ref"
+pure = true
+[cmd.vrefrange]
+args = "s o m:label-ref m:label-ref"
+pure = true
+[cmd.vpagerefrange]
+args = "s o m:label-ref m:label-ref"
+pure = true
+[cmd.fullref]
+args = "m:label-ref"
+pure = true

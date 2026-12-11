@@ -22,6 +22,7 @@ export const ENGINE_TYPES: Readonly<Record<string, string>> = {
     '.data': 'application/octet-stream',
     '.txt': 'text/plain; charset=utf-8',
     '.cnf': 'text/plain; charset=utf-8',
+    '.json': 'application/json',
 };
 
 /** The content type of an engine file. */

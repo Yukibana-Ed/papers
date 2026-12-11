@@ -36,14 +36,14 @@ test('a Typst paper reads its bibliography, data, image and included file: it bu
             const s = (
                 Reflect.get(window, '__papersTest') as {
                     session: {
-                        languageServer: { status: string } | null;
+                        languageServers: Record<string, { status: string } | undefined>;
                         languageProblems: Record<string, Record<string, { message: string }[]>>;
                         buildErrors: { message: string }[];
                     };
                 }
             ).session;
             return {
-                status: s.languageServer?.status ?? '',
+                status: s.languageServers['tinymist']?.status ?? '',
                 problems: Object.values(s.languageProblems['tinymist'] ?? {})
                     .flat()
                     .map(p => p.message),

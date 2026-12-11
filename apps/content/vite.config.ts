@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { UserConfig } from 'vite';
 import { devAssets } from './dev-assets.ts';
+import { latexLspBuild } from './scripts/latex-lsp-build.ts';
 
 /** Cross-origin isolation, which the threaded WebAssembly builds need for SharedArrayBuffer. The Worker sets the same
  *  headers on every response it serves (src/hooks.server.ts); these cover the development server's modules. */
@@ -26,6 +27,8 @@ const cssTarget = ['chrome123', 'edge123', 'firefox120', 'safari17.5'];
  *  ever sees a token. */
 export default {
     build: { cssTarget },
+    // The LaTeX language server's build that this origin serves (src/lib/latex-lsp-assets.ts).
+    define: { __LATEX_LSP_BUILD__: JSON.stringify(latexLspBuild()) },
     plugins: [
         devAssets(),
         sveltekit({

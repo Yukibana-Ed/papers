@@ -24,3 +24,5 @@
 /apps/content/.tlstore/
 # Real TeX logs, the log parser's fixtures.
 !/packages/compiler/tests/*.log
+# The LaTeX language server's Cargo builds.
+/packages/latex-lsp/target/

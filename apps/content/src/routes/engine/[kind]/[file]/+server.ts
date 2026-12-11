@@ -1,4 +1,5 @@
 import { engineType } from '#lib/engine-files.ts';
+import { latexLspAssetKey } from '#lib/latex-lsp-assets.ts';
 import { notFound, objectResponse } from '#lib/r2.ts';
 import { luatexAssetKey, requestedLuatexBuild } from '#lib/luatex-assets.ts';
 import { pdftexAssetKey, requestedBuild } from '#lib/pdftex-assets.ts';
@@ -11,8 +12,9 @@ import { workerPlatform } from '#lib/platform.ts';
  *  the LaTeX format it dumped from the snapshot `PDFTEX_SNAPSHOT`, of the build the address names (`?build=`);
  *  `/engine/luatex/<file>`: our LuaTeX's module, and the LuaLaTeX format and font names it made from that snapshot, by
  *  build as well; `/engine/xetex/<file>`: our XeTeX's modules, and the XeLaTeX format and index of fonts it made from
- *  that snapshot, by build. Only the files `TYPST_ASSETS`, `pdftexAssetKey`, `luatexAssetKey` and `xetexAssetKey` name
- *  exist. */
+ *  that snapshot, by build; `/engine/latex-lsp/<file>`: the LaTeX language server and its package data, of the build
+ *  the address names. Only the files `TYPST_ASSETS`, `pdftexAssetKey`, `luatexAssetKey`, `xetexAssetKey` and
+ *  `latexLspAssetKey` name exist. */
 export async function GET({ params, url }: { params: { kind: string; file: string }; url: URL }): Promise<Response> {
     const platform: App.Platform | undefined = workerPlatform();
     if (platform === undefined) return notFound();
@@ -32,6 +34,7 @@ function engineKey(kind: string, file: string, search: URLSearchParams, snapshot
         const build = requestedLuatexBuild(search);
         return build === null ? null : luatexAssetKey(file, snapshot, build);
     }
+    if (kind === 'latex-lsp') return latexLspAssetKey(file, search);
     if (kind === 'xetex') {
         const build = requestedXetexBuild(search);
         return build === null ? null : xetexAssetKey(file, snapshot, build);

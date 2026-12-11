@@ -1,0 +1,5 @@
+[package]
+name = "multirow"
+[cmd.multirow]
+args = "o m:number o m:dimen o m:text"
+pure = true

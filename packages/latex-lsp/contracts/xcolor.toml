@@ -1,0 +1,21 @@
+[package]
+name = "xcolor"
+complete = true
+[cmd.definecolor]
+args = "o m m m"
+pure = true
+[cmd.colorlet]
+args = "o m o m"
+pure = true
+[cmd.color]
+args = "o m:color"
+pure = true
+[cmd.textcolor]
+args = "o m:color m:text"
+pure = true
+[cmd.colorbox]
+args = "o m:color m:text"
+pure = true
+[cmd.fcolorbox]
+args = "o m:color o m:color m:text"
+pure = true
