@@ -203,22 +203,6 @@ async function readFiles(owner: string, repo: string, all: readonly TreeEntry[],
     void keepBlobs(fetched);
 }
 
-/** The texts of the files `paths` at commit `commit` of `owner/repo`: the files that are there and are text. */
-export async function readTexts(owner: string, repo: string, commit: string, paths: readonly string[]): Promise<Map<string, { text: string; blob: string }>> {
-    const t = await gh(token => treeAt(token, owner, repo, commit));
-    const want = new Set(paths);
-    const out = new Map<string, { text: string; blob: string }>();
-    await readFiles(
-        owner,
-        repo,
-        t.files.filter(f => want.has(f.path)),
-        (f, got) => {
-            if (typeof got === 'string') out.set(f.path, { text: got, blob: f.sha });
-        },
-    );
-    return out;
-}
-
 /** The documents of a loaded project, and the files the first one reads, for the tabs to open with. */
 export function firstDocument(texts: ReadonlyMap<string, { text: string }>, order: readonly string[]): { roots: string[]; files: string[] } {
     const files = Object.fromEntries([...texts].map(([p, v]) => [p, v.text]));

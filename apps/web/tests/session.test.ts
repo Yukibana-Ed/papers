@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RoomClient } from '#lib/room/client.ts';
 import { syncReview } from '#lib/room/sync.svelte.ts';
 import { Session, type CommittedFile, type SessionSeed } from '#lib/session.svelte.ts';
+import { MergePlan } from '#lib/merge/model.svelte.ts';
 import type { Thread } from '#lib/model/types.ts';
 import { Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
@@ -47,7 +48,7 @@ describe('Session.commit', () => {
         s.edit(MAIN, `${s.files[MAIN]}More.\n`);
         expect(s.uncommitted).toBeGreaterThan(0);
         const commit = vi.fn(async () => 'abcdef1234567890');
-        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), openText: vi.fn(), remember: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn(), openText: vi.fn(), remember: vi.fn() };
         s.commitMessage = '  Say more  ';
         await s.commit();
         expect(commit).toHaveBeenCalledWith('Say more', [{ path: MAIN, text: s.files[MAIN], items: '' }], []);
@@ -63,7 +64,7 @@ describe('Session.commit', () => {
         const commit = vi.fn(async (_message: string): Promise<string> => {
             throw new Error('Pull first');
         });
-        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), openText: vi.fn(), remember: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn(), openText: vi.fn(), remember: vi.fn() };
         await s.commit();
         expect(commit.mock.calls[0]?.[0]).toBe(`Update ${MAIN}`);
         expect(s.uncommitted).toBeGreaterThan(0);
@@ -75,7 +76,7 @@ describe('Session.commit', () => {
         vi.useFakeTimers();
         const s = new Session(seed());
         const commit = vi.fn(async () => '1111111');
-        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), openText: vi.fn(), remember: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn(), openText: vi.fn(), remember: vi.fn() };
         await s.commit();
         expect(commit).not.toHaveBeenCalled();
         s.edit(MAIN, 'one\n');
@@ -99,7 +100,7 @@ describe('the commit selection', () => {
         expect(s.included.get(MAIN)).toEqual([true, true]);
         s.setIncluded(MAIN, [1], false);
         const commit = vi.fn(async (_m: string, _f: readonly CommittedFile[], _c: readonly string[]) => '2222222');
-        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), openText: vi.fn(), remember: vi.fn() };
+        s.backend = { commit, blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), prepareMerge: vi.fn(), applyMerge: vi.fn(), openText: vi.fn(), remember: vi.fn() };
         await s.commit();
         expect(commit.mock.calls[0]?.[1]).toEqual([{ path: MAIN, text: `FIRST\n${base}`, items: '' }]);
         expect(s.base[MAIN]).toBe(`FIRST\n${base}`);
@@ -205,5 +206,68 @@ describe('syncReview', () => {
         expect(s.present).toEqual(['ann', 'me']);
         expect(s.users['ann']).toMatchObject({ name: 'Ann Lee', initials: 'AL', picture: 'https://avatars.githubusercontent.com/ann?s=64' });
         stop();
+    });
+});
+
+describe('the merge of a moved branch', () => {
+    const plan = (): MergePlan => new MergePlan('h1', 'h2', 'ahead', [{ path: MAIN, base: 'a\n', incoming: 'b\n', mine: 'a\n' }], new Uint8Array());
+
+    it('reads the merge through the backend once, and keeps it while its window is closed', async () => {
+        const s = new Session(seed());
+        const prepareMerge = vi.fn(async () => plan());
+        s.backend = { commit: vi.fn(), blob: vi.fn(), upload: vi.fn(), settled: vi.fn(), openText: vi.fn(), remember: vi.fn(), prepareMerge, applyMerge: vi.fn() };
+        await s.openMerge();
+        expect(prepareMerge).not.toHaveBeenCalled();
+        s.setUpstream({ commit: 'h2', status: 'ahead' }, 'h1');
+        await s.openMerge();
+        expect(s.mergeOpen).toBe(true);
+        s.mergeOpen = false;
+        await s.openMerge();
+        expect(prepareMerge).toHaveBeenCalledTimes(1);
+        expect(s.merge?.to).toBe('h2');
+    });
+
+    it('applies only once every file is decided', async () => {
+        const s = new Session(seed());
+        const applyMerge = vi.fn(async () => {});
+        s.backend = {
+            commit: vi.fn(),
+            blob: vi.fn(),
+            upload: vi.fn(),
+            settled: vi.fn(),
+            openText: vi.fn(),
+            remember: vi.fn(),
+            prepareMerge: vi.fn(async () => plan()),
+            applyMerge,
+        };
+        s.setUpstream({ commit: 'h2', status: 'ahead' }, 'h1');
+        await s.openMerge();
+        await s.applyMerge();
+        expect(applyMerge).not.toHaveBeenCalled();
+        s.merge?.files[0]?.takeWhole('incoming');
+        await s.applyMerge();
+        expect(applyMerge).toHaveBeenCalledTimes(1);
+        expect(s.merge).toBeNull();
+    });
+
+    it('drops the merge, and says so, when someone else moved the session meanwhile', async () => {
+        const s = new Session(seed());
+        s.backend = {
+            commit: vi.fn(),
+            blob: vi.fn(),
+            upload: vi.fn(),
+            settled: vi.fn(),
+            openText: vi.fn(),
+            remember: vi.fn(),
+            prepareMerge: vi.fn(async () => plan()),
+            applyMerge: vi.fn(),
+        };
+        s.setUpstream({ commit: 'h2', status: 'ahead' }, 'h1');
+        await s.openMerge();
+        s.setUpstream({ commit: 'h3', status: 'ahead' }, 'h1');
+        expect(s.merge).not.toBeNull();
+        s.setUpstream(null, 'h2');
+        expect(s.merge).toBeNull();
+        expect(s.toast?.text).toBe('Someone else merged the branch');
     });
 });
