@@ -36,6 +36,16 @@ const source = (page: Page): ReturnType<Page['locator']> => page.locator('.edito
 const merge = (page: Page): ReturnType<Page['getByRole']> => page.getByRole('dialog', { name: 'Merge' });
 /** One pane of the merge editor: 0 incoming, 1 result, 2 mine. */
 const pane = (page: Page, i: number): ReturnType<Page['locator']> => merge(page).locator('.pane').nth(i).locator('.view-lines');
+/** The text a file taken whole shows (added, deleted, renamed). */
+const whole = (page: Page): ReturnType<Page['locator']> => merge(page).locator('.whole-body .view-lines');
+/** The Files panel's row of `path`. */
+const fileRow = (page: Page, path: string): ReturnType<Page['locator']> => page.locator(`.filelist [data-path="${path}"]`);
+/** Takes file `name` of the merge whole from `side`, from its row. */
+async function takeRow(page: Page, name: string | RegExp, side: 'Accept incoming' | 'Accept mine'): Promise<void> {
+    const row = merge(page).getByRole('option').filter({ hasText: name });
+    await row.hover();
+    await row.getByRole('button', { name: side, exact: true }).click();
+}
 
 test('a push from a clone shows the update button and merges nothing until the merge is applied', async ({ page }, info) => {
     const repo = await repoFor(info.title);
@@ -72,7 +82,7 @@ test('a push from a clone shows the update button and merges nothing until the m
     await expect(pane(page, 1)).toContainText('Typed');
     await rows.nth(1).hover();
     await rows.nth(1).getByRole('button', { name: 'Accept incoming' }).click();
-    await expect(pane(page, 1)).toContainText('A new file.');
+    await expect(whole(page)).toContainText('A new file.');
 
     await page.screenshot({ path: info.outputPath('merge-window.png') });
     await merge(page).getByRole('button', { name: 'Apply', exact: true }).click();
@@ -173,4 +183,99 @@ test('a force push that rewrote the branch is merged from the commit both histor
     expect(state.commits.map(c => c.message)).toEqual([expect.any(String), 'Rewrite', 'Initial commit']);
     expect(state.files['main.tex']).toContain('{report}');
     expect(state.files['main.tex']).toContain('Committed here.');
+});
+
+test('a commit amended and force-pushed from outside: the session stays on its commit, files it never read too, until the merge', async ({ page }, info) => {
+    const repo = await repoFor(info.title);
+    await makeRepo(repo, { 'main.tex': MAIN, 'notes.md': 'Notes, first.\n' });
+    await pushTo(repo, { 'main.tex': MAIN.replace('Hello from the repository.', 'Hello from the repository. First version.') }, 'Draft');
+    await signedInToFake(page, 'ada');
+    await page.goto(`/p/${repo}`);
+    await expect(source(page)).toContainText('First version.', { timeout: 30_000 });
+
+    // Amended outside: main.tex changed again, notes.md (never read here) changed, method.tex added.
+    const amended = MAIN.replace('Hello from the repository.', 'Hello from the repository. Amended.').replace('\\end{document}', '\\input{method}\n\\end{document}');
+    await pushTo(repo, { 'main.tex': amended, 'notes.md': 'Notes, amended.\n', 'method.tex': 'Method.\n' }, 'Draft (amended)', { rewrite: 1 });
+    await page.reload();
+    await expect(source(page)).toContainText('First version.', { timeout: 30_000 });
+
+    // Everything is as the session's commit has it: no file of the new head, and notes.md as it was.
+    await page.keyboard.press('Control+Shift+E');
+    await expect(fileRow(page, 'notes.md')).toBeVisible();
+    await expect(fileRow(page, 'method.tex')).toHaveCount(0);
+    await fileRow(page, 'notes.md').click();
+    await expect(source(page)).toContainText('Notes, first.');
+
+    await page.getByRole('button', { name: 'Update' }).click();
+    await expect(merge(page)).toBeVisible();
+    await expect(merge(page).getByLabel('Rewritten')).toBeVisible();
+    await expect(merge(page).getByRole('option')).toHaveText([/main\.tex/, /method\.tex/, /notes\.md/]);
+    await page.screenshot({ path: info.outputPath('amended-merge.png') });
+    await takeRow(page, 'main.tex', 'Accept incoming');
+    await takeRow(page, 'method.tex', 'Accept incoming');
+    await takeRow(page, 'notes.md', 'Accept incoming');
+    await merge(page).getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect(merge(page)).toBeHidden();
+
+    await expect(fileRow(page, 'method.tex')).toBeVisible();
+    await fileRow(page, 'main.tex').click();
+    await expect(source(page)).toContainText('Amended.');
+    await fileRow(page, 'notes.md').click();
+    await expect(source(page)).toContainText('Notes, amended.');
+    await expect(page.locator('.pending')).toBeHidden();
+});
+
+test('files only added, deleted or renamed are taken whole, and a renamed file the session changed is merged by lines', async ({ page }, info) => {
+    const repo = await repoFor(info.title);
+    await pushTo(repo, { 'old.tex': 'An old file.\nIts second line.\n' }, 'Old file');
+    await open(page, repo);
+    await typeAfter(page, 'Hello from the repository.', ' Typed here.');
+    // main.tex and refs.bib renamed (no line changed), old.tex deleted, extra.tex added.
+    await pushTo(repo, { 'paper/main.tex': MAIN, 'bib/refs.bib': '@book{knuth, title={The TeXbook}}\n', 'extra.tex': 'An extra file.\n' }, 'Move things', {
+        deleted: ['main.tex', 'refs.bib', 'old.tex'],
+    });
+    await focusWindow(page);
+    await page.getByRole('button', { name: 'Update' }).click();
+    await expect(merge(page)).toBeVisible();
+    const rows = merge(page).getByRole('option');
+    const row = (name: string): ReturnType<Page['locator']> => rows.filter({ hasText: name });
+    await expect(rows).toHaveCount(4);
+    await expect(row('bib/refs.bib').locator('.st')).toHaveText('R');
+    await expect(row('paper/main.tex').locator('.st')).toHaveText('R');
+    await expect(row('old.tex').locator('.st')).toHaveText('D');
+    await expect(row('extra.tex').locator('.st')).toHaveText('A');
+
+    // A rename with no line changed on either side is taken whole: its text is shown, not the merge editor.
+    await row('bib/refs.bib').locator('.st').click();
+    await expect(whole(page)).toContainText('TeXbook');
+    await expect(merge(page).locator('.panes')).toBeHidden();
+    await page.screenshot({ path: info.outputPath('whole-file.png') });
+    await merge(page).getByRole('group', { name: 'Take' }).getByRole('button', { name: 'Accept incoming' }).click();
+    // A deleted file is kept here.
+    await row('old.tex').locator('.st').click();
+    await expect(whole(page)).toContainText('An old file.');
+    await merge(page).getByRole('group', { name: 'Take' }).getByRole('button', { name: 'Accept mine' }).click();
+    await takeRow(page, 'extra.tex', 'Accept incoming');
+    // main.tex was changed here: merged by lines, and renamed with what was typed.
+    await row('paper/main.tex').locator('.st').click();
+    await expect(merge(page).locator('.panes')).toBeVisible();
+    await expect(pane(page, 2)).toContainText('Typed');
+    await merge(page).getByRole('button', { name: 'Accept all non-conflicting changes' }).click();
+    await merge(page).getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect(merge(page)).toBeHidden();
+
+    await page.keyboard.press('Control+Shift+E');
+    await expect(fileRow(page, 'extra.tex')).toBeVisible();
+    await expect(fileRow(page, 'old.tex')).toBeVisible();
+    await expect(fileRow(page, 'paper/main.tex')).toHaveCount(1);
+    await expect(fileRow(page, 'bib/refs.bib')).toHaveCount(1);
+    await expect(fileRow(page, 'main.tex')).toHaveCount(0);
+    await expect(fileRow(page, 'refs.bib')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Commit' }).click();
+    await page.getByRole('textbox', { name: 'Message' }).press('Enter');
+    await expect(page.locator('.pending')).toBeHidden();
+    const state = await repoState(repo);
+    expect(Object.keys(state.files).toSorted()).toEqual(['bib/refs.bib', 'extra.tex', 'old.tex', 'paper/main.tex']);
+    expect(state.files['paper/main.tex']).toContain('Typed here.');
+    expect(state.files['old.tex']).toBe('An old file.\nIts second line.\n');
 });

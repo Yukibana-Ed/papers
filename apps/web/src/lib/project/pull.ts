@@ -1,7 +1,7 @@
 import type { BaseFile } from '@yukibana/papers-room-protocol';
 import * as Y from 'yjs';
 import { regions } from '#lib/model/merge.ts';
-import { GONE, PATHS, displayPaths } from '#lib/room/tree.svelte.ts';
+import { GONE, PATHS, PLACED, displayPaths } from '#lib/room/tree.svelte.ts';
 
 /** Makes `text` read `to`, as one change spanning where they differ. */
 export function setText(text: Y.Text, to: string): void {
@@ -54,45 +54,103 @@ export function setLines(text: Y.Text, to: string): void {
     }
 }
 
-/** A file of a merge as the person decided it: its text, or null when the file goes. */
+/** A text file of a merge as the person decided it: its text at `path`, or null when the file goes from there; with
+ *  `from`, the session's file there moves to `path` (the new head moved it). */
 export interface Resolved {
     readonly path: string;
+    readonly from: string | null;
     readonly text: string | null;
 }
 
+/** A file that is not text, as a merge decided it: the blob at `path`, or null when the file goes from there. */
+export interface ResolvedBlob {
+    readonly path: string;
+    readonly sha: string | null;
+}
+
+/** A file of a tree as a merge reads it: its blob SHA, and its text, or null when it is not text. */
+export interface TreeFile {
+    readonly sha: string;
+    readonly text: string | null;
+}
+
+/** What `mergedUpdate` makes: the update, and the paths of the session's text files after it. */
+export interface MergedUpdate {
+    readonly update: Uint8Array;
+    readonly held: ReadonlySet<string>;
+}
+
 /** The Yjs update that makes the session document `state` (an encoded state of the session's text document, as it was
- *  when the merge began) hold `files` (by path, found as `sessionTexts` finds them): changed files keep their unchanged
- *  lines' characters, new files join, and files with a null text leave. Made on a copy of `state`, so that applied to the
- *  session now it keeps whatever was typed since. */
-export function mergedUpdate(state: Uint8Array, files: readonly Resolved[]): Uint8Array {
+ *  when the merge began) hold what the merge decided, made on a copy of `state`, so that applied to the session now it
+ *  keeps whatever was typed since. `after(path)` is the branch's file at the new head.
+ *
+ *  A text file the session holds (`held`, by path) is changed in place: changed lines keep their unchanged lines'
+ *  characters, a move keeps the shared text and changes only its path, and a file with a null text leaves. Any other file
+ *  follows the new head as the session lists it (not read until opened): nothing is written for it unless the decision
+ *  differs from the new head, and then a text joins the session's texts, and a file that goes, or a blob that differs,
+ *  is put in the tree (`GONE`, `PLACED`). Promises: a file whose decision is the new head's needs nothing from the
+ *  session but the new head. */
+export function mergedUpdate(
+    state: Uint8Array,
+    texts: readonly Resolved[],
+    blobs: readonly ResolvedBlob[],
+    held: (path: string) => boolean,
+    after: (path: string) => TreeFile | undefined,
+): MergedUpdate {
     const copy = new Y.Doc();
     Y.applyUpdate(copy, state);
     const before = Y.encodeStateVector(copy);
     const map = copy.getMap<Y.Text>('files');
+    const paths = copy.getMap<string>(PATHS);
+    const gone = copy.getMap<string>(GONE);
+    const placed = copy.getMap<string>(PLACED);
     copy.transact(() => {
         // A file is found at the path it is shown at; one renamed in the session also by its key, its committed path.
-        const paths = copy.getMap<string>(PATHS);
         const keys = new Map([...displayPaths(map, paths)].map(([key, path]) => [path, key]));
         const keyOf = (path: string): string | undefined => keys.get(path) ?? (map.has(path) ? path : undefined);
-        for (const f of files) {
-            const key = keyOf(f.path);
+        const add = (path: string, text: string): void => {
+            let fresh = path;
+            for (let n = 2; map.has(fresh); n++) fresh = `${path}#${n}`;
+            map.set(fresh, new Y.Text(text));
+            if (fresh !== path) paths.set(fresh, path);
+            gone.delete(path);
+        };
+        for (const f of texts) {
+            const key = keyOf(f.from ?? f.path);
             const now = key === undefined ? undefined : map.get(key);
-            if (f.text === null) {
-                if (key !== undefined && now) {
+            if (key !== undefined && now && f.from !== null && f.text !== null) {
+                // Moved: the same shared text, at its new path.
+                if (key === f.path) paths.delete(key);
+                else paths.set(key, f.path);
+                keys.set(f.path, key);
+                setLines(now, f.text);
+            } else if (key !== undefined && now) {
+                if (f.text === null) {
                     map.delete(key);
                     paths.delete(key);
-                }
-            } else if (now) setLines(now, f.text);
-            else {
-                let fresh = f.path;
-                for (let n = 2; map.has(fresh); n++) fresh = `${f.path}#${n}`;
-                map.set(fresh, new Y.Text(f.text));
-                if (fresh !== f.path) paths.set(fresh, f.path);
-                copy.getMap<string>(GONE).delete(f.path);
+                } else setLines(now, f.text);
+            } else if (held(f.path)) {
+                if (f.text !== null) add(f.path, f.text);
+            } else {
+                // Not held: the new head's file, unless decided otherwise.
+                const there = after(f.path);
+                if (f.text === null) {
+                    if (there) gone.set(f.path, there.sha);
+                } else if (there?.text !== f.text) add(f.path, f.text);
             }
         }
+        for (const f of blobs) {
+            const there = after(f.path)?.sha;
+            if (f.sha === (there ?? null)) {
+                placed.delete(f.path);
+                if (there !== undefined && gone.get(f.path) === there) gone.delete(f.path);
+            } else if (f.sha === null) {
+                placed.delete(f.path);
+                if (there !== undefined) gone.set(f.path, there);
+            } else placed.set(f.path, f.sha);
+        }
     });
-    return Y.encodeStateAsUpdate(copy, before);
+    return { update: Y.encodeStateAsUpdate(copy, before), held: new Set(displayPaths(map, paths).values()) };
 }
 
 /** The texts of the session document `doc` by path, as a merge reads them: each file at the path it is shown at, and a
@@ -108,9 +166,12 @@ export function sessionTexts(doc: Y.Doc): Map<string, string> {
 
 /** A file the branch's new head changed since the commit a merge starts from: its text there (`base`, null when it was
  *  not there), at the new head (`incoming`, null when it is gone), and in the session (`mine`, null when the session does
- *  not hold it). */
+ *  not have it). With `from`, the new head moved the file there to `path`: `base` and `mine` are the file at `from`.
+ *  A `binary` file is not text on some side: its `base`, `incoming` and `mine` are blob SHAs, and it is taken whole. */
 export interface FileToMerge {
     readonly path: string;
+    readonly from: string | null;
+    readonly binary: boolean;
     readonly base: string | null;
     readonly incoming: string | null;
     readonly mine: string | null;
@@ -132,9 +193,83 @@ export function filesToMerge(
         const was = base.get(path) ?? null;
         const now = incoming.get(path) ?? (gone(path) ? null : undefined);
         if (now === undefined || (now ?? '') === (was ?? '')) continue;
-        out.push({ path, base: was, incoming: now, mine: mine.get(path) ?? null });
+        out.push({ path, from: null, binary: false, base: was, incoming: now, mine: mine.get(path) ?? null });
     }
     return out.toSorted((a, b) => order(a.path, b.path));
+}
+
+/** The files the session does not hold as text, as a merge takes them: `base`, `incoming` and `mine` are those files of
+ *  the three sides (path → file). Returns the files the new head changed (`files`, as `filesToMerge` gives them; a file
+ *  that is not text on some side is `binary`), and the files only the session changed (`kept`: what the session has
+ *  there, null for none), which stay the session's after the merge. Precondition: the three maps hold no file the
+ *  session holds as text. */
+export function otherFilesToMerge(
+    base: ReadonlyMap<string, TreeFile>,
+    incoming: ReadonlyMap<string, TreeFile>,
+    mine: ReadonlyMap<string, TreeFile>,
+): { files: FileToMerge[]; kept: { path: string; file: TreeFile | null }[] } {
+    const files: FileToMerge[] = [];
+    const kept: { path: string; file: TreeFile | null }[] = [];
+    for (const path of new Set([...base.keys(), ...incoming.keys(), ...mine.keys()])) {
+        const sides = [base.get(path) ?? null, incoming.get(path) ?? null, mine.get(path) ?? null] as const;
+        const [b, i, m] = sides;
+        if (b?.sha === i?.sha) {
+            if (m?.sha !== i?.sha) kept.push({ path, file: m });
+            continue;
+        }
+        const binary = sides.some(f => f !== null && f.text === null);
+        const value = (f: TreeFile | null): string | null => (f === null ? null : binary ? f.sha : f.text);
+        files.push({ path, from: null, binary, base: value(b), incoming: value(i), mine: value(m) });
+    }
+    return { files, kept };
+}
+
+/** How alike two texts are, from 0 to 1: the lines they share (as many times as both have them) against all their
+ *  lines, blank lines left out, as git's rename detection measures it, roughly. */
+export function likeness(a: string, b: string): number {
+    if (a === b) return 1;
+    const la = a.split('\n').filter(l => l.trim() !== '');
+    const lb = b.split('\n').filter(l => l.trim() !== '');
+    if (la.length + lb.length === 0) return 1;
+    const count = new Map<string, number>();
+    for (const l of la) count.set(l, (count.get(l) ?? 0) + 1);
+    let shared = 0;
+    for (const l of lb) {
+        const n = count.get(l) ?? 0;
+        if (n > 0) {
+            shared++;
+            count.set(l, n - 1);
+        }
+    }
+    return (2 * shared) / (la.length + lb.length);
+}
+
+/** How alike a file and its moved copy must be at least (`likeness`), as git's rename detection's default. */
+export const MOVE_LIKENESS = 0.5;
+
+/** `files` with each file the new head moved as one: a file it deleted that the session has untouched or changed, and a
+ *  file it added that the session lacks, the same blob, or texts alike enough (`MOVE_LIKENESS`), become the file at the
+ *  new path, `from` the old one. The most alike pairs are joined first; every other file is as it was. Keeps the order
+ *  of `files`, a moved file where it was added. */
+export function joinMoves(files: readonly FileToMerge[]): FileToMerge[] {
+    const deleted = files.filter(f => f.from === null && f.base !== null && f.incoming === null);
+    const added = files.filter(f => f.from === null && f.base === null && f.incoming !== null && f.mine === null);
+    const pairs: { d: FileToMerge; a: FileToMerge; score: number }[] = [];
+    for (const d of deleted)
+        for (const a of added) {
+            if (d.binary !== a.binary || d.base === null || a.incoming === null) continue;
+            const score = d.binary ? (d.base === a.incoming ? 1 : 0) : likeness(d.base, a.incoming);
+            if (score >= MOVE_LIKENESS) pairs.push({ d, a, score });
+        }
+    const moved = new Map<FileToMerge, FileToMerge>();
+    const used = new Set<FileToMerge>();
+    for (const { d, a } of pairs.toSorted((x, y) => y.score - x.score)) {
+        if (used.has(d) || used.has(a)) continue;
+        used.add(d);
+        used.add(a);
+        moved.set(a, { path: a.path, from: d.path, binary: d.binary, base: d.base, incoming: a.incoming, mine: d.mine });
+    }
+    return files.flatMap(f => (used.has(f) ? (moved.has(f) ? [moved.get(f) ?? f] : []) : [f]));
 }
 
 /** The committed state the room takes for the new head: each file whose text there (`incoming`: path → text and blob; a
