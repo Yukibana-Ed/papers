@@ -8,13 +8,17 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
  *  Who asks is in the token: `e2e:<login>`. A repository's `readers` may read but not push.
  *
  *  Test control: `PUT /__repos/<owner>/<repo>` with `{ files, readers?, refuse? }` makes (or replaces) a repository with
- *  one commit on `main` (commits to it are refused with the message `refuse`, when given); `POST` there with `{ files, message?, author? }` adds a commit that sets those files, as a push
- *  from a clone would; `GET /__repos/<owner>/<repo>` gives its commits (newest first) and current files.
+ *  one commit on `main` (commits to it are refused with the message `refuse`, when given); `POST` there with
+ *  `{ files, deleted?, message?, author?, rewrite? }` adds a commit that sets those files and deletes `deleted`, as a push
+ *  from a clone would, on top of the head, or with `rewrite: n` on top of the commit `n` before it (a force push that
+ *  drops the last `n` commits from the branch); `GET /__repos/<owner>/<repo>` gives the branch's commits (newest first)
+ *  and current files.
  *
  *  Run: `node e2e/fake-github.ts [port]` (default 4175). */
 
 interface Commit {
     readonly oid: string;
+    readonly parent: string | null;
     readonly message: string;
     readonly author: string;
     readonly files: ReadonlyMap<string, Buffer>;
@@ -24,8 +28,25 @@ interface Repo {
     readonly readers: readonly string[];
     /** Why commits are refused, as a branch rule would say it; undefined when they are taken. */
     readonly refuse: string | undefined;
+    /** Every commit ever made, the ones a force push dropped from the branch too (GitHub keeps them). */
     readonly commits: Commit[];
+    /** The head of `main`. */
+    head: string;
 }
+
+/** The branch's history from `oid` back, newest first. */
+function history(repo: Repo, oid: string | null): Commit[] {
+    const out: Commit[] = [];
+    for (let at = oid; at !== null;) {
+        const c = repo.commits.find(x => x.oid === at);
+        if (c === undefined) break;
+        out.push(c);
+        at = c.parent;
+    }
+    return out;
+}
+
+const headOf = (repo: Repo): Commit | undefined => repo.commits.find(c => c.oid === repo.head);
 
 const repos = new Map<string, Repo>();
 
@@ -58,10 +79,12 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
             const files = new Map(Object.entries((field(b, 'files') ?? {}) as Record<string, string>).map(([p, text]) => [p, Buffer.from(text)]));
             const readers = (field(b, 'readers') ?? []) as string[];
             const refuse = field(b, 'refuse');
+            const oid = sha1(`${name}\0${Math.random()}`);
             repos.set(name, {
                 readers,
                 refuse: typeof refuse === 'string' ? refuse : undefined,
-                commits: [{ oid: sha1(`${name}\0${Math.random()}`), message: 'Initial commit', author: name.split('/')[0] ?? '', files }],
+                commits: [{ oid, parent: null, message: 'Initial commit', author: name.split('/')[0] ?? '', files }],
+                head: oid,
             });
             return send(res, 200, {});
         }
@@ -69,20 +92,24 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         if (repo === undefined) return send(res, 404, { message: 'Not Found' });
         if (req.method === 'POST') {
             const b = await body(req);
-            const head = repo.commits.at(-1);
+            const rewrite = field(b, 'rewrite');
+            const head = history(repo, repo.head)[typeof rewrite === 'number' ? rewrite : 0];
             const files = new Map(head?.files);
             for (const [p, text] of Object.entries((field(b, 'files') ?? {}) as Record<string, string>)) files.set(p, Buffer.from(text));
+            for (const p of (field(b, 'deleted') ?? []) as string[]) files.delete(p);
             const text = (k: string, otherwise: string): string => {
                 const v = field(b, k);
                 return typeof v === 'string' ? v : otherwise;
             };
             const message = text('message', 'Push');
-            repo.commits.push({ oid: sha1(`${head?.oid}\0${treeSha(files)}\0${message}`), message, author: text('author', 'clone'), files });
+            const oid = sha1(`${head?.oid}\0${treeSha(files)}\0${message}\0${Math.random()}`);
+            repo.commits.push({ oid, parent: head?.oid ?? null, message, author: text('author', 'clone'), files });
+            repo.head = oid;
             return send(res, 200, {});
         }
         return send(res, 200, {
-            commits: repo.commits.toReversed().map(c => ({ oid: c.oid, message: c.message, author: c.author })),
-            files: Object.fromEntries([...(repo.commits.at(-1)?.files ?? [])].map(([p, b]) => [p, b.toString('utf8')])),
+            commits: history(repo, repo.head).map(c => ({ oid: c.oid, message: c.message, author: c.author })),
+            files: Object.fromEntries([...(headOf(repo)?.files ?? [])].map(([p, b]) => [p, b.toString('utf8')])),
         });
     }
 
@@ -95,7 +122,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         const input = field(field(await body(req), 'variables'), 'input');
         const branch = field(input, 'branch');
         const repo = repos.get(String(field(branch, 'repositoryNameWithOwner')));
-        const head = repo?.commits.at(-1);
+        const head = repo === undefined ? undefined : headOf(repo);
         if (repo === undefined || head === undefined || field(branch, 'branchName') !== 'main')
             return send(res, 200, { errors: [{ message: 'Could not resolve to a Repository' }] });
         if (repo.readers.includes(login)) return send(res, 200, { errors: [{ message: 'Resource not accessible by integration' }] });
@@ -108,7 +135,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
         for (const d of (field(changes, 'deletions') ?? []) as { path: string }[]) files.delete(d.path);
         const message = [field(field(input, 'message'), 'headline'), field(field(input, 'message'), 'body')].filter(Boolean).join('\n\n');
         const oid = sha1(`${head.oid}\0${treeSha(files)}\0${message}`);
-        repo.commits.push({ oid, message, author: login, files });
+        repo.commits.push({ oid, parent: head.oid, message, author: login, files });
+        repo.head = oid;
         return send(res, 200, { data: { createCommitOnBranch: { commit: { oid } } } });
     }
 
@@ -116,11 +144,22 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     const name = m?.[1] ?? '';
     const rest = m?.[2] ?? '';
     const repo = repos.get(name);
-    const head = repo?.commits.at(-1);
+    const head = repo === undefined ? undefined : headOf(repo);
     if (repo === undefined || head === undefined) return send(res, 404, { message: 'Not Found' });
     if (rest === '') return send(res, 200, { full_name: name, default_branch: 'main', private: false, permissions: { pull: true, push: !repo.readers.includes(login) } });
     if (rest === '/branches') return send(res, 200, [{ name: 'main' }]);
-    if (rest === '/git/ref/heads/main') return send(res, 200, { ref: 'refs/heads/main', object: { sha: head.oid } });
+    if (rest === '/git/ref/heads/main') {
+        // As GitHub does: the answer is tagged, and asking with the tag of the answer it would give gets 304.
+        const etag = `"${head.oid}"`;
+        if (req.headers['if-none-match'] === etag) {
+            res.writeHead(304, { ETag: etag });
+            res.end();
+            return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json', ETag: etag });
+        res.end(JSON.stringify({ ref: 'refs/heads/main', object: { sha: head.oid } }));
+        return;
+    }
     const commit = /^\/git\/commits\/([0-9a-f]{40})$/.exec(rest)?.[1];
     if (commit !== undefined) {
         const c = repo.commits.find(x => x.oid === commit);
@@ -128,10 +167,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     }
     const compared = /^\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(rest);
     if (compared !== null) {
-        const base = repo.commits.findIndex(x => x.oid === compared[1]);
-        const to = repo.commits.findIndex(x => x.oid === compared[2]);
-        if (base < 0 || to < 0) return send(res, 404, { message: 'Not Found' });
-        return send(res, 200, { status: to > base ? 'ahead' : to < base ? 'behind' : 'identical' });
+        const base = history(repo, compared[1] ?? null);
+        const to = history(repo, compared[2] ?? null);
+        if (base.length === 0 || to.length === 0) return send(res, 404, { message: 'Not Found' });
+        const inBase = new Set(base.map(c => c.oid));
+        const inTo = new Set(to.map(c => c.oid));
+        const mergeBase = to.find(c => inBase.has(c.oid));
+        const status = base[0]?.oid === to[0]?.oid ? 'identical' : inTo.has(base[0]?.oid ?? '') ? 'ahead' : inBase.has(to[0]?.oid ?? '') ? 'behind' : 'diverged';
+        return send(res, 200, { status, merge_base_commit: { sha: mergeBase?.oid ?? '' } });
     }
     const tree = /^\/git\/trees\/([0-9a-f]{40})$/.exec(rest)?.[1];
     if (tree !== undefined) {
