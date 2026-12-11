@@ -173,9 +173,12 @@ export class Session {
     files = $state<Record<string, string>>({});
     /** The project's text files in the order the file list shows them. */
     order = $derived(Object.keys(this.files).toSorted(sortPaths));
-    /** The branch's files at the session's head, texts included: path → blob SHA. A file the session holds as text has
+    /** The branch's files at commit `committedAt`, texts included: path → blob SHA. A file the session holds as text has
      *  its committed text in `base` too; every other one is listed here only, and read when it is used. */
     committed = $state<Record<string, string>>({});
+    /** The commit `committed` lists (its first 7 digits): the session's head, except for the moment after someone else's
+     *  commit until its files are read (`setCommitted`). */
+    #committedAt: string;
     /** Blobs' sizes in bytes, by SHA, where known. */
     readonly #sizes = new Map<string, number>();
     /** Folders made here that hold nothing yet (git keeps no empty folder): each goes once a file is in it. */
@@ -307,6 +310,7 @@ export class Session {
         this.presence = [...seed.presence];
         this.users = { ...seed.users };
         this.committed = { ...seed.blobs };
+        this.#committedAt = this.head.hash;
         for (const [sha, size] of Object.entries(seed.sizes ?? {})) this.#sizes.set(sha, size);
         const held = [...Object.keys(seed.assets ?? {}), ...Object.keys(seed.unread ?? {}), ...(seed.otherFiles ?? [])];
         held.forEach((path, i) => {
@@ -662,6 +666,10 @@ export class Session {
                 else if (t.sha === null) files.push({ path: t.path, text: '', items: '' });
                 else files.push({ path: t.path, text: '', items: '', bytes: await this.#blob(t.sha) });
             }
+            const shas = new Map(await Promise.all(files.filter(c => !c.gone && !c.bytes).map(async c => [c.path, await gitBlobSha(new TextEncoder().encode(c.text))] as const)));
+            // What is committed follows the commit only from the head's own list: a list still on its way (someone
+            // else's commit) is read for the new head instead.
+            const listed = this.#committedAt === this.head.hash;
             const hash = this.backend ? await this.backend.commit(msg, files, [...people]) : hex7();
             this.commits.unshift({ hash: hash.slice(0, 7), author: this.me, when: 'just now', msg });
             const base = { ...this.base };
@@ -671,13 +679,14 @@ export class Session {
                 else base[c.path] = c.text;
             }
             this.base = base;
-            const blobs = { ...this.committed };
-            for (const c of files) {
-                if (c.gone) delete blobs[c.path];
-                else if (!c.bytes) blobs[c.path] = await gitBlobSha(new TextEncoder().encode(c.text));
+            if (listed) {
+                const blobs = { ...this.committed };
+                for (const c of files) if (c.gone) delete blobs[c.path];
+                for (const [path, sha] of shas) blobs[path] = sha;
+                for (const t of tree) if (t.kind === 'added' && t.sha !== null) blobs[t.path] = t.sha;
+                this.committed = blobs;
+                this.#committedAt = this.head.hash;
             }
-            for (const t of tree) if (t.kind === 'added' && t.sha !== null) blobs[t.path] = t.sha;
-            this.committed = blobs;
             const added = tree.flatMap(t => (t.kind === 'added' && t.sha !== null ? [t.sha] : []));
             if (added.length) this.backend?.settled(added);
             for (const [f, items] of ids) this.source?.setBaseIds(f, items);
@@ -730,9 +739,11 @@ export class Session {
                 if (text === null) this.#bytes.set(sha, bytes);
                 // Only if the file is still there and still this blob: it may have gone or changed while it was read.
                 else if (this.otherTree.get(path) !== sha) return;
-                // Committed at this path: the room puts it in as committed. Moved or uploaded here: a new text file.
-                else if (this.committed[path] === sha) await backend.openText(path, sha, text);
-                else if (tree && !this.readOnly)
+                // Committed at this path: the room puts it in as committed, at the head (not while `committed` still
+                // lists an older commit: read again once it lists the head). Moved or uploaded here: a new text file.
+                else if (this.committed[path] === sha) {
+                    if (this.#committedAt === this.head.hash) await backend.openText(path, sha, text);
+                } else if (tree && !this.readOnly)
                     tree.transact(() => {
                         tree.take(path, undefined);
                         tree.setText(path, text);
@@ -852,11 +863,17 @@ export class Session {
         if (tooLarge.length) this.flash(`Over 10 MB: ${tooLarge.join(', ')}`);
     }
 
-    /** Takes `files`, the branch's files at the session's head as GitHub lists them (after someone else's commit, or a
-     *  merge), as committed. */
-    setCommitted(files: readonly { readonly path: string; readonly sha: string; readonly size: number }[]): void {
+    /** The commit `committed` lists, its first 7 digits: the head's (`head.hash`) unless a newer list is on its way. */
+    get committedAt(): string {
+        return this.#committedAt;
+    }
+
+    /** Takes `files`, the branch's files at `commit` as GitHub lists them (after someone else's commit, or a merge), as
+     *  committed. */
+    setCommitted(commit: string, files: readonly { readonly path: string; readonly sha: string; readonly size: number }[]): void {
         for (const f of files) this.#sizes.set(f.sha, f.size);
         this.committed = Object.fromEntries(files.map(f => [f.path, f.sha]));
+        this.#committedAt = commit.slice(0, 7);
     }
 
     // --- the file tree ---------------------------------------------------------------------------------------------------

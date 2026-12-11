@@ -6,7 +6,8 @@ import { MAX_TEXT } from '#lib/model/needed.ts';
 /** Where a `BlobStore` reads blobs it does not keep: a repository on GitHub, or a test's. */
 export interface BlobSource {
     /** The texts of `shas` (at most `TEXTS_PER_CALL`) that come as text: sha → text, whose UTF-8 bytes are the blob. A
-     *  blob left out is read by `bytes`. */
+     *  blob left out is read by `bytes`, so a call that fails for these blobs alone gives an empty map; it throws only
+     *  for what fails every read (the sign-in), and every read of the call fails with it. */
     texts(shas: readonly string[]): Promise<ReadonlyMap<string, string>>;
     /** The bytes of blob `sha`; throws when they cannot be had, with why. */
     bytes(sha: string): Promise<Uint8Array>;
@@ -14,18 +15,14 @@ export interface BlobSource {
 
 /** Where a `BlobStore` keeps what it read: this browser's IndexedDB (`cache.ts`), or a test's. */
 export interface BlobKeeper {
+    /** The kept blobs of `shas`: sha → bytes, for those kept. */
     kept(shas: readonly string[]): Promise<ReadonlyMap<string, Uint8Array>>;
+    /** Keeps `blobs` (sha → bytes, each checked against its SHA). */
     keep(blobs: readonly (readonly [string, Uint8Array])[]): Promise<void>;
 }
 
 /** The blob could not be read: `message` says why, as a clause to show. */
-export class BlobUnread extends Error {
-    readonly sha: string;
-    constructor(sha: string, why: string, options?: ErrorOptions) {
-        super(why, options);
-        this.sha = sha;
-    }
-}
+export class BlobUnread extends Error {}
 
 const browserKeeper: BlobKeeper = { kept: keptBlobs, keep: keepBlobs };
 
@@ -96,8 +93,11 @@ export class BlobStore {
             let texts: ReadonlyMap<string, string>;
             try {
                 texts = await this.#source.texts(call.map(w => w.sha));
-            } catch {
-                // Read one by one instead.
+            } catch (e) {
+                for (const w of call) {
+                    rest.delete(w);
+                    w.reject(e);
+                }
                 return;
             }
             for (const w of call) {
@@ -111,7 +111,7 @@ export class BlobStore {
             try {
                 const bytes = await this.#source.bytes(w.sha);
                 if ((await gitBlobSha(bytes)) === w.sha) give(w, bytes);
-                else w.reject(new BlobUnread(w.sha, 'GitHub gave other contents'));
+                else w.reject(new BlobUnread('GitHub gave other contents'));
             } catch (e) {
                 w.reject(e);
             }
@@ -120,7 +120,8 @@ export class BlobStore {
     }
 }
 
-/** Runs `f` over `items`, `n` at a time. */
+/** `f` of each of `items`, in their order, run `n` at a time. Rejects with the first error `f` throws (the runs already
+ *  started go on). */
 export async function pool<T, R>(items: readonly T[], n: number, f: (t: T) => Promise<R>): Promise<R[]> {
     const out: R[] = [];
     let next = 0;

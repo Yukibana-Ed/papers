@@ -178,14 +178,18 @@
                     filesAt(p.owner, p.repo, from),
                     status === 'ahead' ? null : filesAt(p.owner, p.repo, mergeBase),
                 ]);
-                // The session's tree: the texts it holds, by the SHAs they would have, and the files it lists.
+                // The session's files at its head, as just listed.
+                if (head === from) s.setCommitted(from, headFiles);
+                // The session's tree: the texts it holds, by the SHAs they would have, and the files it lists. The
+                // texts and the state the merge is made on are taken at once, so what is typed meanwhile is kept.
+                const state = Y.encodeStateAsUpdate(r.text);
                 const texts = sessionTexts(r.text);
                 const mine = new Map(await Promise.all([...texts].map(async ([path, text]) => [path, await gitBlobSha(new TextEncoder().encode(text))] as const)));
                 for (const [path, sha] of s.otherTree) if (!mine.has(path)) mine.set(path, sha);
                 const sizes = sizesOf(incomingFiles, headFiles, startFiles ?? []);
                 const input = await mergeInput(treeOf(startFiles ?? headFiles), treeOf(incomingFiles), mine, texts, (sha) => blobs.read(sha, sizes.get(sha)), sortPaths);
                 incoming = { commit: to, head: treeOf(headFiles), files: incomingFiles };
-                return new MergePlan(from, to, status, joinMoves(input.files), Y.encodeStateAsUpdate(r.text), input.kept);
+                return new MergePlan(from, to, status, joinMoves(input.files), state, input.kept);
             },
             async applyMerge(plan) {
                 const fresh = incoming;
@@ -217,6 +221,7 @@
                         )
                     ).flat(),
                 );
+                if (head !== plan.from || incoming !== fresh) throw new Error('Someone else merged the branch');
                 const newBase = committedAt(committedTexts, (path) => !shas.has(path), s.base);
                 if (r === live) {
                     // The room drops a merge that no longer starts from its base, without a word: checked when its
@@ -227,7 +232,7 @@
                     Y.applyUpdate(r.text, update);
                     s.committedElsewhere(plan.to, newBase);
                     setHead(plan.to);
-                    s.setCommitted(fresh.files);
+                    s.setCommitted(plan.to, fresh.files);
                 }
             },
             async upload(bytes) {
@@ -275,15 +280,19 @@
         void checkUpstream();
     }
 
-    /** After someone else's commit `sha`: reads the branch's files there (the room keeps only texts). Until GitHub
-     *  answers, the session goes on with what it had. */
-    function refreshBlobs(s: Session, sha: string): void {
+    /** After someone else's commit `sha`: reads the branch's files there (the room keeps only texts), and reads the
+     *  head's again when the head moved meanwhile, or in 10 s when GitHub did not answer. Until then the session goes on
+     *  with what it had, and opens no committed file (`Session.read`). */
+    function refreshCommitted(s: Session, sha: string): void {
+        const stale = (): boolean => session === s && s.committedAt !== head.slice(0, 7);
         filesAt(owner, repo, sha).then(
             (files) => {
-                if (session === s && head === sha) s.setCommitted(files);
+                if (session !== s) return;
+                if (head === sha) s.setCommitted(sha, files);
+                else if (stale()) refreshCommitted(s, head);
             },
             () => {
-                // The next commit reads it again.
+                setTimeout(() => stale() && refreshCommitted(s, head), 10_000);
             },
         );
     }
@@ -358,11 +367,11 @@
                 // `/p/<owner>/<repo>/<branch>/<file>`: which part is the branch, which the file.
                 const ref = rest === '' ? { branch: null, path: null } : await resolveRef(owner, repo, rest);
                 if (ref.path !== null) root = ref.path;
-                const p = await loadProject(owner, repo, branch ?? ref.branch, (done, total) => (progress = { done, total }), blobs);
                 const me = (await githubSession()).viewer;
+                // What this browser kept of someone else's projects is not theirs to find, so it goes before anything is read.
+                await claim(me.login);
+                const p = await loadProject(owner, repo, branch ?? ref.branch, (done, total) => (progress = { done, total }), blobs);
                 if (cancelled) return;
-                // What this browser kept of someone else's projects is not theirs to find.
-                void claim(me.login);
                 branchName = p.branch;
                 remote = p.commit;
                 // Where the branch is on GitHub, asked every 30 s and when the page comes back: what moved it is
@@ -517,7 +526,7 @@
                         if (session && base !== null && base !== head && !mine.has(base)) {
                             session.committedElsewhere(base, files);
                             setHead(base);
-                            refreshBlobs(session, base);
+                            refreshCommitted(session, base);
                         }
                     },
                     opened: (file) => {
@@ -540,7 +549,9 @@
                         // Someone committed, or merged the branch: later commits from here go on top of it.
                         session?.committedElsewhere(base, files);
                         setHead(base);
-                        if (session) refreshBlobs(session, base);
+                        // A merge (this page's, or of the same push) lists the files of the head it merged already.
+                        if (session && incoming?.commit === base) session.setCommitted(base, incoming.files);
+                        else if (session) refreshCommitted(session, base);
                     },
                     sync: m => {
                         mode = m.mode;

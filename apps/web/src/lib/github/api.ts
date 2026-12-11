@@ -5,8 +5,6 @@
 
 import { gitBlobSha } from '#lib/model/blob-sha.ts';
 
-export { gitBlobSha };
-
 const API = 'https://api.github.com';
 const UA = 'yukibana-papers';
 

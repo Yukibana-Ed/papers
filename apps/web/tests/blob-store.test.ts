@@ -15,13 +15,13 @@ async function repository(texts: readonly string[], failTexts = false): Promise<
             calls,
             texts: vi.fn(async (shas: readonly string[]) => {
                 calls.push(`texts ${shas.length}`);
-                if (failTexts) throw new Error('GraphQL refused');
+                if (failTexts) return new Map<string, string>();
                 return new Map(shas.flatMap(sha => (blobs.has(sha) ? [[sha, blobs.get(sha) ?? ''] as const] : [])));
             }),
             bytes: vi.fn(async (sha: string) => {
                 calls.push(`bytes ${sha.slice(0, 4)}`);
                 const t = blobs.get(sha);
-                if (t === undefined) throw new BlobUnread(sha, 'GitHub did not give it');
+                if (t === undefined) throw new BlobUnread('GitHub did not give it');
                 return enc.encode(t);
             }),
         },
@@ -51,7 +51,7 @@ describe('BlobStore', () => {
         expect(source.calls).toEqual(['texts 2']);
     });
 
-    it('gives every file of a blob that several batches share, whichever batch fails', async () => {
+    it('gives every file of a blob that several batches share, whichever batch gives nothing', async () => {
         // 150 files over 101 blobs: the shared blob sits in both text calls, and the first call fails.
         const texts = Array.from({ length: 101 }, (_, i) => `file ${i}\n`);
         const { shas, source } = await repository(texts);
@@ -60,7 +60,7 @@ describe('BlobStore', () => {
             texts: async s => {
                 if (first) {
                     first = false;
-                    throw new Error('GraphQL refused');
+                    return new Map<string, string>();
                 }
                 return source.texts(s);
             },
@@ -70,6 +70,15 @@ describe('BlobStore', () => {
         const wanted = [...shas, ...shas.slice(0, 49)];
         const got = await Promise.all(wanted.map(sha => store.read(sha)));
         expect(got.map(b => new TextDecoder().decode(b))).toEqual(wanted.map(sha => texts[shas.indexOf(sha)]));
+    });
+
+    it('fails every read of a text call that throws (signed out), without reading them one by one', async () => {
+        const { shas, source } = await repository(['p\n', 'q\n']);
+        const signedOut = new Error('Sign in');
+        const store = new BlobStore({ texts: () => Promise.reject(signedOut), bytes: sha => source.bytes(sha) }, memory());
+        const reads = shas.map(sha => store.read(sha));
+        for (const r of reads) await expect(r).rejects.toBe(signedOut);
+        expect(source.calls).toEqual([]);
     });
 
     it('reads one by one what does not come as text, keeps what it read, and checks bytes against their SHA', async () => {

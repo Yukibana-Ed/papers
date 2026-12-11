@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { blobTexts, gitBlobSha, githubFetch, retryDelay } from '#lib/github/api.ts';
+import { blobTexts, githubFetch, retryDelay } from '#lib/github/api.ts';
+import { gitBlobSha } from '#lib/model/blob-sha.ts';
 
 const res = (status: number, headers: Record<string, string> = {}): Response => new Response(status === 204 ? null : '{}', { status, headers });
 

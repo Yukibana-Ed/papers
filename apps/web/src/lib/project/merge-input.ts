@@ -13,10 +13,8 @@ export interface MergeInput {
 
 /** A version of a file a merge needs could not be read: the merge is not made, rather than made without it. */
 export class MergeUnread extends Error {
-    readonly path: string;
     constructor(path: string, why: string, options?: ErrorOptions) {
         super(`Could not read ${path}: ${why}`, options);
-        this.path = path;
     }
 }
 
@@ -49,21 +47,16 @@ export async function mergeInput(
         }
         changed.push(path);
     }
-    // Each side's contents: what the session holds as text is its own, the rest is read.
-    const contents = new Map<string, Promise<string | Uint8Array>>();
+    // Each side's contents: what the session holds as text is its own, the rest is read (`read` reads a SHA asked for
+    // twice at once once).
     const versionOf = (path: string, sha: string | undefined, own: boolean): Promise<TreeFile | null> => {
         if (sha === undefined) return Promise.resolve(null);
         const held = own ? texts.get(path) : undefined;
         if (held !== undefined) return Promise.resolve({ sha, text: held });
-        let c = contents.get(sha);
-        if (c === undefined) {
-            c = read(sha);
-            contents.set(sha, c);
-        }
-        return c.then(
-            got => ({ sha, text: typeof got === 'string' ? got : asText(got) }),
+        return read(sha).then(
+            got => ({ sha, text: asText(got) }),
             (e: unknown) => {
-                throw new MergeUnread(path, e instanceof Error && e.message !== '' ? e.message : 'GitHub did not give it', { cause: e });
+                throw new MergeUnread(path, e instanceof Error ? e.message : String(e), { cause: e });
             },
         );
     };

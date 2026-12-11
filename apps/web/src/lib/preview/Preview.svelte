@@ -38,6 +38,8 @@
     let zoomed: Zoom | null = null;
     let frame = $state<HTMLIFrameElement | null>(null);
     let client: FrameClient | null = null;
+    /** How many builds came: a failed one held back for files being read is shown only if no later one came. */
+    let builds = 0;
     let sent: Record<string, FileContents> = {};
     let centreWaiter: ((at: SourcePoint | null) => void) | null = null;
 
@@ -48,6 +50,7 @@
     function handle(m: FrameMessage): void {
         switch (m.type) {
             case 'built': {
+                const n = ++builds;
                 if (m.fetched !== undefined) session.rememberFetched(m.fetched);
                 const build: BuildState = {
                     status: 'idle',
@@ -70,7 +73,7 @@
                 const reading = session.readMissing(build.diagnostics);
                 if (reading !== null && !m.ok)
                     void reading.then((came) => {
-                        if (!came) session.acceptBuild(build);
+                        if (!came && n === builds) session.acceptBuild(build);
                     });
                 else session.acceptBuild(build);
                 break;

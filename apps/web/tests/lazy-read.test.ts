@@ -128,11 +128,24 @@ describe('a file read after the session began', () => {
         expect(s.files[NOTES]).toBe(NOTES_TEXT);
     });
 
+    it('is not opened while the files of a newer head are still being listed, and is once they are', async () => {
+        const { s, sync, openText } = session();
+        s.committedElsewhere('d'.repeat(40), []);
+        flushSync();
+        await s.read(NOTES);
+        expect(openText).not.toHaveBeenCalled();
+        s.setCommitted('d'.repeat(40), [{ path: NOTES, sha: NOTES_SHA, size: NOTES_TEXT.length }]);
+        flushSync();
+        await s.read(NOTES);
+        sync();
+        expect(s.files[NOTES]).toBe(NOTES_TEXT);
+    });
+
     it('is not read on a guess when it is larger than a guess is worth', async () => {
         const { s } = session();
         const blob = vi.fn(async () => new TextEncoder().encode(NOTES_TEXT));
         if (s.backend) s.backend = { ...s.backend, blob };
-        s.setCommitted([
+        s.setCommitted(s.head.hash, [
             { path: MAIN, sha: 'a'.repeat(40), size: 1 },
             { path: NOTES, sha: NOTES_SHA, size: 17 * 1024 * 1024 },
         ]);

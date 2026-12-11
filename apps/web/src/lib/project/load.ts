@@ -1,12 +1,12 @@
 import { GitHubError, blob, blobTexts, branchHead, branchNames, repoInfo, treeAt, type TreeEntry } from '#lib/github/api.ts';
-import { BlobStore, BlobUnread, pool } from '#lib/github/blobs.ts';
+import { BlobStore, BlobUnread } from '#lib/github/blobs.ts';
 import { keepTree, keptTree } from '#lib/github/cache.ts';
 import { SignInNeeded, dropToken, githubToken } from '#lib/github/token.ts';
 import { sortPaths } from '#lib/model/filetree.ts';
 import { FileIndex, MAX_GUESS, asText, neededFiles, scanText } from '#lib/model/needed.ts';
 import { findRoots, includedFiles } from '#lib/model/tex.ts';
 
-export { pool, sortPaths };
+export { sortPaths };
 
 /** A repository's branch, read for editing: every file listed, and the files the documents need read. */
 export interface LoadedProject {
@@ -60,13 +60,21 @@ export async function gh<T>(f: (token: string) => Promise<T>): Promise<T> {
  *  other a `BlobUnread`. */
 export function repoBlobs(owner: string, repo: string): BlobStore {
     return new BlobStore({
-        texts: shas => gh(token => blobTexts(token, owner, repo, shas)),
+        async texts(shas) {
+            try {
+                return await gh(token => blobTexts(token, owner, repo, shas));
+            } catch (e) {
+                if (e instanceof LoadError && e.kind === 'signin') throw e;
+                // GraphQL refused or failed: the store reads these one by one.
+                return new Map();
+            }
+        },
         async bytes(sha) {
             try {
                 return new Uint8Array(await (await gh(token => blob(token, owner, repo, sha))).arrayBuffer());
             } catch (e) {
                 if (e instanceof LoadError && e.kind === 'signin') throw e;
-                throw new BlobUnread(sha, 'GitHub did not give it', { cause: e });
+                throw new BlobUnread('GitHub did not give it', { cause: e });
             }
         },
     });
