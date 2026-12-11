@@ -1,18 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
-import {
-    committedAt,
-    filesToMerge,
-    joinMoves,
-    likeness,
-    mergedUpdate,
-    otherFilesToMerge,
-    sessionTexts,
-    setLines,
-    type FileToMerge,
-    type Resolved,
-    type TreeFile,
-} from '#lib/project/pull.ts';
+import { committedAt, joinMoves, likeness, mergedUpdate, sessionTexts, setLines, type FileToMerge, type Resolved, type TreeFile } from '#lib/project/pull.ts';
 import { GONE, PATHS, PLACED } from '#lib/room/tree.svelte.ts';
 
 /** A session document with `files` (path → text). */
@@ -23,7 +11,6 @@ function session(files: Record<string, string>): Y.Doc {
 }
 
 const read = (doc: Y.Doc, path: string): string | undefined => doc.getMap<Y.Text>('files').get(path)?.toJSON();
-const map = (o: Record<string, string>): Map<string, string> => new Map(Object.entries(o));
 /** Text decisions, each without a move unless it says so. */
 const decided = (...files: (Omit<Resolved, 'from'> & { from?: string })[]): Resolved[] => files.map(f => ({ path: f.path, from: f.from ?? null, text: f.text }));
 /** `mergedUpdate` for files the session holds as text (`held` paths), with the new head's files `after`. */
@@ -100,22 +87,6 @@ describe('mergedUpdate', () => {
     });
 });
 
-describe('filesToMerge', () => {
-    const order = (a: string, b: string): number => a.localeCompare(b);
-
-    it('lists each file the new head changed, added or removed, with the session’s text', () => {
-        const base = map({ 'a.tex': 'a', 'b.tex': 'b', 'c.tex': 'c', 'unread.tex': 'u' });
-        const incoming = map({ 'a.tex': 'A', 'b.tex': 'b', 'new.tex': 'n' });
-        const gone = (p: string): boolean => p === 'c.tex';
-        const mine = map({ 'a.tex': 'a, mine', 'b.tex': 'b', 'c.tex': 'c' });
-        expect(filesToMerge(base, incoming, gone, mine, order)).toEqual([
-            { path: 'a.tex', from: null, binary: false, base: 'a', incoming: 'A', mine: 'a, mine' },
-            { path: 'c.tex', from: null, binary: false, base: 'c', incoming: null, mine: 'c' },
-            { path: 'new.tex', from: null, binary: false, base: null, incoming: 'n', mine: null },
-        ]);
-    });
-});
-
 describe('mergedUpdate of files moved, and of files the session does not hold', () => {
     it('moves a held file to its new path, keeping its shared text and an edit made meanwhile', () => {
         const doc = session({ 'a.tex': 'one\ntwo\n' });
@@ -174,27 +145,6 @@ describe('mergedUpdate of files moved, and of files the session does not hold', 
         expect(doc.getMap(GONE).get('old.png')).toBe('o2');
         expect(doc.getMap(GONE).has('gone.md')).toBe(false);
         expect([...r.held]).toEqual(['notes.md']);
-    });
-});
-
-describe('otherFilesToMerge', () => {
-    const files = (o: Record<string, [string, string | null]>): Map<string, TreeFile> => new Map(Object.entries(o).map(([p, [sha, text]]) => [p, { sha, text }]));
-
-    it('merges what the new head changed by text or by blob, and keeps what only the session changed', () => {
-        const base = files({ 'a.md': ['a1', 'a'], 'pic.png': ['p1', null], 'same.md': ['s', 's'], 'mine.md': ['m1', 'm'] });
-        const incoming = files({ 'a.md': ['a2', 'A'], 'pic.png': ['p2', null], 'same.md': ['s', 's'], 'mine.md': ['m1', 'm'], 'new.md': ['n', 'n'] });
-        const mine = files({ 'a.md': ['a1', 'a'], 'pic.png': ['p1', null], 'same.md': ['s', 's'], 'dropped.md': ['d', 'd'] });
-        expect(otherFilesToMerge(base, incoming, mine)).toEqual({
-            files: [
-                { path: 'a.md', from: null, binary: false, base: 'a', incoming: 'A', mine: 'a' },
-                { path: 'pic.png', from: null, binary: true, base: 'p1', incoming: 'p2', mine: 'p1' },
-                { path: 'new.md', from: null, binary: false, base: null, incoming: 'n', mine: null },
-            ],
-            kept: [
-                { path: 'mine.md', file: null },
-                { path: 'dropped.md', file: { sha: 'd', text: 'd' } },
-            ],
-        });
     });
 });
 

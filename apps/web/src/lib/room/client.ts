@@ -49,6 +49,9 @@ export const PRESENCE_MS = 150;
  *  enough that the room sleeps in between. */
 export const SOLO_MS = 12_000;
 
+/** How long a file asked to be opened (`RoomClient.open`) may take to be in the room before the ask is given up. */
+export const OPEN_MS = 15_000;
+
 export interface RoomEvents {
     welcome(you: Identity, base: string | null, files: readonly BaseFile[], authors: Authors): void;
     base(base: string, files: readonly BaseFile[]): void;
@@ -109,6 +112,13 @@ export class RoomClient {
     private resync = false;
     private readonly syncedDocs = new Set<DocId>();
     private readonly docListeners: [Y.Doc, (u: Uint8Array, origin: unknown) => void][] = [];
+    /** Files asked to be opened (`open`) that are not in the room yet: path → the message, who waits for the answer,
+     *  and when the ask is given up. */
+    private readonly opening = new Map<string, { readonly message: string; readonly waiting: ((ok: boolean) => void)[]; readonly timer: ReturnType<typeof setTimeout> }>();
+    /** Answers the asks of `opening` for the files the text document has now. */
+    private readonly onFiles = (): void => {
+        for (const path of this.opening.keys()) if (this.files.has(path)) this.answerOpen(path, true);
+    };
 
     /** Precondition: `url` resolves to the room's WebSocket URL on the app's own origin, with a fresh ticket: it is
      *  called for every (re)connection, since tickets last a minute. It throws `TicketRefused` when the user's sign-in
@@ -139,6 +149,7 @@ export class RoomClient {
         this.awareness.destroy();
         this.awareness.on('update', this.onAwareness);
         this.tabs = tabs === null ? null : new Tabs(tabs, this.text, this.review, this.awareness, this);
+        this.files.observe(this.onFiles);
         this.connect();
     }
 
@@ -248,6 +259,7 @@ export class RoomClient {
                 writeSyncStep1(e, doc);
                 ws.send(encoding.toUint8Array(e));
             }
+            for (const o of this.opening.values()) ws.send(o.message);
             const mine = this.awareness.getLocalState();
             if (mine !== null) {
                 // Set again, so its clock moves on: the room and the others dropped this client's presence when the
@@ -327,6 +339,7 @@ export class RoomClient {
                 break;
             case 'opened':
                 this.on.opened(m.file);
+                this.answerOpen(m.file.path, true);
                 break;
             case 'authors':
                 this.on.authors({ writers: m.writers, deleted: m.deleted });
@@ -336,6 +349,8 @@ export class RoomClient {
                 break;
             case 'refused':
                 if (m.reason === 'paused') this.resync = true;
+                // The room does not say which message it refused: an ask to open may have been, and is asked again later.
+                for (const path of this.opening.keys()) this.answerOpen(path, false);
                 this.on.refused(m.reason);
                 break;
         }
@@ -416,9 +431,28 @@ export class RoomClient {
         if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(data);
     }
 
-    /** Puts a file in the room as of `commit` (the room keeps it if it has it already). */
-    open(path: string, blob: string, text: string, commit: string): void {
-        this.sendRaw(JSON.stringify({ type: 'open', path, blob, text, commit }));
+    /** Asks the room to put a file in as of `commit` (the room keeps it if it has it already): sent at once when
+     *  connected, else on connecting. Resolves true once the file is in the text document (opened by this ask, or by
+     *  anyone), false once the room refused, or `OPEN_MS` passed without it, or the client closed. Never rejects. */
+    open(path: string, blob: string, text: string, commit: string): Promise<boolean> {
+        if (this.files.has(path)) return Promise.resolve(true);
+        if (this.closed || this.url === null) return Promise.resolve(false);
+        return new Promise(resolve => {
+            const asked = this.opening.get(path);
+            if (asked) return void asked.waiting.push(resolve);
+            const message = JSON.stringify({ type: 'open', path, blob, text, commit });
+            this.opening.set(path, { message, waiting: [resolve], timer: setTimeout(() => this.answerOpen(path, false), OPEN_MS) });
+            this.sendRaw(message);
+        });
+    }
+
+    /** Answers everyone waiting for the ask to open `path` with `ok`, and forgets the ask. */
+    private answerOpen(path: string, ok: boolean): void {
+        const o = this.opening.get(path);
+        if (!o) return;
+        this.opening.delete(path);
+        clearTimeout(o.timer);
+        for (const resolve of o.waiting) resolve(ok);
     }
 
     /** Tells the room that `commit` now holds `files`: its new base. */
@@ -457,6 +491,8 @@ export class RoomClient {
         this.tabs?.close();
         this.awareness.destroy();
         for (const [doc, listener] of this.docListeners) doc.off('update', listener);
+        this.files.unobserve(this.onFiles);
+        for (const path of this.opening.keys()) this.answerOpen(path, false);
         const ws = this.ws;
         this.ws = null;
         ws?.close();

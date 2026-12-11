@@ -3,29 +3,27 @@
     import { onDestroy, onMount } from 'svelte';
     import * as Y from 'yjs';
     import type { Authors, BaseFile } from '@yukibana/papers-room-protocol';
-    import { GitHubError, blob, branchHead, coAuthorTrailer, commit, compare, comparison, headIfChanged, treeAt, unpinBlobs, uploadBlob, wipBackup } from '#lib/github/api.ts';
+    import { GitHubError, branchHead, coAuthorTrailer, commit, compare, comparison, headIfChanged, unpinBlobs, uploadBlob, wipBackup, type TreeEntry } from '#lib/github/api.ts';
     import { MergePlan } from '#lib/merge/model.svelte.ts';
     import { GONE, PATHS, displayPaths } from '#lib/room/tree.svelte.ts';
     import { ReviewSource } from '#lib/review/source.svelte.ts';
-    import { committedAt, filesToMerge, joinMoves, mergedUpdate, otherFilesToMerge, sessionTexts, type TreeFile } from './pull.ts';
+    import { committedAt, joinMoves, mergedUpdate, sessionTexts, type TreeFile } from './pull.ts';
+    import { mergeInput } from './merge-input.ts';
+    import { gitBlobSha } from '#lib/model/blob-sha.ts';
     import { watchBranch } from './upstream.ts';
     import { githubToken, session as githubSession, type Viewer } from '#lib/github/token.ts';
     import type { User } from '#lib/model/types.ts';
     import { RoomClient, TicketRefused } from '#lib/room/client.ts';
     import { keepLocal, localKey, readLocal } from '#lib/room/local.ts';
-    import { keepBlobs, keptBlobs } from '#lib/github/cache.ts';
+    import { claim } from '#lib/github/cache.ts';
     import { rejoin } from '#lib/room/rejoin.ts';
     import { syncReview } from '#lib/room/sync.svelte.ts';
+    import { BuildReads } from '#lib/room/build-reads.ts';
     import { Session } from '#lib/session.svelte.ts';
     import Workbench from '#lib/shell/Workbench.svelte';
-    import { LoadError, gh, loadProject, pool, resolveRef, sortPaths, type LoadedProject } from './load.ts';
+    import { LoadError, filesAt, gh, loadProject, repoBlobs, resolveRef, sortPaths, type LoadedProject } from './load.ts';
     import { asText } from '#lib/model/needed.ts';
-    import type { TreeEntry } from '#lib/github/api.ts';
 
-    /** The room's map (in its review document) of what the project's builds read that nothing fetched ahead, and how
-     *  many paths of each kind it keeps. */
-    const BUILD_READS = 'build-reads';
-    const KEPT_READS = 2000;
 
     /** A repository's branch in the editor: read it from GitHub, join its room, then show the workbench.
      *
@@ -125,19 +123,12 @@
             access: p.access,
             unread: Object.fromEntries(p.unread),
             otherFiles: p.order.filter((path) => !(path in files) && !p.unread.has(path) && !p.assets.has(path) && !at.texts.has(path)),
-            blobs: Object.fromEntries([...p.blobs].filter(([path]) => !(path in files) && !at.texts.has(path))),
+            blobs: Object.fromEntries(p.blobs),
+            sizes: Object.fromEntries(p.sizes),
         });
         // What the project's builds read that nothing fetched ahead, as the room keeps it (`SessionBackend.remember`).
-        const reads = r.review.getMap<string>(BUILD_READS);
-        const keptList = (key: string): string[] => {
-            try {
-                const v: unknown = JSON.parse(reads.get(key) ?? '[]');
-                return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
-            } catch {
-                return [];
-            }
-        };
-        s.ahead = keptList('tex-live');
+        const reads = new BuildReads(r.review);
+        s.ahead = reads.list('tex-live');
         const source = new ReviewSource(r.text, r.review, me.login);
         source.setBase(baseFiles);
         source.addAuthors(authors);
@@ -173,48 +164,28 @@
             },
             async prepareMerge() {
                 const from = head;
-                // The texts the session holds are read too, wherever the loading rule stands on them: a file opened later is
-                // merged, not taken for deleted.
-                const fresh = await loadProject(p.owner, p.repo, p.branch, () => {}, Object.keys(s.base));
-                const { status, mergeBase } = await gh(token => comparison(token, p.owner, p.repo, from, fresh.commit));
-                remote = fresh.commit;
+                const to = await gh((token) => branchHead(token, p.owner, p.repo, p.branch));
+                const { status, mergeBase } = await gh((token) => comparison(token, p.owner, p.repo, from, to));
+                remote = to;
                 if (status === 'identical') {
                     s.setUpstream(null, head);
                     throw new Error(`${p.branch} has nothing new`);
                 }
-                const mine = sessionTexts(r.text);
-                const held = new Set([...Object.keys(s.base), ...mine.keys()]);
-                const theirs = new Map([...fresh.texts].filter(([path]) => held.has(path)).map(([path, v]) => [path, v.text]));
                 // What both sides started from: the session's commit when the branch only got commits on top of it,
                 // else the newest commit both histories have.
-                const baseTree = status === 'ahead' ? null : await gh((token) => treeAt(token, p.owner, p.repo, mergeBase));
-                if (baseTree?.truncated) throw new Error('Too many files to merge');
-                const started = baseTree === null ? new Map(Object.entries(s.base)) : await textsAt(baseTree.files, [...held], fresh);
-                const texts = filesToMerge(started, theirs, (path) => !fresh.blobs.has(path), mine, sortPaths);
-                // The files the session does not hold as text are merged the same, by their blobs: whether one was
-                // opened here changes nothing.
-                const other = (entries: Iterable<readonly [string, string]>): Map<string, string> => new Map([...entries].filter(([path]) => !held.has(path)));
-                const shas = {
-                    base: other(baseTree === null ? Object.entries(s.committedBlobs) : baseTree.files.map((f) => [f.path, f.sha] as const)),
-                    incoming: other(fresh.blobs),
-                    mine: other(s.otherTree),
-                };
-                const changed = [...new Set([...shas.base.keys(), ...shas.incoming.keys(), ...shas.mine.keys()])].filter(
-                    (path) => !(shas.base.get(path) === shas.incoming.get(path) && shas.incoming.get(path) === shas.mine.get(path)),
-                );
-                const read = new Map<string, TreeFile>();
-                await pool([...new Set(changed.flatMap((path) => [shas.base.get(path), shas.incoming.get(path), shas.mine.get(path)]))].flatMap((sha) => sha ?? []), 8, async (sha) => {
-                    read.set(sha, { sha, text: asText(await blobBytes(sha)) });
-                });
-                const filesOf = (side: Map<string, string>): Map<string, TreeFile> =>
-                    new Map(changed.flatMap((path) => {
-                        const sha = side.get(path);
-                        return sha === undefined ? [] : [[path, read.get(sha) ?? { sha, text: null }] as const];
-                    }));
-                const others = otherFilesToMerge(filesOf(shas.base), filesOf(shas.incoming), filesOf(shas.mine));
-                incoming = fresh;
-                const toMerge = joinMoves([...texts, ...others.files].toSorted((a, b) => sortPaths(a.path, b.path)));
-                return new MergePlan(from, fresh.commit, status, toMerge, Y.encodeStateAsUpdate(r.text), others.kept);
+                const [incomingFiles, headFiles, startFiles] = await Promise.all([
+                    filesAt(p.owner, p.repo, to),
+                    filesAt(p.owner, p.repo, from),
+                    status === 'ahead' ? null : filesAt(p.owner, p.repo, mergeBase),
+                ]);
+                // The session's tree: the texts it holds, by the SHAs they would have, and the files it lists.
+                const texts = sessionTexts(r.text);
+                const mine = new Map(await Promise.all([...texts].map(async ([path, text]) => [path, await gitBlobSha(new TextEncoder().encode(text))] as const)));
+                for (const [path, sha] of s.otherTree) if (!mine.has(path)) mine.set(path, sha);
+                const sizes = sizesOf(incomingFiles, headFiles, startFiles ?? []);
+                const input = await mergeInput(treeOf(startFiles ?? headFiles), treeOf(incomingFiles), mine, texts, (sha) => blobs.read(sha, sizes.get(sha)), sortPaths);
+                incoming = { commit: to, head: treeOf(headFiles), files: incomingFiles };
+                return new MergePlan(from, to, status, joinMoves(input.files), Y.encodeStateAsUpdate(r.text), input.kept);
             },
             async applyMerge(plan) {
                 const fresh = incoming;
@@ -222,20 +193,31 @@
                 if (!fresh || fresh.commit !== plan.to) throw new Error(`Read ${p.branch} again`);
                 if (head !== plan.from) throw new Error('Someone else merged the branch');
                 const heldNow = new Set([...Object.keys(s.base), ...sessionTexts(r.text).keys()]);
+                const shas = treeOf(fresh.files);
+                const sizes = sizesOf(fresh.files);
                 const after = (path: string): TreeFile | undefined => {
-                    const sha = fresh.blobs.get(path);
-                    return sha === undefined ? undefined : { sha, text: fresh.texts.get(path)?.text ?? plan.incomingText(path) ?? null };
+                    const sha = shas.get(path);
+                    return sha === undefined ? undefined : { sha, text: plan.incomingText(path) ?? null };
                 };
                 const decided = plan.resolved();
                 const { update, held } = mergedUpdate(plan.state, decided.texts, decided.blobs, (path) => heldNow.has(path), after);
-                // The committed texts of the files the session holds after the merge: the others it lists by their blobs.
+                // The committed texts of the files the session holds after the merge, as the new head has them: the
+                // others it lists by their blobs.
                 const committedTexts = new Map(
-                    [...new Set([...held, ...Object.keys(s.base)])].flatMap((path) => {
-                        const f = after(path);
-                        return f?.text == null ? [] : [[path, { text: f.text, blob: f.sha }] as const];
-                    }),
+                    (
+                        await Promise.all(
+                            [...new Set([...held, ...Object.keys(s.base)])].map(async (path) => {
+                                const sha = shas.get(path);
+                                if (sha === undefined) return [];
+                                const merged = plan.incomingText(path);
+                                const before = s.base[path];
+                                const text = merged ?? (fresh.head.get(path) === sha && before !== undefined ? before : asText(await blobs.read(sha, sizes.get(sha))));
+                                return text === null ? [] : [[path, { text, blob: sha }] as const];
+                            }),
+                        )
+                    ).flat(),
                 );
-                const newBase = committedAt(committedTexts, (path) => !fresh.blobs.has(path), s.base);
+                const newBase = committedAt(committedTexts, (path) => !shas.has(path), s.base);
                 if (r === live) {
                     // The room drops a merge that no longer starts from its base, without a word: checked when its
                     // next base arrives (`base`).
@@ -245,7 +227,7 @@
                     Y.applyUpdate(r.text, update);
                     s.committedElsewhere(plan.to, newBase);
                     setHead(plan.to);
-                    s.setCommittedBlobs(Object.fromEntries([...fresh.blobs].filter(([path]) => !(path in s.base))));
+                    s.setCommitted(fresh.files);
                 }
             },
             async upload(bytes) {
@@ -258,30 +240,25 @@
             settled(shas) {
                 void githubToken().then((token) => unpinBlobs(token, p.owner, p.repo, p.branch, shas));
             },
-            blob: blobBytes,
+            blob: (sha, size) => blobs.read(sha, size),
             remember(texLive, project) {
-                r.review.transact(() => {
-                    for (const [key, add] of [['tex-live', texLive], ['project', project]] as const) {
-                        if (add.length === 0) continue;
-                        const now = keptList(key);
-                        const more = add.filter((x) => !now.includes(x));
-                        if (more.length > 0) reads.set(key, JSON.stringify([...now, ...more].slice(-KEPT_READS)));
-                    }
-                });
+                reads.add('tex-live', texLive);
+                reads.add('project', project);
             },
-            openText(path, sha, text) {
+            async openText(path, sha, text) {
                 if (p.access !== 'write') return s.addText(path, text);
                 // The room puts the file in for everyone at the commit it stands on, and says so (`opened`), which makes
-                // it committed here; until then the session holds nothing of it. Without the room it is put in here,
-                // and reaches the room with the rest of the work done away from it.
-                if (r === live) return r.open(path, sha, text, head);
+                // it committed here; until then the session holds nothing of it, and an ask the room did not take
+                // changes nothing. Without the room it is put in here, and reaches the room with the rest of the work
+                // done away from it.
+                if (r === live) return void (await r.open(path, sha, text, head));
                 s.opened(path, text);
                 r.text.transact(() => r.files.set(path, new Y.Text(text)));
             },
         };
         stopSync = syncReview(s, r);
         // The project files earlier builds looked for: read now, before the build asks.
-        for (const path of keptList('project')) void s.read(path);
+        for (const path of reads.list('project')) void s.read(path);
         // A new paper opens on its root file (the preview builds it at once).
         if (root !== null && root in files) s.openFile(root);
         room = r;
@@ -298,18 +275,17 @@
         void checkUpstream();
     }
 
-    /** After someone else's commit `sha`: reads which files that are not text the branch has now (the room keeps only
-     *  texts). Until GitHub answers, the session goes on with what it had. */
+    /** After someone else's commit `sha`: reads the branch's files there (the room keeps only texts). Until GitHub
+     *  answers, the session goes on with what it had. */
     function refreshBlobs(s: Session, sha: string): void {
-        void githubToken()
-            .then((token) => treeAt(token, owner, repo, sha))
-            .then((t) => {
-                if (session !== s || head !== sha) return;
-                s.setCommittedBlobs(Object.fromEntries(t.files.filter((f) => !(f.path in s.base)).map((f) => [f.path, f.sha])));
-            })
-            .catch(() => {
+        filesAt(owner, repo, sha).then(
+            (files) => {
+                if (session === s && head === sha) s.setCommitted(files);
+            },
+            () => {
                 // The next commit reads it again.
-            });
+            },
+        );
     }
 
     /** Makes `sha` the head the page knows, and tells the session whether the branch on GitHub is still there. */
@@ -362,38 +338,17 @@
         }
     }
 
-    /** The texts of `paths` in `tree` (a commit's files; those it has, and can be read as text), reading only what
-     *  `fresh` (a later read of the branch) does not have the same. */
-    async function textsAt(tree: readonly TreeEntry[], paths: readonly string[], fresh: LoadedProject): Promise<Map<string, string>> {
-        const shas = new Map(tree.map((f) => [f.path, f.sha]));
-        const out = new Map<string, string>();
-        const dec = new TextDecoder('utf-8', { fatal: true });
-        const wanted: [string, string][] = [];
-        for (const path of paths) {
-            const sha = shas.get(path);
-            if (sha === undefined) continue;
-            const same = fresh.texts.get(path);
-            if (same?.blob === sha) out.set(path, same.text);
-            else wanted.push([path, sha]);
-        }
-        await pool(wanted, 24, async ([path, sha]) => {
-            try {
-                out.set(path, dec.decode(await blobBytes(sha)));
-            } catch {
-                // Not text: nothing to merge by lines.
-            }
-        });
-        return out;
+    /** The blobs of this repository, read once each (`BlobStore`). */
+    const blobs = repoBlobs(owner, repo);
+
+    /** `files` (a commit's) as a merge compares them: path → blob SHA. */
+    function treeOf(files: readonly TreeEntry[]): Map<string, string> {
+        return new Map(files.map((f) => [f.path, f.sha]));
     }
 
-    /** The bytes of blob `sha` of this repository: kept by this browser, or read from GitHub (and kept). */
-    async function blobBytes(sha: string): Promise<Uint8Array> {
-        const kept = (await keptBlobs([sha])).get(sha);
-        if (kept !== undefined) return kept;
-        const res = await gh((token) => blob(token, owner, repo, sha));
-        const bytes = new Uint8Array(await res.arrayBuffer());
-        void keepBlobs([[sha, bytes]]);
-        return bytes;
+    /** The blobs' sizes of `lists` (commits' files): sha → size. */
+    function sizesOf(...lists: (readonly TreeEntry[])[]): Map<string, number> {
+        return new Map(lists.flat().map((f) => [f.sha, f.size]));
     }
 
     onMount(() => {
@@ -403,9 +358,11 @@
                 // `/p/<owner>/<repo>/<branch>/<file>`: which part is the branch, which the file.
                 const ref = rest === '' ? { branch: null, path: null } : await resolveRef(owner, repo, rest);
                 if (ref.path !== null) root = ref.path;
-                const p = await loadProject(owner, repo, branch ?? ref.branch, (done, total) => (progress = { done, total }));
+                const p = await loadProject(owner, repo, branch ?? ref.branch, (done, total) => (progress = { done, total }), blobs);
                 const me = (await githubSession()).viewer;
                 if (cancelled) return;
+                // What this browser kept of someone else's projects is not theirs to find.
+                void claim(me.login);
                 branchName = p.branch;
                 remote = p.commit;
                 // Where the branch is on GitHub, asked every 30 s and when the page comes back: what moved it is
@@ -455,7 +412,7 @@
                  *  the branch's head when GitHub does not give that commit. */
                 const projectAt = async (sha: string, also: readonly string[]): Promise<LoadedProject> => {
                     if (sha === p.commit) return p;
-                    return loadProject(p.owner, p.repo, p.branch, () => {}, also, sha).catch(() => p);
+                    return loadProject(p.owner, p.repo, p.branch, () => {}, blobs, also, sha).catch(() => p);
                 };
                 const openAway = async (): Promise<void> => {
                     if (session || joining || cancelled) return;
@@ -551,8 +508,10 @@
                         welcome = { base, files, authors };
                         if (room !== r) return;
                         reviewSource?.setBase(files);
-                        // Files opened in the room while this page was away from it: committed here too.
-                        for (const f of files) if (f.text !== '' && session && !(f.path in session.base)) session.opened(f.path, f.text);
+                        // Files opened in the room while this page was away from it: committed here too. The room keeps a
+                        // file a commit deleted as committed empty: an empty one is opened only when it is committed.
+                        for (const f of files)
+                            if (session && !(f.path in session.base) && (f.text !== '' || f.path in session.committed)) session.opened(f.path, f.text);
                         reviewSource?.addAuthors(authors);
                         // After a reconnection: what was committed while this page was away is the head now.
                         if (session && base !== null && base !== head && !mine.has(base)) {
@@ -656,8 +615,8 @@
     let remote: string | null = null;
     /** What asks GitHub where the branch is. */
     let watcher: { stop: () => void; now: () => Promise<void> } | null = null;
-    /** The branch as read for the merge under way. */
-    let incoming: LoadedProject | null = null;
+    /** The branch as read for the merge under way: its new head, the session's head's files, and the new head's. */
+    let incoming: { readonly commit: string; readonly head: ReadonlyMap<string, string>; readonly files: readonly TreeEntry[] } | null = null;
     /** The commits made from this page. */
     const mine = new Set<string>();
     /** Every commit made from this page, those made without the room too. */

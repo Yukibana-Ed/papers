@@ -10,10 +10,8 @@ import { markdownOutline } from '#lib/model/markdown.ts';
 import { emptiedBy, parentOf, sortPaths, within } from '#lib/model/filetree.ts';
 import type { RoomTree } from '#lib/room/tree.svelte.ts';
 import { SvelteMap } from 'svelte/reactivity';
-import { FileIndex, asText, folderOf, lookUp, missingName } from '#lib/model/needed.ts';
-import { gitBlobSha } from '#lib/github/api.ts';
-
-export { gitBlobSha };
+import { FileIndex, MAX_GUESS, asText, folderOf, lookUp, missingName } from '#lib/model/needed.ts';
+import { gitBlobSha } from '#lib/model/blob-sha.ts';
 
 /** The data a session starts from: a repository at a branch, and its room. */
 export interface SessionSeed {
@@ -38,9 +36,12 @@ export interface SessionSeed {
     /** The repository's other files, listed but not read yet: each is read when it is opened or a document names it
      *  (`Session.read`). */
     readonly otherFiles?: readonly string[];
-    /** The blob SHA of each of the branch's files the session does not hold as text (`assets`, `unread`,
-     *  `otherFiles`); one not given gets a made-up SHA of its own. */
+    /** The branch's files at the commit the session stands on, texts included: path → blob SHA. A file of `assets`,
+     *  `unread` or `otherFiles` not given gets a made-up SHA of its own. */
     readonly blobs?: Readonly<Record<string, string>>;
+    /** The size in bytes of blobs of `blobs`, by SHA, where known: a file larger than `MAX_GUESS` is read only when it is
+     *  opened or a build looks for it. */
+    readonly sizes?: Readonly<Record<string, number>>;
 }
 
 /** A file as one commit leaves it: its text, and the ids of its characters in the room (an encoded `IdSet`, empty
@@ -69,9 +70,9 @@ export interface SessionBackend {
     /** Commits `files` as the user with `message` and returns the new commit's SHA; throws with a message to show
      *  when GitHub refuses. `coAuthors` (logins, never the user) get a `Co-authored-by` trailer each. */
     commit(message: string, files: readonly CommittedFile[], coAuthors: readonly string[]): Promise<string>;
-    /** The bytes of blob `sha`, a file of the repository the session does not hold (`otherFiles`, `unread`); throws
-     *  when GitHub does not give it. */
-    blob(sha: string): Promise<Uint8Array>;
+    /** The bytes of blob `sha` (of `size` bytes, when known), a file of the repository the session does not hold
+     *  (`otherFiles`, `unread`); throws when it cannot be read, with why. */
+    blob(sha: string, size?: number): Promise<Uint8Array>;
     /** Stores `bytes` (a file that is not text, uploaded here) in the repository, kept alive until a commit holds it,
      *  and returns its blob SHA; throws with a message to show when GitHub refuses. */
     upload(bytes: Uint8Array): Promise<string>;
@@ -79,8 +80,9 @@ export interface SessionBackend {
     settled(shas: readonly string[]): void;
     /** Puts `text`, the committed text of the tree's file `path` (blob `sha`), read after the session began, in the
      *  session as a text file: for everyone, through the room, where the user may write; else here only
-     *  (`Session.addText`). */
-    openText(path: string, sha: string, text: string): void;
+     *  (`Session.addText`). Resolves once it is in (`opened`), or once it is clear it will not come now: the room
+     *  refused, or did not answer. Never rejects. */
+    openText(path: string, sha: string, text: string): Promise<void>;
     /** Keeps, with the project, files its builds read that nothing fetched ahead: TeX Live files the engine fetched one
      *  at a time (`texLive`, from TeX Live's root) and project files read when a build looked for them (`project`). A
      *  first build elsewhere fetches them all at once (`Session.ahead`, `Session.remembered`). */
@@ -171,8 +173,11 @@ export class Session {
     files = $state<Record<string, string>>({});
     /** The project's text files in the order the file list shows them. */
     order = $derived(Object.keys(this.files).toSorted(sortPaths));
-    /** The branch's files the session does not hold as text, as last committed: path → blob SHA. */
-    committedBlobs = $state<Record<string, string>>({});
+    /** The branch's files at the session's head, texts included: path → blob SHA. A file the session holds as text has
+     *  its committed text in `base` too; every other one is listed here only, and read when it is used. */
+    committed = $state<Record<string, string>>({});
+    /** Blobs' sizes in bytes, by SHA, where known. */
+    readonly #sizes = new Map<string, number>();
     /** Folders made here that hold nothing yet (git keeps no empty folder): each goes once a file is in it. */
     folders = $state<string[]>([]);
     /** The bytes of the build inputs that are not text, by blob SHA. */
@@ -185,11 +190,13 @@ export class Session {
     get tree(): RoomTree | null {
         return this.source?.tree ?? null;
     }
-    /** The files of the session's tree that are not text it holds: path → blob SHA. */
+    /** The files of the session's tree that are not text it holds: path → blob SHA. A committed file is one of them
+     *  until the session holds it as text (it has a committed text in `base` from then on), unless it went from its
+     *  path; so a read that fails, or is dropped on the way, changes nothing. */
     otherTree = $derived.by((): ReadonlyMap<string, string> => {
         const out = new Map<string, string>();
         const gone = this.tree?.gone;
-        for (const [path, sha] of Object.entries(this.committedBlobs)) if (gone?.get(path) !== sha && !(path in this.files)) out.set(path, sha);
+        for (const [path, sha] of Object.entries(this.committed)) if (gone?.get(path) !== sha && !(path in this.files) && !(path in this.base)) out.set(path, sha);
         for (const [path, sha] of this.tree?.placed ?? []) if (!(path in this.files)) out.set(path, sha);
         return out;
     });
@@ -299,10 +306,12 @@ export class Session {
         this.threads = [...seed.threads];
         this.presence = [...seed.presence];
         this.users = { ...seed.users };
+        this.committed = { ...seed.blobs };
+        for (const [sha, size] of Object.entries(seed.sizes ?? {})) this.#sizes.set(sha, size);
         const held = [...Object.keys(seed.assets ?? {}), ...Object.keys(seed.unread ?? {}), ...(seed.otherFiles ?? [])];
         held.forEach((path, i) => {
             const sha = seed.blobs?.[path] ?? i.toString(16).padStart(40, 'f');
-            this.committedBlobs[path] = sha;
+            this.committed[path] = sha;
             const bytes = seed.assets?.[path];
             if (bytes !== undefined) this.#bytes.set(sha, bytes);
             const why = seed.unread?.[path];
@@ -380,16 +389,19 @@ export class Session {
             file,
             add: r.add,
             del: r.del,
-            kind: !(file in this.base) || this.base[file] === '' ? 'added' : this.files[file] === undefined ? 'deleted' : 'modified',
+            kind: (!(file in this.base) && !(file in this.committed)) || this.base[file] === '' ? 'added' : this.files[file] === undefined ? 'deleted' : 'modified',
         })),
     );
 
     /** The tree's changes that have no lines (`TreeChange`), in the file list's order. */
     treeChanges = $derived.by((): TreeChange[] => {
         const out: TreeChange[] = [];
-        for (const [path, sha] of this.otherTree) if (this.committedBlobs[path] !== sha) out.push({ path, kind: 'added', sha });
-        for (const [path, sha] of Object.entries(this.committedBlobs)) if (!this.otherTree.has(path) && !(path in this.files)) out.push({ path, kind: 'deleted', sha });
-        for (const path of this.order) if (this.files[path] === '' && !(path in this.base)) out.push({ path, kind: 'added', sha: null });
+        for (const [path, sha] of this.otherTree) if (this.committed[path] !== sha) out.push({ path, kind: 'added', sha });
+        // A text file that went is a change of lines (`reviews`).
+        for (const [path, sha] of Object.entries(this.committed))
+            if (!this.otherTree.has(path) && !(path in this.files) && !(path in this.base)) out.push({ path, kind: 'deleted', sha });
+        // An empty file committed empty is no change, whoever opened it.
+        for (const path of this.order) if (this.files[path] === '' && !(path in this.base) && !(path in this.committed)) out.push({ path, kind: 'added', sha: null });
         return out.toSorted((a, b) => sortPaths(a.path, b.path));
     });
 
@@ -659,13 +671,13 @@ export class Session {
                 else base[c.path] = c.text;
             }
             this.base = base;
-            const blobs = { ...this.committedBlobs };
-            for (const t of tree) {
-                if (t.sha === null) continue;
-                if (t.kind === 'deleted') delete blobs[t.path];
-                else blobs[t.path] = t.sha;
+            const blobs = { ...this.committed };
+            for (const c of files) {
+                if (c.gone) delete blobs[c.path];
+                else if (!c.bytes) blobs[c.path] = await gitBlobSha(new TextEncoder().encode(c.text));
             }
-            this.committedBlobs = blobs;
+            for (const t of tree) if (t.kind === 'added' && t.sha !== null) blobs[t.path] = t.sha;
+            this.committed = blobs;
             const added = tree.flatMap(t => (t.kind === 'added' && t.sha !== null ? [t.sha] : []));
             if (added.length) this.backend?.settled(added);
             for (const [f, items] of ids) this.source?.setBaseIds(f, items);
@@ -695,30 +707,31 @@ export class Session {
         const held = this.#bytes.get(sha);
         if (held) return held;
         if (!this.backend) throw new Error('Not in this project');
-        const bytes = await this.backend.blob(sha);
-        return bytes;
+        return this.backend.blob(sha, this.#sizes.get(sha));
     }
 
     /** Reads the tree's file `path`, which the session does not hold yet, from the repository: a text (`asText`) joins
      *  the session's texts (`SessionBackend.openText`), anything else its bytes. A file that cannot be read is in
-     *  `unread` after. Does nothing for a file held or being read, or one not in the tree. */
-    read(path: string): Promise<void> {
+     *  `unread` after. Does nothing for a file held or being read, or one not in the tree; nor, with `guess` (a document
+     *  seems to name it), for one larger than `MAX_GUESS`. Never rejects. */
+    read(path: string, { guess = false }: { readonly guess?: boolean } = {}): Promise<void> {
         const sha = this.otherTree.get(path);
         if (sha === undefined || path in this.files || this.#bytes.has(sha) || this.#unreadWhy.has(sha)) return Promise.resolve();
+        if (guess && (this.#sizes.get(sha) ?? 0) > MAX_GUESS) return Promise.resolve();
         const backend = this.backend;
         if (backend === null) return Promise.resolve();
         const going = this.#reading.get(sha);
         if (going) return going;
         const run = (async (): Promise<void> => {
             try {
-                const bytes = await backend.blob(sha);
+                const bytes = await backend.blob(sha, this.#sizes.get(sha));
                 const text = asText(bytes);
                 const tree = this.tree;
                 if (text === null) this.#bytes.set(sha, bytes);
                 // Only if the file is still there and still this blob: it may have gone or changed while it was read.
                 else if (this.otherTree.get(path) !== sha) return;
                 // Committed at this path: the room puts it in as committed. Moved or uploaded here: a new text file.
-                else if (this.committedBlobs[path] === sha) backend.openText(path, sha, text);
+                else if (this.committed[path] === sha) await backend.openText(path, sha, text);
                 else if (tree && !this.readOnly)
                     tree.transact(() => {
                         tree.take(path, undefined);
@@ -748,9 +761,10 @@ export class Session {
     }
 
     /** Reads the tree's files that `diagnostics`, a build's, say it could not find (`missingName`), looked up from the
-     *  document's folder and the top. Returns whether it started reading any: the build then runs again when they come,
-     *  going on from just before it looked for them. */
-    readMissing(diagnostics: readonly Pick<Reported, 'message'>[]): boolean {
+     *  document's folder and the top. Returns null when there are none to read; else whether any of them came, once
+     *  the reads are done (the build runs again when they come, going on from just before it looked for them).
+     *  Never rejects. */
+    readMissing(diagnostics: readonly Pick<Reported, 'message'>[]): Promise<boolean> | null {
         const index = new FileIndex(this.otherTree.keys());
         const bases = [folderOf(this.root), []];
         const reads: string[] = [];
@@ -762,15 +776,16 @@ export class Session {
                 if (!this.#bytes.has(sha) && !(path in this.unread)) reads.push(path);
             }
         }
-        for (const path of reads) void this.read(path);
-        if (reads.length > 0 && !this.readOnly) this.backend?.remember([], reads);
-        return reads.length > 0;
+        if (reads.length === 0) return null;
+        if (!this.readOnly) this.backend?.remember([], reads);
+        // A text that came is in the room's document at once, and in `files` once the editor took it.
+        const came = (path: string): boolean => path in this.files || this.tree?.text(path) !== undefined || this.#bytes.has(this.otherTree.get(path) ?? '');
+        return Promise.all(reads.map(path => this.read(path))).then(() => reads.some(came));
     }
 
     /** Takes `text` as the committed text of `path`, which the session has just come to hold as text (opened by
      *  `read`, here or by someone else). */
     opened(path: string, text: string): void {
-        delete this.committedBlobs[path];
         if (!(path in this.base)) this.base = { ...this.base, [path]: text };
     }
 
@@ -813,6 +828,7 @@ export class Session {
                 }
                 const sha = this.backend ? await this.backend.upload(f.bytes) : await gitBlobSha(f.bytes);
                 this.#bytes.set(sha, f.bytes);
+                this.#sizes.set(sha, f.bytes.length);
                 placed.push([f.path, sha]);
             }
         } catch (e) {
@@ -823,23 +839,24 @@ export class Session {
                 const there = tree.text(path);
                 if (there) this.source?.replace(path, text);
                 else {
-                    if (this.otherTree.has(path)) tree.take(path, this.committedBlobs[path]);
+                    if (this.otherTree.has(path)) tree.take(path, this.committed[path]);
                     tree.setText(path, text);
                 }
             }
             for (const [path, sha] of placed) {
                 if (tree.text(path)) tree.dropText(path, path in this.base);
-                tree.put(path, sha, this.committedBlobs[path]);
+                tree.put(path, sha, this.committed[path]);
             }
         });
         this.#pruneFolders();
         if (tooLarge.length) this.flash(`Over 10 MB: ${tooLarge.join(', ')}`);
     }
 
-    /** Takes what the branch has now of the files the session does not hold as text (after someone else's commit):
-     *  path → blob SHA. */
-    setCommittedBlobs(blobs: Readonly<Record<string, string>>): void {
-        this.committedBlobs = { ...blobs };
+    /** Takes `files`, the branch's files at the session's head as GitHub lists them (after someone else's commit, or a
+     *  merge), as committed. */
+    setCommitted(files: readonly { readonly path: string; readonly sha: string; readonly size: number }[]): void {
+        for (const f of files) this.#sizes.set(f.sha, f.size);
+        this.committed = Object.fromEntries(files.map(f => [f.path, f.sha]));
     }
 
     // --- the file tree ---------------------------------------------------------------------------------------------------
@@ -893,8 +910,8 @@ export class Session {
                 }
                 const sha = other.get(from);
                 if (sha === undefined) continue;
-                tree.take(from, this.committedBlobs[from]);
-                tree.put(dest, sha, this.committedBlobs[dest]);
+                tree.take(from, this.committed[from]);
+                tree.put(dest, sha, this.committed[dest]);
             }
         });
         const folders = new Map(moves.filter(([f]) => f.endsWith('/')).map(([f, d]) => [f.slice(0, -1), d.slice(0, -1)]));
@@ -922,7 +939,7 @@ export class Session {
                 const sha = other.get(path);
                 if (sha === undefined) continue;
                 blobs.push([path, sha]);
-                tree.take(path, this.committedBlobs[path]);
+                tree.take(path, this.committed[path]);
             }
         });
         const emptied = new Set(paths.filter(p => p.endsWith('/')).map(p => p.slice(0, -1)));
@@ -938,7 +955,7 @@ export class Session {
     revertTree(c: TreeChange): void {
         const tree = this.tree;
         if (!tree || this.readOnly) return;
-        const committed = this.committedBlobs[c.path];
+        const committed = this.committed[c.path];
         tree.transact(() => {
             if (c.sha === null) tree.dropText(c.path, false);
             else if (c.kind === 'deleted' || committed !== undefined) tree.put(c.path, committed ?? c.sha, committed);
@@ -958,7 +975,7 @@ export class Session {
         const taken = new Set(this.entries);
         tree.transact(() => {
             for (const [path, text] of u.texts) if (!taken.has(path)) tree.setText(path, text);
-            for (const [path, sha] of u.blobs) if (!taken.has(path)) tree.put(path, sha, this.committedBlobs[path]);
+            for (const [path, sha] of u.blobs) if (!taken.has(path)) tree.put(path, sha, this.committed[path]);
         });
         this.folders = [...this.folders, ...u.folders];
         const first = u.texts[0]?.[0];

@@ -3,6 +3,10 @@
  *  once, to check who joins which room. Every function takes the token as an argument and keeps nothing. Those three
  *  take the API's address too, for the browser tests' stand-in GitHub (`githubApi` in server/auth.ts). */
 
+import { gitBlobSha } from '#lib/model/blob-sha.ts';
+
+export { gitBlobSha };
+
 const API = 'https://api.github.com';
 const UA = 'yukibana-papers';
 
@@ -170,21 +174,7 @@ export interface TreeEntry {
     readonly size: number;
 }
 
-/** The head commit of `branch` and the files of its tree, recursively. `truncated` when GitHub cut the list (above
- *  100 000 entries or 7 MB). */
-export async function tree(token: string, owner: string, repo: string, branch: string): Promise<{ commit: string; files: TreeEntry[]; truncated: boolean }> {
-    return treeAt(token, owner, repo, await headOf(token, owner, repo, branch));
-}
-
-/** The commit `branch` of `owner/repo` is at. */
-export async function headOf(token: string, owner: string, repo: string, branch: string): Promise<string> {
-    const ref = await json<{ object: { sha: string } }>(
-        await githubFetch(`${API}/repos/${repoPath(owner, repo)}/git/ref/heads/${encodeURIComponent(branch)}`, { headers: headers(token) }),
-    );
-    return ref.object.sha;
-}
-
-/** The files of commit `head` (blobs only), as `tree` gives them, in one call (GitHub takes a commit for its tree). */
+/** The files of commit `head` (blobs only), in one call (GitHub takes a commit for its tree). */
 export async function treeAt(token: string, owner: string, repo: string, head: string): Promise<{ commit: string; files: TreeEntry[]; truncated: boolean }> {
     if (!/^[0-9a-f]{40}$/.test(head)) throw new GitHubError(400, 'Invalid commit');
     const t = await json<{ tree: { path: string; type: string; sha: string; size?: number }[]; truncated: boolean }>(
@@ -199,16 +189,6 @@ export async function blob(token: string, owner: string, repo: string, sha: stri
     const r = await githubFetch(`${API}/repos/${repoPath(owner, repo)}/git/blobs/${sha}`, { headers: headers(token, 'application/vnd.github.raw') });
     if (!r.ok) throw new GitHubError(r.status, `GitHub answered ${r.status}`);
     return r;
-}
-
-/** The git blob SHA of `bytes`, as git computes it: SHA-1 of `blob <length>\0` and the bytes. */
-export async function gitBlobSha(bytes: Uint8Array): Promise<string> {
-    const head = new TextEncoder().encode(`blob ${bytes.length}\0`);
-    const all = new Uint8Array(head.length + bytes.length);
-    all.set(head);
-    all.set(bytes, head.length);
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-1', all));
-    return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
 }
 
 /** How many blobs one GraphQL call asks for at most (cost 1 per 100). */

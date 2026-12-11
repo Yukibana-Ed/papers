@@ -177,53 +177,6 @@ export interface FileToMerge {
     readonly mine: string | null;
 }
 
-/** The files of a merge, ordered by `order`: each text file whose text at the new head (`incoming`, path → text) is not
- *  its text in `base` (path → text, at the commit both sides started from). A file of `base` the new head lacks is gone
- *  when `gone(path)` says so; otherwise the new head has it but it was not read, and it is left out. A file both lack, or
- *  has empty in one and lacks in the other, is not changed. `mine` is the session's files. */
-export function filesToMerge(
-    base: ReadonlyMap<string, string>,
-    incoming: ReadonlyMap<string, string>,
-    gone: (path: string) => boolean,
-    mine: ReadonlyMap<string, string>,
-    order: (a: string, b: string) => number,
-): FileToMerge[] {
-    const out: FileToMerge[] = [];
-    for (const path of new Set([...base.keys(), ...incoming.keys()])) {
-        const was = base.get(path) ?? null;
-        const now = incoming.get(path) ?? (gone(path) ? null : undefined);
-        if (now === undefined || (now ?? '') === (was ?? '')) continue;
-        out.push({ path, from: null, binary: false, base: was, incoming: now, mine: mine.get(path) ?? null });
-    }
-    return out.toSorted((a, b) => order(a.path, b.path));
-}
-
-/** The files the session does not hold as text, as a merge takes them: `base`, `incoming` and `mine` are those files of
- *  the three sides (path → file). Returns the files the new head changed (`files`, as `filesToMerge` gives them; a file
- *  that is not text on some side is `binary`), and the files only the session changed (`kept`: what the session has
- *  there, null for none), which stay the session's after the merge. Precondition: the three maps hold no file the
- *  session holds as text. */
-export function otherFilesToMerge(
-    base: ReadonlyMap<string, TreeFile>,
-    incoming: ReadonlyMap<string, TreeFile>,
-    mine: ReadonlyMap<string, TreeFile>,
-): { files: FileToMerge[]; kept: { path: string; file: TreeFile | null }[] } {
-    const files: FileToMerge[] = [];
-    const kept: { path: string; file: TreeFile | null }[] = [];
-    for (const path of new Set([...base.keys(), ...incoming.keys(), ...mine.keys()])) {
-        const sides = [base.get(path) ?? null, incoming.get(path) ?? null, mine.get(path) ?? null] as const;
-        const [b, i, m] = sides;
-        if (b?.sha === i?.sha) {
-            if (m?.sha !== i?.sha) kept.push({ path, file: m });
-            continue;
-        }
-        const binary = sides.some(f => f !== null && f.text === null);
-        const value = (f: TreeFile | null): string | null => (f === null ? null : binary ? f.sha : f.text);
-        files.push({ path, from: null, binary, base: value(b), incoming: value(i), mine: value(m) });
-    }
-    return { files, kept };
-}
-
 /** How alike two texts are, from 0 to 1: the lines they share (as many times as both have them) against all their
  *  lines, blank lines left out, as git's rename detection measures it, roughly. */
 export function likeness(a: string, b: string): number {

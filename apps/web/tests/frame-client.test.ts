@@ -113,7 +113,7 @@ describe('FrameClient', () => {
 
 describe('collapseQueue', () => {
     const queue: AppMessage[] = [
-        { type: 'project', files: {}, root: 'a.tex', engine: 'pdflatex' },
+        { type: 'project', files: {}, root: 'a.tex', engine: 'pdflatex', key: 'o/r#main' },
         { type: 'files', changes: [{ path: 'a.tex', contents: 'x' }] },
         { type: 'zoom', zoom: 1 },
         { type: 'lsp-start', server: 'tinymist' },

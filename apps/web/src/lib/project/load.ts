@@ -1,11 +1,12 @@
-import { GitHubError, TEXTS_PER_CALL, blob, blobTexts, branchNames, headOf, repoInfo, treeAt, type TreeEntry } from '#lib/github/api.ts';
-import { keepBlobs, keepTree, keptBlobs, keptTree } from '#lib/github/cache.ts';
+import { GitHubError, blob, blobTexts, branchHead, branchNames, repoInfo, treeAt, type TreeEntry } from '#lib/github/api.ts';
+import { BlobStore, BlobUnread, pool } from '#lib/github/blobs.ts';
+import { keepTree, keptTree } from '#lib/github/cache.ts';
 import { SignInNeeded, dropToken, githubToken } from '#lib/github/token.ts';
 import { sortPaths } from '#lib/model/filetree.ts';
-import { FileIndex, MAX_TEXT, asText, neededFiles, scanText } from '#lib/model/needed.ts';
+import { FileIndex, MAX_GUESS, asText, neededFiles, scanText } from '#lib/model/needed.ts';
 import { findRoots, includedFiles } from '#lib/model/tex.ts';
 
-export { sortPaths };
+export { pool, sortPaths };
 
 /** A repository's branch, read for editing: every file listed, and the files the documents need read. */
 export interface LoadedProject {
@@ -24,12 +25,11 @@ export interface LoadedProject {
     readonly order: readonly string[];
     /** Every file of the tree: path → blob SHA. */
     readonly blobs: ReadonlyMap<string, string>;
+    /** The size in bytes of every blob of the tree, by SHA. */
+    readonly sizes: ReadonlyMap<string, number>;
     /** The files of the tree that could not be read, each with why, as a clause to show. */
     readonly unread: ReadonlyMap<string, string>;
 }
-
-/** The largest file read up front because a document seems to name it. */
-const MAX_GUESS = 16 * 1024 * 1024;
 
 /** Why a project did not open: `signin` (the user must sign in again), `missing` (no such repository or branch, or
  *  no access to it), or `failed` (anything else); the message is fit to show. */
@@ -39,22 +39,6 @@ export class LoadError extends Error {
         super(message);
         this.kind = kind;
     }
-}
-
-/** Runs `f` over `items`, `n` at a time. */
-export async function pool<T, R>(items: readonly T[], n: number, f: (t: T) => Promise<R>): Promise<R[]> {
-    const out: R[] = [];
-    let next = 0;
-    await Promise.all(
-        Array.from({ length: Math.min(n, items.length) }, async () => {
-            while (next < items.length) {
-                const i = next++;
-                const item = items[i];
-                if (item !== undefined) out[i] = await f(item);
-            }
-        }),
-    );
-    return out;
 }
 
 /** A GitHub call with the page's token, its failures as `LoadError`s. */
@@ -72,44 +56,80 @@ export async function gh<T>(f: (token: string) => Promise<T>): Promise<T> {
     }
 }
 
-/** Reads `branch` (or the default branch) of `owner/repo` from GitHub, from this page: one tree listing, then the
- *  files the project needs (`neededFiles`: the document sources and what they name), 24 at a time, and the files of
- *  `also`. Every other file is listed but not read until it is used: the same rule for every repository, whatever its
- *  size or layout. A file is text when its bytes are (`asText`), whatever its name. A file GitHub did not give is in
+/** The blobs of `owner/repo`, read with the page's token (`BlobStore`): a sign-in failure is a `LoadError`, and any
+ *  other a `BlobUnread`. */
+export function repoBlobs(owner: string, repo: string): BlobStore {
+    return new BlobStore({
+        texts: shas => gh(token => blobTexts(token, owner, repo, shas)),
+        async bytes(sha) {
+            try {
+                return new Uint8Array(await (await gh(token => blob(token, owner, repo, sha))).arrayBuffer());
+            } catch (e) {
+                if (e instanceof LoadError && e.kind === 'signin') throw e;
+                throw new BlobUnread(sha, 'GitHub did not give it', { cause: e });
+            }
+        },
+    });
+}
+
+/** The files of commit `commit` of `owner/repo` (blobs only): as this browser kept them, else from GitHub (and kept).
+ *  Throws a `LoadError` when GitHub cut the listing short: a project that opened without the rest would look complete. */
+export async function filesAt(owner: string, repo: string, commit: string): Promise<TreeEntry[]> {
+    const key = `${owner}/${repo}`.toLowerCase();
+    const kept = await keptTree(key, commit);
+    if (kept !== null) return kept;
+    const t = await gh(token => treeAt(token, owner, repo, commit));
+    // GitHub lists at most 100,000 entries in one tree.
+    if (t.truncated) throw new LoadError('failed', 'Too many files to open');
+    void keepTree(key, commit, t.files);
+    return t.files;
+}
+
+/** Reads `branch` (or the default branch) of `owner/repo` from GitHub, from this page: its file list (`filesAt`), then
+ *  through `blobs` the files the project needs (`neededFiles`: the document sources and what they name), and the files
+ *  of `also`. Every other file is listed but not read until it is used: the same rule for every repository, whatever its
+ *  size or layout. A file is text when its bytes are (`asText`), whatever its name. A file that could not be read is in
  *  `unread`, with why. With `at`, a commit of the branch's history, the files are read at that commit instead of the
- *  branch's head. Throws a `LoadError` when GitHub cut the tree listing short. */
+ *  branch's head. Throws a `LoadError`. */
 export async function loadProject(
     owner: string,
     repo: string,
     branch: string | null,
     onProgress: (done: number, total: number) => void,
+    blobs: BlobStore,
     also: readonly string[] = [],
     at: string | null = null,
 ): Promise<LoadedProject> {
     // The branch's head is asked for beside the repository when the branch is known: one round trip.
-    const [info, known] = await Promise.all([gh(token => repoInfo(token, owner, repo)), branch === null || at !== null ? null : gh(token => headOf(token, owner, repo, branch))]);
+    const [info, known] = await Promise.all([
+        gh(token => repoInfo(token, owner, repo)),
+        branch === null || at !== null ? null : gh(token => branchHead(token, owner, repo, branch)),
+    ]);
     const b = branch ?? info.defaultBranch;
-    const commit = at ?? known ?? (await gh(token => headOf(token, owner, repo, b)));
-    // The files of the branch's head this browser listed before are kept (`cache.ts`).
-    const key = `${owner}/${repo}#${b}`.toLowerCase();
-    const kept = at === null ? await keptTree(key, commit) : null;
-    const t = kept === null ? await gh(token => treeAt(token, owner, repo, commit)) : { commit, files: kept, truncated: false };
-    // GitHub lists at most 100,000 entries in one tree: a project that opened without the rest would look complete.
-    if (t.truncated) throw new LoadError('failed', 'Too many files to open');
-    if (kept === null && at === null) void keepTree(key, commit, t.files);
-    const read = await readNeeded(owner, repo, t.files, also, onProgress);
-    const order = t.files.map(f => f.path).toSorted(sortPaths);
-    const blobs = new Map(t.files.map(f => [f.path, f.sha]));
-    return { owner, repo, branch: b, defaultBranch: info.defaultBranch, access: info.access, commit: t.commit, ...read, order, blobs };
+    const commit = at ?? known ?? (await gh(token => branchHead(token, owner, repo, b)));
+    const files = await filesAt(owner, repo, commit);
+    const read = await readNeeded(files, also, blobs, onProgress);
+    const order = files.map(f => f.path).toSorted(sortPaths);
+    return {
+        owner,
+        repo,
+        branch: b,
+        defaultBranch: info.defaultBranch,
+        access: info.access,
+        commit,
+        ...read,
+        order,
+        blobs: new Map(files.map(f => [f.path, f.sha])),
+        sizes: new Map(files.map(f => [f.sha, f.size])),
+    };
 }
 
-/** Reads the files of `files` (a tree's) that the project needs, and those of `also`, in rounds: each round reads what
- *  the texts read so far name. */
+/** Reads, through `blobs`, the files of `files` (a tree's) that the project needs, and those of `also`, in rounds: each
+ *  round reads what the texts read so far name. */
 async function readNeeded(
-    owner: string,
-    repo: string,
     files: readonly TreeEntry[],
     also: readonly string[],
+    blobs: BlobStore,
     onProgress: (done: number, total: number) => void,
 ): Promise<Pick<LoadedProject, 'texts' | 'assets' | 'unread'>> {
     const byPath = new Map(files.map(f => [f.path, f]));
@@ -137,72 +157,22 @@ async function readNeeded(
         for (const f of round) tried.add(f.path);
         total += round.length;
         onProgress(done, total);
-        await readFiles(owner, repo, round, (f, got) => {
-            if (got === null) unread.set(f.path, 'GitHub did not give it');
-            else if (typeof got === 'string') texts.set(f.path, { text: got, blob: f.sha });
-            else assets.set(f.path, got);
-            onProgress(++done, total);
-        });
+        await Promise.all(
+            round.map(async f => {
+                try {
+                    const bytes = await blobs.read(f.sha, f.size);
+                    const text = asText(bytes);
+                    if (text === null) assets.set(f.path, bytes);
+                    else texts.set(f.path, { text, blob: f.sha });
+                } catch (e) {
+                    if (e instanceof LoadError && e.kind === 'signin') throw e;
+                    unread.set(f.path, e instanceof BlobUnread ? e.message : 'GitHub did not give it');
+                }
+                onProgress(++done, total);
+            }),
+        );
     }
     return { texts, assets, unread };
-}
-
-/** How many GraphQL calls for texts are in flight at most. */
-const TEXT_CALLS_AT_ONCE = 4;
-
-/** Reads `all` of `owner/repo`, giving each to `got`: its text when it is text (`asText`), else its bytes, or null
- *  when GitHub did not give it. A blob this browser kept is taken from there (`cache.ts`), and every blob read is
- *  kept. Texts come a hundred to a GraphQL call (measured 2026-12-04: 300 files in 0.6 to 1.5 s,
- *  against 3.6 to 4 s for REST 24 at a time); a file that call does not give as text (binary, cut short, another
- *  encoding, larger than `MAX_TEXT`, or the call failed) comes through REST, 24 at a time. Rethrows a sign-in
- *  `LoadError`. */
-async function readFiles(owner: string, repo: string, all: readonly TreeEntry[], got: (f: TreeEntry, contents: string | Uint8Array | null) => void): Promise<void> {
-    // What this browser kept from before costs nothing.
-    const kept = await keptBlobs([...new Set(all.map(f => f.sha))]);
-    const files: TreeEntry[] = [];
-    for (const f of all) {
-        const bytes = kept.get(f.sha);
-        if (bytes === undefined) files.push(f);
-        else got(f, asText(bytes) ?? bytes);
-    }
-    const fetched = new Map<string, Uint8Array>();
-    const give = (f: TreeEntry, contents: string | Uint8Array | null, bytes: Uint8Array | null): void => {
-        if (bytes !== null) fetched.set(f.sha, bytes);
-        got(f, contents);
-    };
-    const rest = new Map(files.map(f => [f.sha, f]));
-    const small = files.filter(f => f.size <= MAX_TEXT);
-    const calls: TreeEntry[][] = [];
-    for (let i = 0; i < small.length; i += TEXTS_PER_CALL) calls.push(small.slice(i, i + TEXTS_PER_CALL));
-    await pool(calls, TEXT_CALLS_AT_ONCE, async call => {
-        let texts: Map<string, string>;
-        try {
-            texts = await gh(token => blobTexts(token, owner, repo, [...new Set(call.map(f => f.sha))]));
-        } catch (e) {
-            if (e instanceof LoadError && e.kind === 'signin') throw e;
-            return;
-        }
-        for (const f of call) {
-            const text = texts.get(f.sha);
-            if (text === undefined) continue;
-            // GitHub's test for text is not ours: a text with a NUL early on, say, is held as bytes.
-            const bytes = new TextEncoder().encode(text);
-            rest.delete(f.sha);
-            give(f, asText(bytes) ?? bytes, bytes);
-        }
-    });
-    const left = files.filter(f => rest.has(f.sha));
-    await pool(left, 24, async f => {
-        try {
-            const r = await gh(token => blob(token, owner, repo, f.sha));
-            const bytes = new Uint8Array(await r.arrayBuffer());
-            give(f, asText(bytes) ?? bytes, bytes);
-        } catch (e) {
-            if (e instanceof LoadError && e.kind === 'signin') throw e;
-            give(f, null, null);
-        }
-    });
-    void keepBlobs(fetched);
 }
 
 /** The documents of a loaded project, and the files the first one reads, for the tabs to open with. */

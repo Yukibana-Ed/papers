@@ -50,13 +50,14 @@ function fetchNow(path: string): Uint8Array {
     const rel = path.slice(ROOT.length + 1);
     const early = came.get(rel);
     if (early !== undefined) return early;
-    fetchedNow.add(rel);
     const request = new XMLHttpRequest();
     request.open('GET', `${TL_FILE_PATH}${rel.split('/').map(encodeURIComponent).join('/')}`, false);
     request.responseType = 'arraybuffer';
     request.send();
     const body: unknown = request.response;
     if (request.status !== 200 || !(body instanceof ArrayBuffer)) throw new Error(`TeX Live's ${rel}: HTTP ${request.status}`);
+    // Only a file that came is worth fetching ahead next time.
+    fetchedNow.add(rel);
     return new Uint8Array(body);
 }
 

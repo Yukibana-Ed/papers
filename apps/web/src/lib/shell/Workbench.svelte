@@ -299,7 +299,7 @@
         needTimer = window.setTimeout(() => {
             untrack(() => {
                 for (const path of neededFiles(paths, (p) => files[p] ?? asScanned(p), index)) {
-                    if (other.has(path) && !(path in s.unread)) void s.read(path);
+                    if (other.has(path) && !(path in s.unread)) void s.read(path, { guess: true });
                 }
             });
         }, 400);

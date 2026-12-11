@@ -103,7 +103,7 @@ export class MergePlan {
     readonly files: readonly MergeFile[];
     /** The session's text document when the merge began, encoded. */
     readonly state: Uint8Array;
-    /** The files only the session changed, that it keeps as they are (`otherFilesToMerge`). */
+    /** The files only the session changed, that it keeps as they are (`mergeInput`). */
     readonly kept: readonly { readonly path: string; readonly file: TreeFile | null }[];
     /** The file the window shows. */
     current = $state('');

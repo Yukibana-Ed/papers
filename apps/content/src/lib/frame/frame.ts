@@ -87,10 +87,10 @@ export class Frame {
                 for (const [path, contents] of Object.entries(m.files)) this.#files.set(path, contents);
                 this.#root = m.root;
                 this.#engineName = m.engine;
-                this.#key = m.key ?? null;
+                this.#key = m.key;
                 this.#markdown.changed(this.#files, Object.keys(m.files));
                 this.#schedule(0);
-                if (m.key !== undefined) void this.#showKept(m.key, m.root);
+                void this.#showKept(m.key, m.root);
                 return;
             case 'files':
                 for (const c of m.changes) {
