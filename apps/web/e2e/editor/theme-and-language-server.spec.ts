@@ -43,7 +43,7 @@ test('without the preview frame, the editor works and the Typst language server 
     await page.waitForTimeout(500);
     await expect(page.locator('.suggest-widget.message.visible .message', { hasText: 'Loading' })).toHaveCount(0);
     await expect.poll(() => languageServer(page), { timeout: 40_000 }).toMatchObject({ status: 'failed', detail: 'the preview frame cannot be reached' });
-    await expect(page.locator('[data-lsp="failed"]')).toBeVisible();
+    await expect(page.locator('[data-lsp="failed"][data-server="tinymist"]')).toBeVisible();
 });
 
 test('a LaTeX paper does not load the Typst language server; opening a Typst file does', async ({ page }) => {

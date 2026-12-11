@@ -1,0 +1,7 @@
+# What exists only inside algorithmic is the engine's answer (oracle/envprobe.sh article
+# algorithmic, variant 10, with an \item): the \STATE family.
+[package]
+name = "algorithmic"
+[env.algorithmic]
+closed = true
+binds = ["AND", "BODY", "COMMENT", "ELSE", "ELSIF", "ENDBODY", "ENDFOR", "ENDIF", "ENDINPUTS", "ENDLOOP", "ENDOUTPUTS", "ENDWHILE", "ENSURE", "FALSE", "FOR", "FORALL", "GLOBALS", "IF", "INPUTS", "LOOP", "NOT", "OR", "OUTPUTS", "PRINT", "REPEAT", "REQUIRE", "RETURN", "STATE", "STMT", "TO", "TRUE", "UNTIL", "WHILE", "XOR"]

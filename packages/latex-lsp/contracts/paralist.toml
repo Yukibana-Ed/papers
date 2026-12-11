@@ -1,0 +1,8 @@
+# What exists only inside each list is the engine's answer (oracle/envprobe.sh article paralist,
+# variant 10, with an \item): no public name. paralist leaves description as LaTeX's.
+[package]
+name = "paralist"
+[env.itemize]
+closed = true
+[env.enumerate]
+closed = true

@@ -1,0 +1,267 @@
+# biblatex: the commands that take citation keys and name databases. Probes type the citation
+# commands (below the mark); what they cannot type is written here: preamble-only resources, the
+# definers' effects, and signatures reviewed by hand. Multicite commands repeat their last arguments
+# (`@3`): `\cites(pre)(post)[p]{a}[q]{b}`.
+[package]
+name = "biblatex"
+
+[cmd.addbibresource]
+args = "o m:bib"
+pure = true
+[cmd.addglobalbib]
+args = "o m:bib"
+pure = true
+[cmd.addsectionbib]
+args = "o m:bib"
+pure = true
+[cmd.bibliography]
+args = "m:bib"
+pure = true
+# A reference section's own databases: `\begin{refsection}[extra.bib]`, `\newrefsection[extra.bib]`.
+[cmd.newrefsection]
+args = "o:bib"
+pure = true
+[env.refsection]
+args = "o:bib"
+[cmd.DeclareCiteCommand]
+args = "s m:cs o:code m:code m:code m:code m:code"
+effect = ["xcmd #2 args=s|o|o|m:cite local=1"]
+[cmd.DeclareMultiCiteCommand]
+args = "m:cs o:code m:code m:code"
+effect = ["xcmd #1 args=d()|d()|o|o|m:cite|@3 local=1"]
+# The set's key is defined, its members cited (the probe sees both as cited).
+[cmd.defbibentryset]
+args = "m:cite-def m:cite"
+pure = true
+# `[prenote][postnote]{key}[format]{field}`: the probe sees the key only.
+[cmd.citename]
+args = "o o m:cite o m"
+pure = true
+[cmd.citelist]
+args = "o o m:cite o m"
+pure = true
+[cmd.citefield]
+args = "o o m:cite o m"
+pure = true
+
+# Probed by oracle/citeprobe.py (do not edit below; regenerate):
+# 1022 commands of biblatex probed in 54 pdflatex runs.
+[cmd.Autocite]
+args = "s o o m:cite"
+pure = true
+[cmd.Autocites]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.Avolcite]
+args = "o m o m:cite"
+pure = true
+[cmd.Avolcites]
+args = "d() d() o m o m:cite @4"
+pure = true
+[cmd.Cite]
+args = "s o o m:cite"
+pure = true
+[cmd.Citeauthor]
+args = "s o o m:cite"
+pure = true
+[cmd.Cites]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.Citetitle]
+args = "s o o m:cite"
+pure = true
+[cmd.Fnotecite]
+args = "s o o m:cite"
+pure = true
+[cmd.Footcite]
+args = "s o o m:cite"
+pure = true
+[cmd.Footcites]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.Footcitetext]
+args = "s o o m:cite"
+pure = true
+[cmd.Footcitetexts]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.Ftvolcite]
+args = "o m o m:cite"
+pure = true
+[cmd.Fvolcite]
+args = "o m o m:cite"
+pure = true
+[cmd.Fvolcites]
+args = "d() d() o m o m:cite @4"
+pure = true
+[cmd.Notecite]
+args = "s o o m:cite"
+pure = true
+[cmd.Parencite]
+args = "s o o m:cite"
+pure = true
+[cmd.Parencites]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.Pnotecite]
+args = "s o o m:cite"
+pure = true
+[cmd.Pvolcite]
+args = "o m o m:cite"
+pure = true
+[cmd.Pvolcites]
+args = "d() d() o m o m:cite @4"
+pure = true
+[cmd.Smartcite]
+args = "s o o m:cite"
+pure = true
+[cmd.Smartcites]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.Svolcite]
+args = "o m o m:cite"
+pure = true
+[cmd.Svolcites]
+args = "d() d() o m o m:cite @4"
+pure = true
+[cmd.Textcite]
+args = "s o o m:cite"
+pure = true
+[cmd.Textcites]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.Tvolcite]
+args = "o m o m:cite"
+pure = true
+[cmd.Tvolcites]
+args = "d() d() o m o m:cite @4"
+pure = true
+[cmd.Volcite]
+args = "o m o m:cite"
+pure = true
+[cmd.Volcites]
+args = "d() d() o m o m:cite @4"
+pure = true
+[cmd.autocite]
+args = "s o o m:cite"
+pure = true
+[cmd.autocites]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.avolcite]
+args = "o m o m:cite"
+pure = true
+[cmd.avolcites]
+args = "d() d() o m o m:cite @4"
+pure = true
+[cmd.cite]
+args = "s o o m:cite"
+pure = true
+[cmd.citeauthor]
+args = "s o o m:cite"
+pure = true
+[cmd.citedate]
+args = "s o o m:cite"
+pure = true
+[cmd.cites]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.citetitle]
+args = "s o o m:cite"
+pure = true
+[cmd.citeurl]
+args = "s o o m:cite"
+pure = true
+[cmd.citeyear]
+args = "s o o m:cite"
+pure = true
+[cmd.fnotecite]
+args = "s o o m:cite"
+pure = true
+[cmd.footcite]
+args = "s o o m:cite"
+pure = true
+[cmd.footcites]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.footcitetext]
+args = "s o o m:cite"
+pure = true
+[cmd.footcitetexts]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.footfullcite]
+args = "s o o m:cite"
+pure = true
+[cmd.ftvolcite]
+args = "o m o m:cite"
+pure = true
+[cmd.ftvolcites]
+args = "d() d() o m o m:cite @4"
+pure = true
+[cmd.fullcite]
+args = "s o o m:cite"
+pure = true
+[cmd.fvolcite]
+args = "o m o m:cite"
+pure = true
+[cmd.fvolcites]
+args = "d() d() o m o m:cite @4"
+pure = true
+[cmd.nocite]
+args = "m:cite"
+pure = true
+[cmd.notecite]
+args = "s o o m:cite"
+pure = true
+[cmd.parencite]
+args = "s o o m:cite"
+pure = true
+[cmd.parencites]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.pnotecite]
+args = "s o o m:cite"
+pure = true
+[cmd.pvolcite]
+args = "o m o m:cite"
+pure = true
+[cmd.pvolcites]
+args = "d() d() o m o m:cite @4"
+pure = true
+[cmd.smartcite]
+args = "s o o m:cite"
+pure = true
+[cmd.smartcites]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.supercite]
+args = "s o o m:cite"
+pure = true
+[cmd.supercites]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.svolcite]
+args = "o m o m:cite"
+pure = true
+[cmd.svolcites]
+args = "d() d() o m o m:cite @4"
+pure = true
+[cmd.textcite]
+args = "s o o m:cite"
+pure = true
+[cmd.textcites]
+args = "d() d() o o m:cite @3"
+pure = true
+[cmd.tvolcite]
+args = "o m o m:cite"
+pure = true
+[cmd.tvolcites]
+args = "d() d() o m o m:cite @4"
+pure = true
+[cmd.volcite]
+args = "o m o m:cite"
+pure = true
+[cmd.volcites]
+args = "d() d() o m o m:cite @4"
+pure = true

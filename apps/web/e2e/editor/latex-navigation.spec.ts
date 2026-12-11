@@ -1,8 +1,14 @@
 import { expect, test, type Page } from '@playwright/test';
-import { caretAt, openDemo, sessionText, state } from './helpers.ts';
+import { caretAt, languageServer, openDemo, sessionText, state } from './helpers.ts';
 
-/** Go to definition, find references and rename for LaTeX in the editor itself. The demo cites becker2019 and
- *  hattie2007 from sections/intro.tex; their entries are in refs.bib. */
+/** Go to definition, links and find references from the LaTeX language server in the content frame, rename from the
+ *  editor itself. The demo cites becker2019 and hattie2007 from sections/intro.tex; their entries are in refs.bib. */
+
+/** Opens the demo and waits for the LaTeX language server. */
+async function ready(page: Page): Promise<void> {
+    await openDemo(page);
+    await expect.poll(() => languageServer(page, 'latex'), { timeout: 60_000 }).toMatchObject({ status: 'ready' });
+}
 
 /** Puts the caret inside `word` in `file`. */
 async function caretIn(page: Page, file: string, word: string): Promise<void> {
@@ -11,13 +17,80 @@ async function caretIn(page: Page, file: string, word: string): Promise<void> {
     await caretAt(page, file, lines.length, (lines.at(-1) ?? '').length + 3);
 }
 
+/** Types `text` in `file` at (`line`, `column`). */
+async function typeAt(page: Page, file: string, line: number, column: number, text: string): Promise<void> {
+    await caretAt(page, file, line, column);
+    await page.keyboard.type(text);
+}
+
+/** The latex server's problems, by file: present once it has reported on a file, even with nothing. */
+async function reported(page: Page): Promise<Record<string, readonly unknown[]> | null> {
+    return page.evaluate(
+        () =>
+            (Reflect.get(window, '__papersTest') as { session: { languageProblems: Record<string, Record<string, readonly unknown[]>> } }).session.languageProblems['latex'] ??
+            null,
+    );
+}
+
 test.describe('LaTeX navigation', () => {
     test('go to definition opens the bibliography at the entry', async ({ page }) => {
-        await openDemo(page);
+        await ready(page);
         await caretIn(page, 'sections/intro.tex', 'becker2019');
         await page.keyboard.press('F12');
         await expect.poll(async () => (await state(page)).shown.startsWith('@inproceedings{becker2019,')).toBe(true);
         expect((await state(page)).caret?.line).toBe(1);
+    });
+
+    test('go to definition finds a \\label and a \\newcommand in other files', async ({ page }) => {
+        await ready(page);
+        await typeAt(page, 'paper.tex', 7, 1, '\\newcommand{\\passtime}{t_{\\text{pass}}}\n');
+        await typeAt(page, 'sections/intro.tex', 1, 23, '\\label{sec:intro}');
+        await typeAt(page, 'sections/results.tex', 1, 18, ' See \\ref{sec:intro} for \\passtime.');
+        await caretIn(page, 'sections/results.tex', 'sec:intro');
+        await page.keyboard.press('F12');
+        await expect.poll(async () => (await state(page)).shown.startsWith('\\section{Introduction}\\label{sec:intro}')).toBe(true);
+        expect((await state(page)).caret?.line).toBe(1);
+        await caretIn(page, 'sections/results.tex', '\\passtime');
+        await page.keyboard.press('F12');
+        await expect.poll(async () => (await state(page)).shown.startsWith('\\documentclass')).toBe(true);
+        expect((await state(page)).caret?.line).toBe(7);
+    });
+
+    test('Ctrl+click on an included file’s path opens it', async ({ page }) => {
+        await ready(page);
+        await caretAt(page, 'paper.tex', 23, 1);
+        const line = page.locator('.view-line', { hasText: '\\input{sections/method}' });
+        await expect(line).toBeVisible();
+        // The link is the path: the middle of `\input{sections/method}` is in it.
+        const box = await line.locator(':scope > span').boundingBox();
+        if (!box) throw new Error('no line box');
+        const x = box.x + (box.width * 14) / '\\input{sections/method}'.length;
+        await page.mouse.move(x, box.y + box.height / 2);
+        await page.keyboard.down('Control');
+        await expect(page.locator('.detected-link-active')).toBeVisible();
+        await page.mouse.click(x, box.y + box.height / 2);
+        await page.keyboard.up('Control');
+        await expect.poll(async () => (await state(page)).shown.startsWith('\\section{Method}')).toBe(true);
+    });
+
+    test('find references lists the citations in every file and the entry', async ({ page }) => {
+        await ready(page);
+        await typeAt(page, 'sections/results.tex', 1, 18, ' As \\cite{hattie2007} found.');
+        await caretIn(page, 'sections/intro.tex', 'hattie2007');
+        await page.keyboard.press('Shift+F12');
+        const peek = page.locator('.peekview-widget');
+        await expect(peek).toBeVisible();
+        await expect(peek.locator('.head')).toContainText('References (3)');
+        await expect(peek.locator('.ref-tree')).toContainText('refs.bib');
+        await expect(peek.locator('.ref-tree')).toContainText('results.tex');
+    });
+
+    test('nothing is reported without the engine’s measure of the paper, not even an undefined command', async ({ page }) => {
+        await ready(page);
+        await typeAt(page, 'sections/intro.tex', 18, 1, '\n\\nosuchcommand \\frac{1} \\ref{nolabel} \\cite{nokey}');
+        await expect.poll(async () => Object.keys((await reported(page)) ?? {}).length, { timeout: 20_000 }).toBeGreaterThan(0);
+        await page.waitForTimeout(3000);
+        expect(Object.values((await reported(page)) ?? {}).flat()).toEqual([]);
     });
 
     test('rename changes the key where it is cited and in the bibliography', async ({ page }) => {
@@ -31,16 +104,6 @@ test.describe('LaTeX navigation', () => {
         await expect.poll(() => sessionText(page, 'sections/intro.tex')).toContain('\\cite{becker19}');
         await expect.poll(() => sessionText(page, 'refs.bib')).toContain('@inproceedings{becker19,');
         expect(await sessionText(page, 'refs.bib')).not.toContain('becker2019');
-    });
-
-    test('find references lists the citation and the entry', async ({ page }) => {
-        await openDemo(page);
-        await caretIn(page, 'sections/intro.tex', 'hattie2007');
-        await page.keyboard.press('Shift+F12');
-        const peek = page.locator('.peekview-widget');
-        await expect(peek).toBeVisible();
-        await expect(peek.locator('.head')).toContainText('References (2)');
-        await expect(peek.locator('.ref-tree')).toContainText('refs.bib');
     });
 
     test('rename is refused on plain text', async ({ page }) => {

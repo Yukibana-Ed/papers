@@ -1,6 +1,9 @@
 import type { AssetBucket } from '#lib/r2.ts';
 
 declare global {
+    /** The LaTeX language server's build that this origin serves (vite.config.ts `define`). */
+    // oxlint-disable-next-line no-underscore-dangle -- a name Vite's define replaces, which nothing else may have
+    const __LATEX_LSP_BUILD__: string;
     namespace App {
         interface Platform {
             env: {

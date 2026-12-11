@@ -1,0 +1,13 @@
+# \url and \path read their argument verbatim, braced or between two equal characters; checked by
+# engine example calls (contracts/examples/calls.txt).
+[package]
+name = "url"
+[cmd.url]
+args = "v"
+pure = true
+[cmd.path]
+args = "v"
+pure = true
+[cmd.urlstyle]
+args = "m"
+pure = true

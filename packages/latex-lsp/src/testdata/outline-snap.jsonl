@@ -1,0 +1,32 @@
+{"n": "chap", "c": "long_call", "p": false, "m": "#1->\\chapter {#1}"}
+{"n": "experiment", "c": "call", "p": false, "m": "->\\@protected@testopt \\experiment \\\\experiment {}"}
+{"n": "\\experiment", "c": "long_call", "p": false, "m": "[#1]#2->\\section {Experiment: #2}"}
+{"n": "chapter", "c": "long_call", "p": false, "m": "->\\if@openright \\cleardoublepage \\else \\clearpage \\fi \\thispagestyle {plain}\\global \\@topnum \\z@ \\@afterindentfalse \\secdef \\@chapter \\@schapter "}
+{"n": "section", "c": "long_call", "p": false, "m": "->\\@startsection {section}{1}{\\z@ }{-3.5ex \\@plus -1ex \\@minus -.2ex}{2.3ex \\@plus .2ex}{\\normalfont \\Large \\bfseries }"}
+{"n": "subsection", "c": "long_call", "p": false, "m": "->\\@startsection {subsection}{2}{\\z@ }{-3.25ex\\@plus -1ex \\@minus -.2ex}{1.5ex \\@plus .2ex}{\\normalfont \\large \\bfseries }"}
+{"n": "paragraph", "c": "long_call", "p": false, "m": "->\\@startsection {paragraph}{4}{\\z@ }{3.25ex \\@plus 1ex \\@minus .2ex}{-1em}{\\normalfont \\normalsize \\bfseries }"}
+{"n": "appendix", "c": "long_call", "p": false, "m": "->\\par \\setcounter {chapter}{0}\\setcounter {section}{0}\\gdef \\@chapapp {\\appendixname }\\gdef \\thechapter {\\@Alph \\c@chapter }"}
+{"n": "lemma", "c": "long_call", "p": false, "m": "->\\thmt@parsetheoremargs {lemma}"}
+{"n": "defn", "c": "long_call", "p": false, "m": "->\\thmt@parsetheoremargs {defn}"}
+{"n": "thmt@original@defn", "c": "call", "p": false, "m": "->\\@thm {\\let \\thm@swap \\@gobble \\th@plain }{defn}{Definition}"}
+{"n": "environment prop code", "c": "long_call", "p": false, "m": "#1#2#3#4->\\tcolorbox [{,title={\\__tcobox_theo_title:nnn {Proposition}{\\thetcbcounter }{#3}},IfValueTF={#2}{list entry={\\protect \\numberline {\\thetcbcounter }#2},nameref={#2},}{list entry={\\protect \\numberline {\\thetcbcounter }#3},nameref={#3},},theo@label={prop}{#4},#1,options@for=prop}]"}
+{"n": "prop", "c": "call", "p": false, "m": "->\\__cmd_start_env:nnnnn {+O{}+o+mm}{prop}{\\__cmd_grab_D_long:w []\\__cmd_grab_D_long:w []\\__cmd_grab_m_long:w \\__cmd_grab_m_1:w }{{\\prg_do_nothing: }\\c_novalue_tl \\c_novalue_tl \\c_novalue_tl }{}"}
+{"n": "figure", "c": "long_call", "p": false, "m": "->\\@float {figure}"}
+{"n": "table", "c": "long_call", "p": false, "m": "->\\@float {table}"}
+{"n": "subsubsubsection", "c": "long_call", "p": false, "m": "->\\@startsection {subsubsubsection}{4}{\\z@ }{1ex}{1ex}{\\bfseries }"}
+{"n": "claim", "c": "long_call", "p": false, "m": "->\\thmt@parsetheoremargs {claim}"}
+{"n": "thmt@original@claim", "c": "call", "p": false, "m": "->\\@thm {\\let \\thm@swap \\@gobble \\th@plain }{claim}{Claim}"}
+{"n": "thmt@original@lemma", "c": "call", "p": false, "m": "->\\@thm {\\let \\thm@swap \\@gobble \\th@plain }{lemma}{Lemma}"}
+{"n": "acknowledgments", "c": "long_call", "p": false, "m": "->\\section *{Acknowledgments}"}
+{"n": "evalsys", "c": "long_call", "p": false, "m": "->EvalSys"}
+{"n": "iffalse", "c": "if_test", "p": false, "m": ""}
+{"n": "fi", "c": "fi_or_else", "p": false, "m": ""}
+{"n": "else", "c": "fi_or_else", "p": false, "m": ""}
+{"n": "label", "c": "call", "p": false, "m": "#1->\\@bsphack \\begingroup \\UseHookWithArguments {label}{1}{#1}\\protected@write \\@auxout {}{\\string \\newlabel {#1}{{\\@currentlabel }{\\thepage }{\\@currentlabelname }{\\@currentHref }{\\@kernel@reserved@label@data }}}\\endgroup \\@esphack "}
+{"n": "caption", "c": "call", "p": false, "m": "->\\ifx \\@captype \\@undefined \\@latex@error {\\noexpand \\caption outside float}\\@ehd \\expandafter \\@gobble \\else \\refstepcounter \\@captype \\expandafter \\@firstofone \\fi {\\@dblarg {\\@caption \\@captype }}"}
+{"n": "emph", "c": "call", "p": false, "m": "->\\protect \\emph  "}
+{"n": "input", "c": "call", "p": false, "m": "->\\@ifnextchar \\bgroup \\@iinput \\@@input "}
+{"n": "include", "c": "call", "p": false, "m": "#1->\\relax \\ifnum \\@auxout =\\@partaux \\@latex@error {\\string \\include \\space cannot be nested}\\@eha \\else \\set@curr@file {#1}\\edef \\@curr@file {\\@strip@tex@ext \\@curr@file }\\expandafter \\@include \\expandafter {\\@curr@file } \\fi "}
+{"n": "equation", "c": "long_call", "p": false, "m": "->\\mathdisplay@push \\st@rredfalse \\global \\@eqnswtrue \\mathdisplay {equation}\\incr@eqnum \\mathopen {}"}
+{"n": "bibliography", "c": "call", "p": false, "m": "#1->\\if@filesw \\immediate \\write \\@auxout {\\string \\bibdata {\\zap@space #1 \\@empty }}\\fi \\@input@ {\\jobname .bbl}"}
+{"n": "newcommand", "c": "call", "p": false, "m": "->\\@star@or@long \\new@command "}

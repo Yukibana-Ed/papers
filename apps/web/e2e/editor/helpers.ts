@@ -19,7 +19,7 @@ interface TestHook {
         rejectSuggestion(id: string): void;
         themeIsDark: boolean;
     };
-    session: { openFile(f: string): void; files: Record<string, string>; suggestMode: boolean; languageServer: { status: string; detail: string } | null };
+    session: { openFile(f: string): void; files: Record<string, string>; suggestMode: boolean; languageServers: Record<string, { status: string; detail: string } | undefined> };
 }
 
 /** Opens the demo and waits for the editor. */
@@ -81,9 +81,9 @@ export async function suggest(page: Page): Promise<void> {
     await expect(page.locator('.dock-after').getByText('Suggesting')).toBeVisible();
 }
 
-/** The language server's status as the session has it. */
-export async function languageServer(page: Page): Promise<{ status: string; detail: string } | null> {
-    return page.evaluate(() => (Reflect.get(window, '__papersTest') as TestHook).session.languageServer);
+/** A language server's status as the session has it, null before it starts. */
+export async function languageServer(page: Page, server: 'tinymist' | 'latex' = 'tinymist'): Promise<{ status: string; detail: string } | null> {
+    return page.evaluate(n => (Reflect.get(window, '__papersTest') as TestHook).session.languageServers[n] ?? null, server);
 }
 
 /** Whether Monaco shows its dark theme. */

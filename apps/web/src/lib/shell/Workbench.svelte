@@ -3,7 +3,7 @@
     import { commandFor } from './commands.ts';
     import { keepInView, under } from '#lib/ui/place.ts';
     import { chooseTheme, readTheme } from '@yukibana/design/theme';
-    import type { FrameMessage, SourceLines, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
+    import type { FrameMessage, LanguageServer, SourceLines, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
     import { anchorOf } from '#lib/comments/lines-anchor.ts';
     import { onDestroy, onMount, untrack } from 'svelte';
     import type * as Y from 'yjs';
@@ -188,67 +188,81 @@
         }
     });
 
-    // Typst projects get tinymist, which runs in the content frame: started once the editor's models exist, so they open
-    // on it at once.
-    let languageClient: { dispose(): void } | null = null;
+    // Language servers, which run in the content frame: tinymist once Typst is in use (its document or a Typst file
+    // open), ours for a LaTeX paper. Each is started once the editor's models exist, so they open on it at once.
+    const languageClients = new Map<LanguageServer, { dispose(): void }>();
+    const LANGUAGE_SERVERS: readonly (readonly [LanguageServer, string])[] = [
+        ['latex', 'LaTeX language server'],
+        ['tinymist', 'Typst language server'],
+    ];
     let lspStarts = $state(0);
 
-    /** Starts tinymist in the frame and its client here. The status shown is the client's, told by the frame when the
+    /** Starts `server` in the frame and its client here. The status shown is the client's, told by the frame when the
      *  server fails (missing files, a crash), and "the preview frame cannot be reached" when the frame never said a word. */
-    function startTypstServer(p: NonNullable<typeof preview>): void {
+    function startLanguageServer(p: NonNullable<typeof preview>, server: LanguageServer): void {
         // Disposing before the modules have loaded cancels the start: no server, no client.
         let cancelled = false;
         let c: { dispose(): void } | null = null;
-        languageClient = {
+        languageClients.set(server, {
             dispose: () => {
                 cancelled = true;
                 c?.dispose();
             },
-        };
-        s.languageServer = { status: 'starting', detail: '' };
-        void Promise.all([import('#lib/lsp/client.ts'), import('#lib/lsp/tinymist.ts')]).then(([{ LanguageClient }, { tinymistProfile }]) => {
+        });
+        s.languageServers[server] = { status: 'starting', detail: '' };
+        void Promise.all([import('#lib/lsp/client.ts'), import('#lib/lsp/tinymist.ts')]).then(([{ LanguageClient, LATEX_PROFILE }, { tinymistProfile }]) => {
             if (cancelled) return;
             let client: InstanceType<typeof LanguageClient> | null = null;
             let heard = false;
             // The server first, then the client, whose first message (initialize) must find it.
             p.startServer(
-                'tinymist',
+                server,
                 (m) => client?.receive(m as Parameters<InstanceType<typeof LanguageClient>['receive']>[0]),
                 (status, detail) => {
                     heard = true;
                     if (status === 'failed') client?.fail(detail);
                 },
                 // A reloaded frame lost the server: a new client, whose initialize the new server answers.
-                retryLanguageServer,
+                () => retryLanguageServer(server),
             );
-            client = new LanguageClient('typst', 'tinymist', (m) => p.lspSend('tinymist', m), tinymistProfile((path) => s.assets[path]), (st) => {
-                if (cancelled) return;
-                if (st.status === 'unavailable') s.languageServer = { status: 'failed', detail: heard ? st.detail : 'the preview frame cannot be reached' };
-                else s.languageServer = { status: st.status, detail: '' };
-            }, (file, items) => s.setLanguageProblems('tinymist', file, items));
+            const typst = server === 'tinymist';
+            client = new LanguageClient(
+                typst ? ['typst'] : ['latex', 'bibtex'],
+                server,
+                (m) => p.lspSend(server, m),
+                typst ? tinymistProfile((path) => s.assets[path]) : LATEX_PROFILE,
+                (st) => {
+                    if (cancelled) return;
+                    if (st.status === 'unavailable') s.languageServers[server] = { status: 'failed', detail: heard ? st.detail : 'the preview frame cannot be reached' };
+                    else s.languageServers[server] = { status: st.status, detail: '' };
+                },
+                (file, items) => s.setLanguageProblems(server, file, items),
+            );
             c = client;
         });
     }
 
-    /** Stops the Typst language server and starts it again. */
-    function retryLanguageServer(): void {
+    /** Stops `server` and starts it again. */
+    function retryLanguageServer(server: LanguageServer): void {
         const p = preview;
         if (!p) return;
-        languageClient?.dispose();
-        languageClient = null;
-        p.stopServer('tinymist');
+        languageClients.get(server)?.dispose();
+        languageClients.delete(server);
+        p.stopServer(server);
         lspStarts++;
     }
 
     $effect(() => {
         void lspStarts;
         const p = preview;
-        // Only once Typst is in use (its document or a Typst file open): the server is 8.5 MB, which a LaTeX paper
-        // would load for nothing on its first visit.
-        if (!editor || !p || languageClient || !(s.root.endsWith('.typ') || s.activeFile.endsWith('.typ'))) return;
-        startTypstServer(p);
+        if (!editor || !p) return;
+        // tinymist only once Typst is in use: it is 8.5 MB, which a LaTeX paper would load for nothing on its first visit.
+        if (!languageClients.has('tinymist') && (s.root.endsWith('.typ') || s.activeFile.endsWith('.typ'))) startLanguageServer(p, 'tinymist');
+        if (!languageClients.has('latex') && s.root.endsWith('.tex')) startLanguageServer(p, 'latex');
     });
-    onDestroy(() => languageClient?.dispose());
+    onDestroy(() => {
+        for (const c of languageClients.values()) c.dispose();
+    });
 
     // A repository's session: every text file of the room bound to its model at its path, and files others make, move or
     // delete followed as they come (the demo has no room, but a document of its own: `Session.source`). A moved file is
@@ -716,13 +730,16 @@
                 {s.builder === 'computer' ? 'Computer' : 'Browser'}
             </button>
     {:else if front === 'file'}
-            {#if s.languageServer && s.languageServer.status === 'starting'}
-                <span class="lsp-state" role="status" data-lsp="starting" {...tip('Typst language server', null, 'starting')}><span class="yk-spinner lsp-spin"></span></span>
-            {:else if s.languageServer && s.languageServer.status === 'failed'}
-                <button type="button" class="lsp-state is-failed" data-lsp="failed" onclick={retryLanguageServer} {...tip('Typst language server', null, `${s.languageServer.detail} · retry`)}>
-                    <Icon name="alert" size={13} />
-                </button>
-            {/if}
+            {#each LANGUAGE_SERVERS as [server, name] (server)}
+                {@const st = s.languageServers[server]}
+                {#if st?.status === 'starting'}
+                    <span class="lsp-state" role="status" data-lsp="starting" data-server={server} {...tip(name, null, 'starting')}><span class="yk-spinner lsp-spin"></span></span>
+                {:else if st?.status === 'failed'}
+                    <button type="button" class="lsp-state is-failed" data-lsp="failed" data-server={server} onclick={() => retryLanguageServer(server)} {...tip(name, null, `${st.detail} · retry`)}>
+                        <Icon name="alert" size={13} />
+                    </button>
+                {/if}
+            {/each}
             {#if s.suggestMode}
                 <span class="yk-chip yk-chip--violet" {...tip('Suggesting', 'Ctrl+Alt+S', 'your edits wait for review')}><Icon name="suggest" />Suggesting</span>
             {/if}
