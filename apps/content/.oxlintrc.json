@@ -5,7 +5,17 @@
     /* SvelteKit's `redirect()` and `error()` never return; the rule cannot see that. */
     "typescript/consistent-return": "off",
     /* `export {}` is how a .d.ts becomes a module, per SvelteKit's own template. */
-    "unicorn/require-module-specifiers": "off"
+    "unicorn/require-module-specifiers": "off",
+    /* PDF.js's modern build needs JavaScript newer than some browsers in use (Firefox before 144); its legacy build carries polyfills. */
+    "eslint/no-restricted-imports": [
+      "error",
+      {
+        "paths": [{ "name": "pdfjs-dist", "message": "Import pdfjs-dist/legacy/build/…: the modern build needs Map.prototype.getOrInsertComputed." }],
+        "patterns": [
+          { "group": ["pdfjs-dist/build/*", "pdfjs-dist/web/*"], "message": "Import pdfjs-dist/legacy/build/…: the modern build needs Map.prototype.getOrInsertComputed." }
+        ]
+      }
+    ]
   },
   "overrides": [
     {

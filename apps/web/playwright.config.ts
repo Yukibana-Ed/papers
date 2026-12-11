@@ -25,7 +25,11 @@ export default defineConfig({
     // The engine's first build fetches it and TeX Live; done once, before the tests (e2e/warm-engine.ts).
     ...(process.env['E2E_ENGINE'] ? { globalSetup: './e2e/warm-engine.ts' } : {}),
     use: { baseURL: BASE ?? APP, trace: 'off', screenshot: 'only-on-failure' },
-    projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } }],
+    projects: [
+        { name: 'chromium', use: { ...devices['Desktop Chrome'], viewport: { width: 1440, height: 900 } } },
+        // Firefox runs the smoke test only (e2e/smoke.spec.ts).
+        { name: 'firefox', testMatch: 'smoke.spec.ts', use: { ...devices['Desktop Firefox'], viewport: { width: 1440, height: 900 } } },
+    ],
     webServer:
         BASE !== undefined
             ? []
