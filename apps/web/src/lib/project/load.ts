@@ -74,6 +74,16 @@ export async function gh<T>(f: (token: string) => Promise<T>): Promise<T> {
     }
 }
 
+/** Whether a file of a repository with files `paths` is in its documents' folders: the shallowest folders holding a
+ *  `.tex` or `.typ` file, and everything under them. Which of those files is a document's root is known only after
+ *  reading, so every folder with one counts. A repository with neither has everything in scope. */
+export function documentScope(paths: readonly string[]): (path: string) => boolean {
+    const dirs = new Set(paths.filter(p => /\.(tex|typ)$/.test(p)).map(p => p.split('/').slice(0, -1).join('/')));
+    if (dirs.size === 0) return () => true;
+    const roots = [...dirs].filter(d => ![...dirs].some(o => o !== d && (o === '' || d.startsWith(`${o}/`))));
+    return p => roots.some(d => d === '' || p.startsWith(`${d}/`));
+}
+
 /** Reads `branch` (or the default branch) of `owner/repo` from GitHub, from this page: one tree listing, then the
  *  text files and the build inputs, 24 at a time. Large repositories keep to the documents' folders: a file outside
  *  every document's folder is listed but not read. What was not read, and why, is in `unread`: nothing is left out
@@ -91,11 +101,7 @@ export async function loadProject(owner: string, repo: string, branch: string | 
         if (f.size > max) unread.set(f.path, `larger than ${max / (1024 * 1024)} MB`);
         return f.size <= max;
     });
-    // Which folders hold documents: a `.tex` at the top of a folder with \documentclass is found after reading, so take
-    // the folders of every .tex file first, and read everything under the shallowest of them.
-    const texDirs = new Set(candidates.filter(f => f.path.endsWith('.tex')).map(f => f.path.split('/').slice(0, -1).join('/')));
-    const roots = [...texDirs].filter(d => ![...texDirs].some(o => o !== d && (o === '' || d.startsWith(`${o}/`))));
-    const inScope = (p: string): boolean => roots.some(d => d === '' || p.startsWith(`${d}/`));
+    const inScope = documentScope(candidates.map(f => f.path));
     let total = 0;
     // Text before images, and small before large: when the project is over the limit, what is left out is what
     // matters least to a build, not whatever comes last by name.
