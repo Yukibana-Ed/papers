@@ -368,8 +368,10 @@ function latin1(bytes: Uint8Array): string {
 }
 
 /** The names whose hash or eqtb entry differs between `before` and `after`, two images of one run of the build that
- *  `layout` is of, read in `after` (`names`, which must be of `after`'s memory). Only the pages of the two tables that
- *  the images do not share are read. Each comes with whether it is defined in `after`. */
+ *  `layout` is of, read in `after` (`names`, which must be of `after`'s memory): the names of the hash, and the control
+ *  symbols and active characters, which have only their eqtb entry (named as `entries` names them; a one-letter name
+ *  such as `\y` is a control symbol). Only the pages of the two tables that the images do not share are read. Each
+ *  comes with whether it is defined in `after`. */
 export function changedNames(before: MemoryImage, after: MemoryImage, names: PdftexNames, bytes: Uint8Array, layout: PdftexLayout): { name: string; defined: boolean }[] {
     const t = tables(words(bytes), layout);
     const named = names.named();
@@ -378,7 +380,7 @@ export function changedNames(before: MemoryImage, after: MemoryImage, names: Pdf
     const out = new Map<string, boolean>();
     const page = (image: MemoryImage, p: number): Uint32Array | undefined => image.chunks[p >> 8]?.[p & 255];
     for (const base of [t.hash, t.eqtb]) {
-        const start = base + 8 * HASH_BASE;
+        const start = base + 8 * (base === t.eqtb ? 1 : HASH_BASE);
         const end = base + 8 * (top + 1);
         for (let p = start >>> 12; p < Math.min(after.size, end + 4095) >>> 12; p++) {
             const a = page(before, p);
@@ -389,7 +391,9 @@ export function changedNames(before: MemoryImage, after: MemoryImage, names: Pdf
                 const address = p * 4096 + 4 * i;
                 if (address < start || address >= end) continue;
                 const entry = Math.floor((address - base) / 8);
-                if (named.has(entry)) out.set(names.nameOf(entry), !names.undefined(entry));
+                if (entry < SINGLE_BASE) out.set(`\uffff${String.fromCharCode(entry - 1)}`, !names.undefined(entry));
+                else if (entry < SINGLE_BASE + 256) out.set(String.fromCharCode(entry - SINGLE_BASE), !names.undefined(entry));
+                else if (named.has(entry)) out.set(names.nameOf(entry), !names.undefined(entry));
             }
         }
     }

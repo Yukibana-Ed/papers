@@ -152,6 +152,21 @@ fn infer_depth(d: &Dump, name: &str, depth: u32) -> Option<Inferred> {
                 return infer_depth(d, &inner_name, depth + 1);
             }
         }
+        // ltcmd of TeX Live 2026: a command whose arguments are all `m` (or all `+m`) is
+        // `\__cmd_start_optimized: \NAME code `, and `\NAME code` takes them as #1..#n.
+        if let Some(code) = b.strip_prefix("\\__cmd_start_optimized: \\").and_then(|r| r.strip_suffix(' ')) {
+            let Some(c) = d.get(code).filter(|c| is_macro(&c.c)) else { return Some(Inferred::Opaque) };
+            let (params, _) = split(&c.m);
+            let n = params.len() / 2;
+            if params != (1..=n).map(|i| format!("#{i}")).collect::<String>() {
+                return Some(Inferred::Opaque);
+            }
+            let spec = if c.c == "long_call" { "+m " } else { "m " }.repeat(n);
+            return Some(sig::parse(spec.trim_end()).map_or(Inferred::Opaque, Inferred::Exact));
+        }
+        if let Some(n) = encoding_command_args(d, name, b) {
+            return Some(n.map_or(Inferred::Opaque, |(n, long)| Inferred::Exact(Signature { args: vec![Arg { kind: Kind::Mandatory, ty: Ty::Unknown, long }; n], exact: false })));
+        }
         for head in ["\\__cmd_start:nNNnnn {", "\\__cmd_start_expandable:nNNNNn {", "\\__cmd_start_optimized:nNNnnn {"] {
             if let Some(spec) = b.strip_prefix(head) {
                 if let Some(end) = spec.find('}') {
@@ -193,6 +208,49 @@ fn infer_depth(d: &Dump, name: &str, depth: u32) -> Option<Inferred> {
         a.long = e.c == "long_call";
     }
     Some(tail(d, body, s, may_be_cut(&e.m), depth))
+}
+
+/// LaTeX's encoding-specific commands (`\DeclareTextAccent`, `\DeclareTextSymbol`, `\DeclareTextCommand`): `\NAME` is
+/// `\ENC-cmd \NAME\ENC\NAME `, which runs the command of the current encoding, `\E\NAME` (the name `E\NAME`), else
+/// the default `\?\NAME`. `None` when `body` is not this; else the number of mandatory arguments every such command
+/// of the dump takes (`\UseTextAccent {E}\NAME`, a default, takes one; `\UseTextSymbol {E}\NAME` and a character none),
+/// and whether one is `\long`; or `Some(None)` when they differ, one is not of these forms, or there is none.
+fn encoding_command_args(d: &Dump, name: &str, body: &str) -> Option<Option<(usize, bool)>> {
+    let enc = body.strip_prefix('\\')?.split_once("-cmd \\")?.0;
+    let word = name.chars().all(|c| c.is_alphabetic());
+    let sp = if word { " " } else { "" };
+    if body != format!("\\{enc}-cmd \\{name}{sp}\\{enc}\\{name} ") {
+        return None;
+    }
+    let suffix = format!("\\{name}");
+    let (mut n, mut long) = (None, false);
+    for (k, e) in d.iter() {
+        let Some(e_enc) = k.strip_suffix(&suffix) else { continue };
+        if e_enc.is_empty() || e_enc.contains('\\') || e_enc.contains(' ') {
+            continue;
+        }
+        let args = if is_macro(&e.c) {
+            let (params, b) = split(&e.m);
+            let b = b.trim_start();
+            if params.is_empty() && b.starts_with("\\UseTextAccent ") {
+                Some(1)
+            } else if params.is_empty() && (b.starts_with("\\UseTextSymbol ") || b.starts_with("\\TextSymbolUnavailable ")) {
+                Some(0)
+            } else {
+                let m = params.len() / 2;
+                (!params.is_empty() && params == (1..=m).map(|i| format!("#{i}")).collect::<String>()).then_some(m)
+            }
+        } else {
+            matches!(e.c.as_str(), "char_given" | "letter" | "other_char").then_some(0)
+        };
+        long |= e.c.starts_with("long");
+        match (args, n) {
+            (None, _) => return Some(None),
+            (Some(a), Some(b)) if a != b => return Some(None),
+            (Some(a), _) => n = Some(a),
+        }
+    }
+    Some(n.map(|n| (n, long)))
 }
 
 /// What a macro with parameters `own` and this body reads in all: a body that ends in a call hands
@@ -500,6 +558,56 @@ mod tests {
 
     fn dump(entries: &[(&str, &str, &str)]) -> Dump {
         entries.iter().map(|(n, c, m)| (n.to_string(), Entry { n: n.to_string(), c: c.to_string(), p: false, m: m.to_string() })).collect()
+    }
+
+    /// TeX Live 2026's ltcmd: a command of `m` arguments only calls `\NAME code` with them
+    /// (`\__cmd_start_optimized: \NAME code `); the code's long or short parameters say `+m` or `m`.
+    #[test]
+    fn optimized_document_commands_of_2026() {
+        let d = dump(&[
+            ("NewReversedHook", "call", "->\\__cmd_start_optimized: \\NewReversedHook code "),
+            ("NewReversedHook code", "call", "#1->\\hook_new_reversed:n {#1}"),
+            ("two", "call", "->\\__cmd_start_optimized: \\two code "),
+            ("two code", "long_call", "#1#2->\\relax"),
+            ("none", "call", "->\\__cmd_start_optimized: \\none code "),
+            ("odd", "call", "->\\__cmd_start_optimized: \\odd code "),
+            ("odd code", "call", "#1.#2->\\relax"),
+        ]);
+        let exact = |n: &str| match infer(&d, n) {
+            Some(Inferred::Exact(s)) => Some(s.args.iter().map(|a| (a.kind == Kind::Mandatory, a.long)).collect::<Vec<_>>()),
+            _ => None,
+        };
+        assert_eq!(exact("NewReversedHook"), Some(vec![(true, false)]));
+        assert_eq!(exact("two"), Some(vec![(true, true), (true, true)]));
+        assert_eq!(exact("none"), None, "no code macro: unknown");
+        assert_eq!(exact("odd"), None, "delimited parameters are not ltcmd's");
+    }
+
+    /// LaTeX's encoding-specific commands take what the command of every encoding takes: an accent one argument, a
+    /// symbol none; an encoding whose command takes other arguments makes the command opaque.
+    #[test]
+    fn encoding_specific_commands() {
+        let d = dump(&[
+            ("`", "call", "->\\T1-cmd \\`\\T1\\` "),
+            ("T1\\`", "call", "#1->\\@text@composite \\T1\\` #1\\@empty \\@text@composite {\\add@accent {0}{#1}}"),
+            ("OT1\\`", "call", "#1->\\@text@composite \\OT1\\` #1\\@empty \\@text@composite {\\add@accent {18}{#1}}"),
+            ("?\\`", "call", "->\\UseTextAccent {OT1}\\`"),
+            ("textquoteleft", "call", "->\\T1-cmd \\textquoteleft \\T1\\textquoteleft "),
+            ("T1\\textquoteleft", "char_given", "\\char\"60"),
+            ("?\\textquoteleft", "call", "->\\UseTextSymbol {OT1}\\textquoteleft "),
+            ("odd", "call", "->\\T1-cmd \\odd \\T1\\odd "),
+            ("T1\\odd", "call", "#1->#1"),
+            ("X2\\odd", "call", "#1#2->#1#2"),
+            ("none", "call", "->\\T1-cmd \\none \\T1\\none "),
+        ]);
+        let args = |n: &str| match infer(&d, n) {
+            Some(Inferred::Exact(s)) => Some(s.args.len()),
+            _ => None,
+        };
+        assert_eq!(args("`"), Some(1));
+        assert_eq!(args("textquoteleft"), Some(0));
+        assert_eq!(args("odd"), None, "encodings disagree: opaque");
+        assert_eq!(args("none"), None, "no command of an encoding: opaque");
     }
 
     /// A body that ends in braced arguments of a call that takes more (`\AddToHook` here) reads more

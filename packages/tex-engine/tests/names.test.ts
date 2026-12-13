@@ -16,7 +16,7 @@ const PREAMBLE = [
     '\\def~{tie}',
     '\\let\\alias\\relax',
     '\\input pause',
-    '\\def\\later{y}\\let\\greet\\undefined',
+    '\\def\\later{y}\\def\\y{z}\\def~{tilde}\\let\\greet\\undefined',
     '\\input again',
     '\\end',
     '',
@@ -89,6 +89,9 @@ describe.runIf(engine !== null)('the names of pdfTeX', { timeout: ENGINE_TIMEOUT
             { name: 'later', defined: true },
             // Looking a name up enters it in the hash.
             { name: 'undefined', defined: false },
+            // A one-letter name and an active character have only their eqtb entry.
+            { name: 'y', defined: true },
+            { name: '￿~', defined: true },
         ]);
     });
 });

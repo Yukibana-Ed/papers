@@ -8,8 +8,9 @@ the frame as it talks to tinymist.
 - `src/`: the server. It does no I/O: the host gives it the project's files and the package data (`lsp_host`) and the
   editor's JSON-RPC (`lsp_message`), and takes what it answers from `lsp_out_ptr`/`lsp_out_len`. The module imports
   nothing. `src/driver.rs` has the contract of every export, and what a trap means for the host.
-- `data/package-data.json`: what the server knows of 187 packages and classes, one per line: their commands and
-  environments with argument signatures and effects. Required input.
+- `data/package-data.json`: what the server knows of 186 packages and classes, one per line: their commands and
+  environments with argument signatures and effects, as our pdfTeX (1.40.29) on TeX Live 2026-11-28 has them. Required
+  input. The diagnostics are for pdfLaTeX papers only, which this data is of; completion uses it for every paper.
 - `contracts/`: the hand-written contracts the tests read.
 
 The server reports problems (undefined commands, missing arguments, unknown keys, missing labels and citations) only
@@ -22,8 +23,10 @@ beside the server's (`apps/content/src/lib/lsp/latex-probe-worker.ts`), for pdfL
 papers get no report.
 
 Copied, without its history, from the language server's lab at commit 16a3ed07aff57cdea47c05cb5e528bc9ad7a333c, with
-the lab's own tools, measurements and test corpora left out; the lab's soundness fixes up to b2424cb were ported since,
-and the package data rebuilt from that commit. Licences and the data's provenance: `THIRD-PARTY.md`.
+the lab's own tools, measurements and test corpora left out; the lab's changes up to 3868ff1 were ported since, and the
+package data made by the lab at that commit. `node apps/content/scripts/latex-lsp-mainline.ts <lab checkout>` checks
+that `src/` and `contracts/` are the lab's at the commit ported but for the differences it lists. Licences and the
+data's provenance: `THIRD-PARTY.md`.
 
     cargo test --release --lib                                        # the tests
     node apps/content/scripts/latex-lsp.ts build apps/content/.engine/latex-lsp   # lsp.wasm, sizes, budget
