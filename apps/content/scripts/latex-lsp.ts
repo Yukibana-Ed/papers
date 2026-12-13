@@ -8,10 +8,13 @@
 //                                            keeps within its time and memory
 //   node scripts/latex-lsp.ts seed <out>     puts <out> into the local bucket of `wrangler dev`, for the browser tests
 //   node scripts/latex-lsp.ts upload <out>   puts <out> into the bucket, brotli-compressed (the deploy, before the
-//                                            content origin that asks for this build)
+//                                            content origin that asks for this build), lsp.wasm last: a build whose
+//                                            lsp.wasm is in the bucket is there whole
+//   node scripts/latex-lsp.ts id             prints the name of the checkout's build (`latexLspBuild`), which the
+//                                            deploy looks for in the bucket before building
 //
-// <out> is .engine/latex-lsp for the development server (dev-assets.ts). Every command but build refuses an <out> built
-// from other sources than the checkout's.
+// <out> is .engine/latex-lsp for the development server (dev-assets.ts). Every command but build and id refuses an <out>
+// built from other sources than the checkout's.
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -214,7 +217,7 @@ function seed(out: string): void {
 function upload(out: string): void {
     const id = checked(out);
     const tmp = mkdtempSync(join(tmpdir(), 'latex-lsp-'));
-    for (const f of LATEX_LSP_FILES) {
+    for (const f of [...LATEX_LSP_FILES.filter(name => name !== 'lsp.wasm'), 'lsp.wasm']) {
         const file = join(tmp, f);
         writeFileSync(file, brotli(readFileSync(join(out, f))));
         execFileSync(
@@ -242,11 +245,12 @@ function upload(out: string): void {
 }
 
 const [command, out] = process.argv.slice(2);
-if (command === 'build' && out) build(out);
+if (command === 'id' && out === undefined) console.log(latexLspBuild());
+else if (command === 'build' && out) build(out);
 else if (command === 'smoke' && out) smoke(out);
 else if (command === 'seed' && out) seed(out);
 else if (command === 'upload' && out) upload(out);
 else {
-    console.error('usage: node scripts/latex-lsp.ts build|smoke|seed|upload <out>');
+    console.error('usage: node scripts/latex-lsp.ts build|smoke|seed|upload <out>, or node scripts/latex-lsp.ts id');
     process.exit(2);
 }

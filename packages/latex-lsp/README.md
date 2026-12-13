@@ -24,4 +24,5 @@ the lab's own tools, measurements and test corpora left out. Licences and the da
     node apps/content/scripts/latex-lsp.ts smoke apps/content/.engine/latex-lsp   # the module on hostile edits
 
 CI runs all three (`.github/workflows/ci.yml`, job `latex-lsp`); the deploy uploads the build to the bucket under the
-name of its sources before the content origin that asks for it (`deploy.yml`).
+name of its sources (`latex-lsp.ts id`) before the content origin that asks for it, and builds, smoke-tests and uploads
+only a build that is not there yet (`deploy.yml`).

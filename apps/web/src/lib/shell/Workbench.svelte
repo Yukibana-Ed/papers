@@ -189,7 +189,8 @@
     });
 
     // Language servers, which run in the content frame: tinymist once Typst is in use (its document or a Typst file
-    // open), ours for a LaTeX paper. Each is started once the editor's models exist, so they open on it at once.
+    // open), ours once LaTeX is (its document, or a LaTeX or BibTeX file open). Each is started once the editor's models
+    // exist, so they open on it at once.
     const languageClients = new Map<LanguageServer, { dispose(): void }>();
     const LANGUAGE_SERVERS: readonly (readonly [LanguageServer, string])[] = [
         ['latex', 'LaTeX language server'],
@@ -258,7 +259,7 @@
         if (!editor || !p) return;
         // tinymist only once Typst is in use: it is 8.5 MB, which a LaTeX paper would load for nothing on its first visit.
         if (!languageClients.has('tinymist') && (s.root.endsWith('.typ') || s.activeFile.endsWith('.typ'))) startLanguageServer(p, 'tinymist');
-        if (!languageClients.has('latex') && s.root.endsWith('.tex')) startLanguageServer(p, 'latex');
+        if (!languageClients.has('latex') && (s.root.endsWith('.tex') || /\.(tex|bib)$/.test(s.activeFile))) startLanguageServer(p, 'latex');
     });
     onDestroy(() => {
         for (const c of languageClients.values()) c.dispose();
