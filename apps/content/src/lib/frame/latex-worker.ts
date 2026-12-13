@@ -1,13 +1,13 @@
 /// <reference lib="webworker" />
 import { Latex, RemoteTree, treeWith, type Flavor, type Project, type Tree } from '@yukibana/papers-tex-engine';
 import type { FileContents } from '@yukibana/papers-frame-protocol';
-import { FORMAT_FILE, pdftexUrl, TL_FILE_PATH } from '#lib/pdftex-assets.ts';
+import { FORMAT_FILE, pdftexUrl } from '#lib/pdftex-assets.ts';
 import { FONT_INDEX_FILE, FONT_INDEX_PATH, XE_FORMAT_FILE, XE_FORMAT_PATH, xetexUrl } from '#lib/xetex-assets.ts';
 import { FONT_NAMES_FILE, FONT_NAMES_PATH, LUA_FORMAT_FILE, LUA_FORMAT_PATH, LUAOTFLOAD_CONF, LUAOTFLOAD_CONF_PATH, luatexUrl } from '#lib/luatex-assets.ts';
 import recorded from '#lib/tl-follows.json' with { type: 'json' };
 import type { FromLatexWorker, ToLatexWorker } from './latex-messages.ts';
 import { aheadFor, type Follows } from './tl-ahead.ts';
-import { compile, download, fetchTexLive, PDFLATEX_FORMAT, program, ROOT, texLive } from './tex-live.ts';
+import { Ahead, compile, download, fetchTexLive, PDFLATEX_FORMAT, program, ROOT, texLive } from './tex-live.ts';
 
 /** Our pdfTeX, LuaTeX and XeTeX in a worker of the content frame, keeping the project's LaTeX document built: after
  *  each change, the passes go on from the last snapshot the change did not reach (packages/tex-engine), and each
@@ -31,10 +31,13 @@ function post(message: FromLatexWorker, transfer: Transferable[] = []): void {
     self.postMessage(message, transfer);
 }
 
+/** The files fetched ahead of the engine. */
+const ahead = new Ahead();
+
 /** The file TeX Live has at `path`, fetched now: what came ahead, else a request of its own. */
 function fetchNow(path: string): Uint8Array {
     const rel = path.slice(ROOT.length + 1);
-    const early = came.get(rel);
+    const early = ahead.take(rel);
     if (early !== undefined) return early;
     const bytes = fetchTexLive(rel);
     // Only a file that came is worth fetching ahead next time.
@@ -46,72 +49,13 @@ const FOLLOWS: Follows = recorded;
 /** The TeX Live files fetched one at a time (`fetchNow`), from TeX Live's root: the app keeps them for a first build
  *  elsewhere to fetch ahead. */
 const fetchedNow = new Set<string>();
-/** How many requests for files ahead are in flight at most. */
-const AHEAD_AT_ONCE = 32;
-
-/** The files fetched ahead, by path from TeX Live's root, each asked for once: its bytes, or null when the request
- *  failed (the engine then asks for it itself). */
-const ahead = new Map<string, Promise<Uint8Array | null>>();
-/** Those of them that have come, for `fetchNow` to take while the tree is not given them yet. */
-const came = new Map<string, Uint8Array>();
-/** Those of them the tree was not given yet. */
-const ungiven = new Set<string>();
-const queue: (() => Promise<void>)[] = [];
-let flying = 0;
-
-function pump(): void {
-    while (flying < AHEAD_AT_ONCE) {
-        const next = queue.shift();
-        if (next === undefined) return;
-        flying++;
-        void next().finally(() => {
-            flying--;
-            pump();
-        });
-    }
-}
 
 /** Starts fetching the files that loading the classes and packages named in the document of `root` reads, apart from
  *  those already asked for. */
 function fetchAhead(root: string): void {
     const texts = new Map<string, string>();
     for (const [path, bytes] of sources) if (/\.(tex|cls|sty|ltx)$/i.test(path)) texts.set(path, decoder.decode(bytes));
-    fetchAll(aheadFor(root, texts, FOLLOWS));
-}
-
-/** Starts fetching `paths` (from TeX Live's root), apart from those already asked for. */
-function fetchAll(paths: Iterable<string>): void {
-    for (const path of new Set(paths)) {
-        if (ahead.has(path)) continue;
-        ungiven.add(path);
-        ahead.set(
-            path,
-            new Promise(resolve => {
-                queue.push(async () => {
-                    try {
-                        const bytes = await download(`${TL_FILE_PATH}${path.split('/').map(encodeURIComponent).join('/')}`);
-                        came.set(path, bytes);
-                        resolve(bytes);
-                    } catch {
-                        resolve(null);
-                    }
-                });
-            }),
-        );
-    }
-    pump();
-}
-
-/** Gives `tree` every file fetched ahead that it does not have, once those asked for so far have all come. */
-async function giveAhead(tree: RemoteTree): Promise<void> {
-    const paths = [...ungiven];
-    const fetched = await Promise.all(paths.map(p => ahead.get(p) ?? Promise.resolve(null)));
-    paths.forEach((path, i) => {
-        ungiven.delete(path);
-        came.delete(path);
-        const bytes = fetched[i];
-        if (bytes !== null && bytes !== undefined && tree.wants(`${ROOT}/${path}`)) tree.give(`${ROOT}/${path}`, bytes);
-    });
+    ahead.fetch(aheadFor(root, texts, FOLLOWS));
 }
 
 /** What every flavor runs with: BibTeX, and TeX Live with its file database. */
@@ -296,7 +240,7 @@ async function start(loaded: Engine): Promise<void> {
     try {
         // A build asked for meanwhile may name more: until nothing is left to give.
         // oxlint-disable-next-line no-await-in-loop -- each round waits for what the round before it left
-        while (ungiven.size > 0) await giveAhead(loaded.tree);
+        while (ahead.pending) await ahead.give(loaded.tree);
     } finally {
         starting = false;
     }
@@ -348,7 +292,7 @@ self.addEventListener('message', (e: MessageEvent<ToLatexWorker>) => {
     if (e.data.type === 'stop') {
         wanted = false;
         preparing = null;
-    } else if (e.data.type === 'ahead') fetchAll(e.data.paths);
+    } else if (e.data.type === 'ahead') ahead.fetch(e.data.paths);
     else build(e.data);
 });
 

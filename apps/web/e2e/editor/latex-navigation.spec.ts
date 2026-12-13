@@ -89,6 +89,8 @@ test.describe('LaTeX navigation', () => {
     });
 
     test('nothing is reported without the engine’s measure of the paper, not even an undefined command', async ({ page }) => {
+        // A device with little memory runs no probe worker, so the server never gets the engine's names.
+        await page.addInitScript(() => Object.defineProperty(Navigator.prototype, 'deviceMemory', { get: () => 2 }));
         await ready(page);
         await typeAt(page, 'sections/intro.tex', 18, 1, '\n\\nosuchcommand \\frac{1} \\ref{nolabel} \\cite{nokey}');
         await expect.poll(async () => Object.keys((await reported(page)) ?? {}).length, { timeout: 20_000 }).toBeGreaterThan(0);

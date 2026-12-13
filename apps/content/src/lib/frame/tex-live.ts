@@ -67,3 +67,77 @@ export async function texLive(fetch: (path: string) => Uint8Array): Promise<Remo
         { time: TL_FILE_TIME },
     );
 }
+
+/** How many requests for files ahead are in flight at most. */
+const AHEAD_AT_ONCE = 32;
+
+/** TeX Live's files fetched together ahead of a run (tl-ahead.ts names them), for a run to find in its tree instead of
+ *  asking for each with a synchronous request when it reaches it. */
+export class Ahead {
+    /** Each file asked for, once, by path from TeX Live's root: its bytes, or null when the request failed. */
+    readonly #asked = new Map<string, Promise<Uint8Array | null>>();
+    /** Those that have come, until a tree is given them. */
+    readonly #came = new Map<string, Uint8Array>();
+    /** Those no tree was given yet. */
+    readonly #ungiven = new Set<string>();
+    readonly #queue: (() => Promise<void>)[] = [];
+    #flying = 0;
+
+    /** Whether some file asked for was not given to a tree yet. */
+    get pending(): boolean {
+        return this.#ungiven.size > 0;
+    }
+
+    /** Starts fetching `paths` (from TeX Live's root), apart from those already asked for. */
+    fetch(paths: Iterable<string>): void {
+        for (const path of new Set(paths)) {
+            if (this.#asked.has(path)) continue;
+            this.#ungiven.add(path);
+            this.#asked.set(
+                path,
+                new Promise(resolve => {
+                    this.#queue.push(async () => {
+                        try {
+                            const bytes = await download(`${TL_FILE_PATH}${path.split('/').map(encodeURIComponent).join('/')}`);
+                            this.#came.set(path, bytes);
+                            resolve(bytes);
+                        } catch {
+                            resolve(null);
+                        }
+                    });
+                }),
+            );
+        }
+        this.#pump();
+    }
+
+    /** The file at `path` (from TeX Live's root) if it has come and no tree was given it yet; else undefined. */
+    take(path: string): Uint8Array | undefined {
+        return this.#came.get(path);
+    }
+
+    /** Gives `tree` every file asked for that it was not given and wants, once those asked for so far have all come
+     *  (or failed: the run then asks for those itself). */
+    async give(tree: RemoteTree): Promise<void> {
+        const paths = [...this.#ungiven];
+        const fetched = await Promise.all(paths.map(p => this.#asked.get(p) ?? Promise.resolve(null)));
+        paths.forEach((path, i) => {
+            this.#ungiven.delete(path);
+            this.#came.delete(path);
+            const bytes = fetched[i];
+            if (bytes !== null && bytes !== undefined && tree.wants(`${ROOT}/${path}`)) tree.give(`${ROOT}/${path}`, bytes);
+        });
+    }
+
+    #pump(): void {
+        while (this.#flying < AHEAD_AT_ONCE) {
+            const next = this.#queue.shift();
+            if (next === undefined) return;
+            this.#flying++;
+            void next().finally(() => {
+                this.#flying--;
+                this.#pump();
+            });
+        }
+    }
+}

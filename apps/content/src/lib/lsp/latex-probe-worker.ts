@@ -1,14 +1,17 @@
 /// <reference lib="webworker" />
-import { Machine, PDFTEX_LAYOUTS, treeWith } from '@yukibana/papers-tex-engine';
+import { Machine, PDFTEX_LAYOUTS, treeWith, type RemoteTree } from '@yukibana/papers-tex-engine';
 import { FORMAT_FILE, PDFTEX_BUILD, pdftexUrl } from '#lib/pdftex-assets.ts';
-import { compile, download, fetchTexLive, PDFLATEX_FORMAT, program, ROOT, texLive } from '../frame/tex-live.ts';
+import recorded from '#lib/tl-follows.json' with { type: 'json' };
+import { aheadFor } from '../frame/tl-ahead.ts';
+import { Ahead, compile, download, fetchTexLive, PDFLATEX_FORMAT, program, ROOT, texLive } from '../frame/tex-live.ts';
 import { Gate, type GateEngine } from './latex-probe.ts';
 import type { FromProbes, FromProbeWorker, ToProbes, ToProbeWorker } from './probe-messages.ts';
 
 /** The engine's side of the LaTeX server's checking, in a worker of the content frame beside the server's: our pdfTeX
  *  runs the document's preamble as the build does (latex-probe.ts), sends the server the snapshot at the end of
  *  `\begin{document}` with its key, runs the document probes the server asks for, and runs the preamble again once an
- *  edit changed what it read (after a pause in the typing). Every engine call marks the time it must be back by in the
+ *  edit changed what it read (after a pause in the typing). The TeX Live files the preamble is known to read are
+ *  fetched together first, as the build fetches them (tl-ahead.ts). Every engine call marks the time it must be back by in the
  *  frame's word (`beat`): the frame ends this worker when it is late, and starts another. */
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -31,11 +34,14 @@ function post(message: FromProbeWorker): void {
 }
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+/** The TeX Live files fetched ahead of the gate. */
+const ahead = new Ahead();
 let server: MessagePort | null = null;
 let beat: Float64Array | null = null;
 const sources = new Map<string, Uint8Array>();
 let root = '';
-let engine: { readonly gate: GateEngine; readonly machine: Machine } | null = null;
+let engine: { readonly gate: GateEngine; readonly machine: Machine; readonly texLive: RemoteTree } | null = null;
 let gate: Gate | null = null;
 /** The probes asked for in the current gate's snapshot, from `next` on. */
 let asked: { readonly msg: ToProbes; next: number; readonly ok: Set<string> } | null = null;
@@ -71,9 +77,18 @@ function toServer(m: FromProbes): void {
  *  server. A newer gate, started meanwhile, ends this one. */
 async function regate(): Promise<void> {
     if (engine === null || root === '' || !sources.has(root)) return;
-    const own = new Gate(engine.gate, engine.machine, new Map(sources), root, Math.floor(Date.now() / 1000));
+    const loaded = engine;
+    const texts = new Map<string, string>();
+    for (const [path, bytes] of sources) if (/\.(tex|cls|sty|ltx)$/i.test(path)) texts.set(path, decoder.decode(bytes));
+    ahead.fetch(aheadFor(root, texts, recorded));
+    const own = new Gate(loaded.gate, loaded.machine, new Map(sources), root, Math.floor(Date.now() / 1000));
     gate = own;
     asked = null;
+    while (ahead.pending) {
+        // oxlint-disable-next-line no-await-in-loop -- each round waits for what the round before it left
+        await ahead.give(loaded.texLive);
+        if (gate !== own) return;
+    }
     while (watched(SLICE_LATE_MS, () => own.step(performance.now() + SLICE_MS))) {
         // oxlint-disable-next-line no-await-in-loop -- the engine works a slice at a time, with the messages in between
         await turn();
@@ -164,11 +179,15 @@ void (async () => {
         const [module, format, tree] = await Promise.all([
             compile(pdftexUrl('pdftex.wasm')),
             download(pdftexUrl(FORMAT_FILE)),
-            texLive(path => fetchTexLive(path.slice(ROOT.length + 1))),
+            texLive(path => {
+                const rel = path.slice(ROOT.length + 1);
+                return ahead.take(rel) ?? fetchTexLive(rel);
+            }),
         ]);
         engine = {
             gate: { build: PDFTEX_BUILD, layout, tree: treeWith(tree, new Map([[PDFLATEX_FORMAT, format]])), program: program('pdftex'), format: PDFLATEX_FORMAT },
             machine: new Machine(module),
+            texLive: tree,
         };
         if (gate === null) await regate();
     } catch (e) {
