@@ -75,9 +75,10 @@ jobs:
       - name: Build
         run: pnpm run build
 
-      # The bucket the content origin serves the engine and TeX Live from (wrangler.jsonc `r2_buckets`): a deploy fails
-      # when a binding names a bucket that does not exist. Created once; afterwards wrangler reports that it exists. It
-      # stays empty until the Assets workflow fills it, and the frame cannot compile before that.
+      # The bucket the content origin serves the engine, TeX Live and the LaTeX language server from (wrangler.jsonc
+      # `r2_buckets`): a deploy fails when a binding names a bucket that does not exist. Created once; afterwards wrangler
+      # reports that it exists. The Assets workflow puts the engines and TeX Live into it (the frame cannot compile before
+      # that); the steps below put the LaTeX language server.
       - name: Create the assets bucket
         working-directory: apps/content
         env:
@@ -89,6 +90,45 @@ jobs:
           else
             pnpm exec wrangler r2 bucket create yukibana-papers-assets
           fi
+
+      # The LaTeX language server of this commit, into the bucket before the content origin that asks for it by the
+      # name of its sources (apps/content/scripts/latex-lsp.ts). A build already there is kept: its keys are immutable
+      # (pages cache them for a year), and the same sources built again need not give the same bytes. The upload puts
+      # lsp.wasm last, so a build whose lsp.wasm is there is there whole. Any answer but "no such key" stops the deploy.
+      - name: Look for the LaTeX language server in the bucket
+        id: latex-lsp
+        working-directory: apps/content
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          id=$(node scripts/latex-lsp.ts id)
+          if out=$(pnpm exec wrangler r2 object get "yukibana-papers-assets/latex-lsp/$id/lsp.wasm" --remote --file "$RUNNER_TEMP/lsp.wasm" 2>&1); then
+            echo "Build $id is in the bucket: kept."
+            echo "missing=false" >> "$GITHUB_OUTPUT"
+          elif grep -q 'The specified key does not exist' <<< "$out"; then
+            echo "Build $id is not in the bucket yet."
+            echo "missing=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "$out"
+            echo "::error::Could not tell whether build $id of the LaTeX language server is in the bucket."
+            exit 1
+          fi
+
+      - name: Build the LaTeX language server
+        if: steps.latex-lsp.outputs.missing == 'true'
+        run: |
+          (cd packages/latex-lsp && rustup toolchain install)
+          node apps/content/scripts/latex-lsp.ts build apps/content/.engine/latex-lsp
+          node apps/content/scripts/latex-lsp.ts smoke apps/content/.engine/latex-lsp
+
+      - name: Upload the LaTeX language server
+        if: steps.latex-lsp.outputs.missing == 'true'
+        working-directory: apps/content
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/latex-lsp.ts upload .engine/latex-lsp
 
       # The rooms first: the app binds their Durable Object class by script name, and a new app may expect a new room.
       - name: Deploy the rooms

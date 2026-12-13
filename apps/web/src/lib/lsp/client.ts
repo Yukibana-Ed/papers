@@ -28,6 +28,7 @@ interface LspDiagnostic {
 }
 interface LspCompletionItem {
     label: string | { label: string };
+    labelDetails?: { detail?: string; description?: string };
     kind?: number;
     detail?: string;
     documentation?: string | { value: string };
@@ -36,6 +37,7 @@ interface LspCompletionItem {
     textEdit?: { range?: LspRange; insert?: LspRange; newText: string };
     sortText?: string;
     filterText?: string;
+    command?: { title: string; command: string };
 }
 interface LspHover {
     contents: string | { value: string } | (string | { value: string })[];
@@ -46,6 +48,19 @@ interface LspLocation {
     targetUri?: string;
     range?: LspRange;
     targetSelectionRange?: LspRange;
+}
+interface LspLink {
+    range: LspRange;
+    target?: string;
+}
+interface LspHighlight {
+    range: LspRange;
+    kind?: number;
+}
+interface LspFoldingRange {
+    startLine: number;
+    endLine: number;
+    kind?: string;
 }
 interface LspSymbol {
     name: string;
@@ -131,14 +146,49 @@ function symbolKind(kind: number): languages.SymbolKind {
     return all[kind - 1] ?? K.Variable;
 }
 
+/** LSP's error code for a request about a document that changed before the server came to it. */
+const CONTENT_MODIFIED = -32801;
+
+/** An error the server answered with. */
+class RpcError extends Error {
+    constructor(
+        message: string,
+        readonly code: number,
+    ) {
+        super(message);
+    }
+}
+
 const text = (c: string | { value: string } | undefined): string => (c === undefined ? '' : typeof c === 'string' ? c : c.value);
 
-/** What differs between language servers: what they are started with, the requests of their own they make, and the
- *  diagnostics the editor leaves out (ones that are the compiler's business, not the editor's). */
+/** What the editor can take from a language server. */
+export type Feature = 'completion' | 'hover' | 'definition' | 'documentSymbol' | 'references' | 'documentHighlight' | 'documentLink' | 'foldingRange';
+
+/** What differs between language servers: what they are started with, the requests of their own they make, the
+ *  diagnostics the editor leaves out (ones that are the compiler's business, not the editor's), the features the editor
+ *  takes from them (completion, hover, definition and document symbols unless said), and the characters that open
+ *  completion (the server's own unless said). */
 export interface ServerProfile {
     readonly initializationOptions?: unknown;
     readonly requests?: Readonly<Record<string, (params: unknown, client: LanguageClient) => unknown>>;
     readonly ignoreDiagnostic?: (message: string) => boolean;
+    readonly features?: readonly Feature[];
+    readonly triggerCharacters?: readonly string[];
+}
+
+const FEATURES: readonly Feature[] = ['completion', 'hover', 'definition', 'documentSymbol'];
+
+/** Our LaTeX server (packages/latex-lsp, in the content frame): everything it answers but rename, which the editor
+ *  does itself (it refuses one while suggesting or without write access); it reports nothing until the engine has
+ *  measured the document. */
+export const LATEX_PROFILE: ServerProfile = {
+    features: ['completion', 'hover', 'definition', 'documentSymbol', 'references', 'documentHighlight', 'documentLink', 'foldingRange'],
+};
+
+/** The document link of `links` at `p`, if any. */
+function linkAt(links: readonly LspLink[], p: LspPosition): LspLink | undefined {
+    const before = (a: LspPosition, b: LspPosition): boolean => a.line < b.line || (a.line === b.line && a.character <= b.character);
+    return links.find(l => l.target !== undefined && before(l.range.start, p) && before(p, l.range.end));
 }
 
 /** How long the server may take to answer `initialize`, and any other request. */
@@ -149,8 +199,8 @@ export const REQUEST_TIMEOUT_MS = 10_000;
 export type ServerStatus = { readonly status: 'starting' } | { readonly status: 'ready' } | { readonly status: 'unavailable'; readonly detail: string };
 
 /** A language server in the content frame, from the editor's side: JSON-RPC over `send`/`receive`, the project's models
- *  of `languageId` kept open on the server (incremental changes), its diagnostics as markers, and completion, hover,
- *  go to definition and document symbols in Monaco.
+ *  of `languages` kept open on the server (incremental changes), its diagnostics as markers, and the profile's features
+ *  in Monaco. Go to definition where the server knows none leads to the document link there, if any.
  *
  *  It never leaves the editor waiting: `initialize` and every request time out, and while the server is not ready (still
  *  starting, or unavailable) completion, hover and the rest answer at once with nothing, so Monaco shows no "Loading...".
@@ -162,11 +212,15 @@ export class LanguageClient {
     private readonly versions = new Map<string, number>();
     private ready: Promise<void>;
     private state: ServerStatus = { status: 'starting' };
+    /** The server's completion trigger characters, from its answer to `initialize`. */
+    private triggers: readonly string[] = [];
+    /** The server's own items behind Monaco's, for `completionItem/resolve`. */
+    private readonly lspItems = new WeakMap<languages.CompletionItem, LspCompletionItem>();
 
     /** Precondition: `send` delivers to the server, and the server's messages are passed to `receive`. `onStatus` hears
      *  every change of the server's status. */
     constructor(
-        private readonly languageId: string,
+        private readonly languages: readonly string[],
         private readonly owner: string,
         private readonly send: (message: Rpc) => void,
         private readonly profile: ServerProfile = {},
@@ -209,7 +263,7 @@ export class LanguageClient {
         const w = this.waiting.get(m.id);
         if (!w) return;
         this.waiting.delete(m.id);
-        if (m.error) w.reject(new Error(m.error.message));
+        if (m.error) w.reject(new RpcError(m.error.message, m.error.code));
         else w.resolve(m.result);
     }
 
@@ -310,7 +364,7 @@ export class LanguageClient {
     }
 
     private async initialize(): Promise<void> {
-        await this.request('initialize', {
+        const r = await this.request<{ capabilities?: { completionProvider?: { triggerCharacters?: string[] } } } | null>('initialize', {
             processId: null,
             rootUri: PROJECT_ROOT_URI,
             initializationOptions: this.profile.initializationOptions ?? {},
@@ -318,15 +372,23 @@ export class LanguageClient {
             capabilities: {
                 textDocument: {
                     synchronization: { didSave: false, dynamicRegistration: false },
-                    completion: { completionItem: { snippetSupport: true, documentationFormat: ['markdown', 'plaintext'] } },
+                    completion: {
+                        completionItem: { snippetSupport: true, documentationFormat: ['markdown', 'plaintext'], labelDetailsSupport: true },
+                        completionList: { itemDefaults: [] },
+                    },
                     hover: { contentFormat: ['markdown', 'plaintext'] },
                     definition: { linkSupport: true },
                     documentSymbol: { hierarchicalDocumentSymbolSupport: true },
+                    references: {},
+                    documentHighlight: {},
+                    documentLink: { tooltipSupport: false },
+                    foldingRange: { lineFoldingOnly: true },
                     publishDiagnostics: {},
                 },
                 workspace: { configuration: true, workspaceFolders: true },
             },
         });
+        this.triggers = r?.capabilities?.completionProvider?.triggerCharacters ?? [];
         this.notify('initialized', {});
         for (const model of monaco.editor.getModels()) this.track(model);
         this.disposables.push(monaco.editor.onDidCreateModel(model => this.track(model)));
@@ -335,10 +397,11 @@ export class LanguageClient {
 
     /** Opens `model` on the server if it is of this client's language, and sends its changes as they happen. */
     private track(model: Editor.ITextModel): void {
-        if (model.getLanguageId() !== this.languageId) return;
+        const languageId = model.getLanguageId();
+        if (!this.languages.includes(languageId)) return;
         const uri = model.uri.toString();
         this.versions.set(uri, 1);
-        this.notify('textDocument/didOpen', { textDocument: { uri, languageId: this.languageId, version: 1, text: model.getValue() } });
+        this.notify('textDocument/didOpen', { textDocument: { uri, languageId, version: 1, text: model.getValue() } });
         this.disposables.push(
             model.onDidChangeContent(e => {
                 const version = (this.versions.get(uri) ?? 1) + 1;
@@ -357,82 +420,174 @@ export class LanguageClient {
         );
     }
 
+    /** Registers the profile's features for each of the client's languages. */
     private registerProviders(): void {
-        const id = this.languageId;
         const doc = (model: Editor.ITextModel): { uri: string } => ({ uri: model.uri.toString() });
-        this.disposables.push(
-            monaco.languages.registerCompletionItemProvider(id, {
-                triggerCharacters: ['#', '.', '@', '(', '"', '/', '<', '$'],
-                provideCompletionItems: (model, position): Promise<languages.CompletionList> =>
-                    this.answer({ suggestions: [] }, async (): Promise<languages.CompletionList> => {
-                        const r = await this.request<LspCompletionItem[] | { items: LspCompletionItem[] } | null>('textDocument/completion', {
-                            textDocument: doc(model),
-                            position: toLsp(position),
-                        });
-                        const items = Array.isArray(r) ? r : (r?.items ?? []);
-                        const word = model.getWordUntilPosition(position);
-                        const fallback = { startLineNumber: position.lineNumber, startColumn: word.startColumn, endLineNumber: position.lineNumber, endColumn: word.endColumn };
-                        return {
-                            suggestions: items.map(i => {
-                                const edit = i.textEdit;
-                                const range = edit?.range ?? edit?.insert;
-                                const suggestion: languages.CompletionItem = {
-                                    label: typeof i.label === 'string' ? i.label : i.label.label,
-                                    kind: completionKind(i.kind),
-                                    insertText: edit?.newText ?? i.insertText ?? (typeof i.label === 'string' ? i.label : i.label.label),
-                                    range: range ? toRange(range) : fallback,
+        const at = (model: Editor.ITextModel, position: Position): { textDocument: { uri: string }; position: LspPosition } => ({
+            textDocument: doc(model),
+            position: toLsp(position),
+        });
+        const features = new Set(this.profile.features ?? FEATURES);
+        const location = (l: LspLocation): languages.Location[] => {
+            const uri = l.targetUri ?? l.uri;
+            const range = l.targetSelectionRange ?? l.range;
+            return uri && range ? [{ uri: monaco.Uri.parse(uri), range: toRange(range) }] : [];
+        };
+        const links = async (model: Editor.ITextModel): Promise<LspLink[]> =>
+            (await this.request<LspLink[] | null>('textDocument/documentLink', { textDocument: doc(model) })) ?? [];
+        const providers: Partial<Record<Feature, (id: string) => IDisposable>> = {
+            completion: id =>
+                monaco.languages.registerCompletionItemProvider(id, {
+                    triggerCharacters: [...(this.profile.triggerCharacters ?? this.triggers)],
+                    provideCompletionItems: (model, position): Promise<languages.CompletionList> => this.answer({ suggestions: [] }, () => this.complete(model, position)),
+                    resolveCompletionItem: (item): Promise<languages.CompletionItem> =>
+                        this.answer(item, async (): Promise<languages.CompletionItem> => {
+                            const lsp = this.lspItems.get(item);
+                            if (lsp === undefined) return item;
+                            const r = await this.request<LspCompletionItem | null>('completionItem/resolve', lsp);
+                            return r?.documentation === undefined ? item : { ...item, documentation: { value: text(r.documentation) } };
+                        }),
+                }),
+            hover: id =>
+                monaco.languages.registerHoverProvider(id, {
+                    provideHover: (model, position): Promise<languages.Hover | null> =>
+                        this.answer(null, async (): Promise<languages.Hover | null> => {
+                            const h = await this.request<LspHover | null>('textDocument/hover', at(model, position));
+                            if (!h) return null;
+                            const parts = Array.isArray(h.contents) ? h.contents : [h.contents];
+                            return { contents: parts.map(p => ({ value: text(p) })), ...(h.range ? { range: toRange(h.range) } : {}) };
+                        }),
+                }),
+            definition: id =>
+                monaco.languages.registerDefinitionProvider(id, {
+                    provideDefinition: (model, position): Promise<languages.Location[]> =>
+                        this.answer([], async (): Promise<languages.Location[]> => {
+                            const r = await this.request<LspLocation | LspLocation[] | null>('textDocument/definition', at(model, position));
+                            const found = (r === null ? [] : Array.isArray(r) ? r : [r]).flatMap(location);
+                            if (found.length > 0 || !features.has('documentLink')) return found;
+                            const link = linkAt(await links(model), toLsp(position));
+                            return link?.target === undefined ? [] : [{ uri: monaco.Uri.parse(link.target), range: new monaco.Range(1, 1, 1, 1) }];
+                        }),
+                }),
+            documentSymbol: id =>
+                monaco.languages.registerDocumentSymbolProvider(id, {
+                    provideDocumentSymbols: (model): Promise<languages.DocumentSymbol[]> =>
+                        this.answer([], async (): Promise<languages.DocumentSymbol[]> => {
+                            const r = await this.request<LspSymbol[] | null>('textDocument/documentSymbol', { textDocument: doc(model) });
+                            const map = (s: LspSymbol): languages.DocumentSymbol => {
+                                const range = s.range ?? s.location?.range ?? { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
+                                return {
+                                    name: s.name,
+                                    detail: '',
+                                    kind: symbolKind(s.kind),
+                                    tags: [],
+                                    range: toRange(range),
+                                    selectionRange: toRange(s.selectionRange ?? range),
+                                    children: (s.children ?? []).map(map),
                                 };
-                                if (i.detail !== undefined) suggestion.detail = i.detail;
-                                if (i.documentation !== undefined) suggestion.documentation = { value: text(i.documentation) };
-                                if (i.insertTextFormat === 2) suggestion.insertTextRules = monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet;
-                                if (i.sortText !== undefined) suggestion.sortText = i.sortText;
-                                if (i.filterText !== undefined) suggestion.filterText = i.filterText;
-                                return suggestion;
-                            }),
-                        };
-                    }),
-            }),
-            monaco.languages.registerHoverProvider(id, {
-                provideHover: (model, position): Promise<languages.Hover | null> =>
-                    this.answer(null, async (): Promise<languages.Hover | null> => {
-                        const h = await this.request<LspHover | null>('textDocument/hover', { textDocument: doc(model), position: toLsp(position) });
-                        if (!h) return null;
-                        const parts = Array.isArray(h.contents) ? h.contents : [h.contents];
-                        return { contents: parts.map(p => ({ value: text(p) })), ...(h.range ? { range: toRange(h.range) } : {}) };
-                    }),
-            }),
-            monaco.languages.registerDefinitionProvider(id, {
-                provideDefinition: (model, position): Promise<languages.Location[]> =>
-                    this.answer([], async (): Promise<languages.Location[]> => {
-                        const r = await this.request<LspLocation | LspLocation[] | null>('textDocument/definition', { textDocument: doc(model), position: toLsp(position) });
-                        const list = r === null ? [] : Array.isArray(r) ? r : [r];
-                        return list.flatMap(l => {
-                            const uri = l.targetUri ?? l.uri;
-                            const range = l.targetSelectionRange ?? l.range;
-                            return uri && range ? [{ uri: monaco.Uri.parse(uri), range: toRange(range) }] : [];
-                        });
-                    }),
-            }),
-            monaco.languages.registerDocumentSymbolProvider(id, {
-                provideDocumentSymbols: (model): Promise<languages.DocumentSymbol[]> =>
-                    this.answer([], async (): Promise<languages.DocumentSymbol[]> => {
-                        const r = await this.request<LspSymbol[] | null>('textDocument/documentSymbol', { textDocument: doc(model) });
-                        const map = (s: LspSymbol): languages.DocumentSymbol => {
-                            const range = s.range ?? s.location?.range ?? { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } };
-                            return {
-                                name: s.name,
-                                detail: '',
-                                kind: symbolKind(s.kind),
-                                tags: [],
-                                range: toRange(range),
-                                selectionRange: toRange(s.selectionRange ?? range),
-                                children: (s.children ?? []).map(map),
                             };
-                        };
-                        return (r ?? []).map(map);
-                    }),
+                            return (r ?? []).map(map);
+                        }),
+                }),
+            references: id =>
+                monaco.languages.registerReferenceProvider(id, {
+                    provideReferences: (model, position, context): Promise<languages.Location[]> =>
+                        this.answer([], async (): Promise<languages.Location[]> =>
+                            ((await this.request<LspLocation[] | null>('textDocument/references', { ...at(model, position), context })) ?? []).flatMap(location),
+                        ),
+                }),
+            documentHighlight: id =>
+                monaco.languages.registerDocumentHighlightProvider(id, {
+                    provideDocumentHighlights: (model, position): Promise<languages.DocumentHighlight[]> =>
+                        this.answer([], async (): Promise<languages.DocumentHighlight[]> =>
+                            ((await this.request<LspHighlight[] | null>('textDocument/documentHighlight', at(model, position))) ?? []).map(h => ({
+                                range: toRange(h.range),
+                                kind:
+                                    h.kind === 3
+                                        ? monaco.languages.DocumentHighlightKind.Write
+                                        : h.kind === 2
+                                          ? monaco.languages.DocumentHighlightKind.Read
+                                          : monaco.languages.DocumentHighlightKind.Text,
+                            })),
+                        ),
+                }),
+            documentLink: id =>
+                monaco.languages.registerLinkProvider(id, {
+                    provideLinks: (model): Promise<languages.ILinksList> =>
+                        this.answer({ links: [] }, async (): Promise<languages.ILinksList> => ({
+                            links: (await links(model)).flatMap(l => (l.target === undefined ? [] : [{ range: toRange(l.range), url: l.target }])),
+                        })),
+                }),
+            foldingRange: id =>
+                monaco.languages.registerFoldingRangeProvider(id, {
+                    // Null, not none, while the server cannot answer: Monaco then folds by indentation.
+                    provideFoldingRanges: (model): Promise<languages.FoldingRange[] | null> =>
+                        this.answer(null, async (): Promise<languages.FoldingRange[] | null> =>
+                            ((await this.request<LspFoldingRange[] | null>('textDocument/foldingRange', { textDocument: doc(model) })) ?? []).map(f => {
+                                const range: languages.FoldingRange = { start: f.startLine + 1, end: f.endLine + 1 };
+                                if (f.kind === 'comment') range.kind = monaco.languages.FoldingRangeKind.Comment;
+                                else if (f.kind === 'region') range.kind = monaco.languages.FoldingRangeKind.Region;
+                                return range;
+                            }),
+                        ),
+                }),
+        };
+        for (const id of this.languages) for (const f of features) this.disposables.push(providers[f]?.(id) ?? { dispose: () => {} });
+    }
+
+    /** The server's completion at `position` of `model`, asked again where the caret is now while the server answers
+     *  that the text changed before it came to the request: what is typed right after a trigger character must not
+     *  lose the completion it triggered. */
+    private async complete(model: Editor.ITextModel, position: Position): Promise<languages.CompletionList> {
+        type Answer = LspCompletionItem[] | { isIncomplete?: boolean; items: LspCompletionItem[] } | null;
+        let at: Position = position;
+        let r: Answer = null;
+        for (let tries = 1; ; tries++) {
+            try {
+                // oxlint-disable-next-line no-await-in-loop -- each try waits for the server's answer to the one before
+                r = await this.request<Answer>('textDocument/completion', { textDocument: { uri: model.uri.toString() }, position: toLsp(at) });
+                break;
+            } catch (e) {
+                const caret = monaco.editor
+                    .getEditors()
+                    .find(ed => ed.getModel() === model)
+                    ?.getPosition();
+                const again = e instanceof RpcError && e.code === CONTENT_MODIFIED && tries < 5 && caret?.lineNumber === position.lineNumber && caret.column >= position.column;
+                if (!again) throw e;
+                at = caret;
+            }
+        }
+        const items = Array.isArray(r) ? r : (r?.items ?? []);
+        const word = model.getWordUntilPosition(position);
+        const fallback = { startLineNumber: position.lineNumber, startColumn: word.startColumn, endLineNumber: position.lineNumber, endColumn: word.endColumn };
+        return {
+            suggestions: items.map(i => {
+                const suggestion = this.suggestion(i, fallback);
+                this.lspItems.set(suggestion, i);
+                return suggestion;
             }),
-        );
+            incomplete: !Array.isArray(r) && r?.isIncomplete === true,
+        };
+    }
+
+    /** Monaco's completion item for the server's `i`; `fallback` is the range replaced when `i` names none. */
+    private suggestion(i: LspCompletionItem, fallback: languages.CompletionItem['range']): languages.CompletionItem {
+        const edit = i.textEdit;
+        const range = edit?.range ?? edit?.insert;
+        const name = typeof i.label === 'string' ? i.label : i.label.label;
+        const suggestion: languages.CompletionItem = {
+            label: i.labelDetails === undefined ? name : { label: name, ...i.labelDetails },
+            kind: completionKind(i.kind),
+            insertText: edit?.newText ?? i.insertText ?? name,
+            range: range ? toRange(range) : fallback,
+        };
+        if (i.detail !== undefined) suggestion.detail = i.detail;
+        if (i.documentation !== undefined) suggestion.documentation = { value: text(i.documentation) };
+        if (i.insertTextFormat === 2) suggestion.insertTextRules = monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet;
+        if (i.sortText !== undefined) suggestion.sortText = i.sortText;
+        if (i.filterText !== undefined) suggestion.filterText = i.filterText;
+        if (i.command !== undefined) suggestion.command = { id: i.command.command, title: i.command.title };
+        return suggestion;
     }
 
     /** Resolves once the server has answered `initialize` and the models are open on it. */
@@ -442,7 +597,7 @@ export class LanguageClient {
 
     dispose(): void {
         for (const d of this.disposables) d.dispose();
-        for (const model of monaco.editor.getModels()) if (model.getLanguageId() === this.languageId) monaco.editor.setModelMarkers(model, this.owner, []);
+        for (const model of monaco.editor.getModels()) if (this.languages.includes(model.getLanguageId())) monaco.editor.setModelMarkers(model, this.owner, []);
         for (const w of this.waiting.values()) w.reject(new Error('Language server stopped'));
         this.waiting.clear();
     }

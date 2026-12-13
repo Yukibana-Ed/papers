@@ -1,0 +1,25 @@
+# amsmath: the commands whose arguments the engine cannot read from their definition.
+[package]
+name = "amsmath"
+complete = true
+[cmd.DeclareMathOperator]
+args = "s m:cs m:math"
+effect = ["def #2"]
+[cmd.operatorname]
+args = "s m:math"
+pure = true
+[cmd.text]
+args = "m:text"
+pure = true
+[cmd.numberwithin]
+args = "o m m"
+pure = true
+[cmd.eqref]
+args = "m:label-ref"
+pure = true
+[cmd.tag]
+args = "s m:text"
+pure = true
+[cmd.dfrac]
+args = "m:math m:math"
+pure = true

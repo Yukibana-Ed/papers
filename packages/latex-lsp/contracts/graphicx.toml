@@ -1,0 +1,4 @@
+# graphicx: \includegraphics's keys (family Gin; the command is typed in graphics.toml).
+[package]
+name = "graphicx"
+closed_keys = ["Gin"]

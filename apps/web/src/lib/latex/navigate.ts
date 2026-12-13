@@ -1,6 +1,7 @@
-/** Go to definition, find references and rename for LaTeX projects, on scans of the text (no parser): labels, citation
- *  keys, the project's own commands and environments, and included files. Comments and verbatim material are not
- *  code. Names are looked for in the documents the file belongs to, not in other documents of the repository. */
+/** Find references and rename for LaTeX projects, on scans of the text (no parser): labels, citation keys, the
+ *  project's own commands and environments, and included files (which bound the documents). Comments and verbatim
+ *  material are not code. Names are looked for in the documents the file belongs to, not in other documents of the
+ *  repository. Go to definition is the LaTeX language server's. */
 
 export type Kind = 'label' | 'citation' | 'command' | 'environment' | 'file';
 
@@ -151,19 +152,6 @@ function resolve(files: Files, from: string, name: string): string | null {
     const dir = from.includes('/') ? from.slice(0, from.lastIndexOf('/') + 1) : '';
     for (const base of [name, dir + name]) for (const ext of ['', '.tex', '.bib', '.pdf', '.png', '.jpg']) if (files.has(base + ext)) return base + ext;
     return null;
-}
-
-/** Where the thing at `offset` of `file` is defined: a label's \label, a key's .bib entry, a command's or
- *  environment's definition, an included file's start. Empty when the project does not define it.
- *  Precondition: `file` is a key of `files`. */
-export function definition(files: Files, file: string, offset: number): Place[] {
-    const o = under(files, file, offset);
-    if (o === null) return [];
-    if (o.kind === 'file') {
-        const target = resolve(files, file, o.name);
-        return target === null ? [] : [{ file: target, start: 0, end: 0 }];
-    }
-    return all(files, file).filter(x => x.kind === o.kind && x.name === o.name && x.role === 'definition');
 }
 
 /** The matching \begin or \end of the environment use at `o`, in its file. */

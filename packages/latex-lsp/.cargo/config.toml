@@ -1,0 +1,4 @@
+# The WebAssembly module may grow to 1 GiB at most: a runaway traps there instead of taking the
+# page's memory (`driver.rs` says what a trap means for the page).
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=--max-memory=1073741824"]

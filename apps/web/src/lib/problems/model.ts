@@ -3,7 +3,7 @@
  *  panel, the preview's error list and the editor's marks. */
 
 export type Severity = 'error' | 'warning' | 'info';
-export type ProblemSource = 'build' | 'tinymist' | 'texlab';
+export type ProblemSource = 'build' | 'tinymist' | 'latex';
 
 export interface Problem {
     /** Stable within one list: severity, file, line and message. */

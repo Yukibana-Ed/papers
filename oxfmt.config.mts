@@ -10,7 +10,8 @@ export default {
     // return inside template literals on every run, and the demo's TeX sources are template literals.
     endOfLine: 'lf',
     sortPackageJson: false,
-    ignorePatterns: ['**/*.md', '.claude/**', '**/vendor/**'],
+    // The LaTeX server's data as its lab writes it: package data one contract per line, contracts by hand.
+    ignorePatterns: ['**/*.md', '.claude/**', '**/vendor/**', 'packages/latex-lsp/data/**', 'packages/latex-lsp/contracts/**'],
     overrides: [
         {
             files: ['*.json', '*.yml', '*.yaml'],

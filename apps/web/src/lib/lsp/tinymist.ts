@@ -32,6 +32,7 @@ export function tinymistProfile(asset: (path: string) => Uint8Array | undefined 
         monaco.editor.onDidCreateModel(follow);
     };
     return {
+        triggerCharacters: ['#', '.', '@', '(', '"', '/', '<', '$'],
         ignoreDiagnostic: message => /no font could be found|unknown font family/i.test(message),
         requests: {
             'tinymist/fs/watch': (params: unknown, client: LanguageClient): null => {

@@ -1,0 +1,7 @@
+# \newcolumntype defines a column type (private names \NC@find@...), no public name; its column
+# code is read as run (untyped), as code in a column specification runs in every cell.
+[package]
+name = "array"
+[cmd.newcolumntype]
+args = "m o m"
+pure = true

@@ -133,10 +133,60 @@ jobs:
           pnpm --filter @yukibana/papers-cli run build
           node packages/cli/lib/index.js doctor .
 
+  # The LaTeX language server (packages/latex-lsp), with its own pinned Rust: its tests, its WebAssembly and how much it
+  # weighs, and the module driven as the content frame's worker drives it on hostile edits (scripts/latex-lsp.ts smoke).
+  # The build goes on to the browser tests.
+  latex-lsp:
+    name: LaTeX language server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Node.js
+        uses: ./.github/actions/setup
+        with:
+          cache: 'false'
+
+      - name: Install Rust
+        working-directory: packages/latex-lsp
+        run: rustup toolchain install && cargo --version
+
+      - name: Cache Cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            packages/latex-lsp/target/
+          key: latex-lsp-${{ hashFiles('packages/latex-lsp/Cargo.lock', 'packages/latex-lsp/rust-toolchain.toml') }}
+
+      - name: Tests
+        working-directory: packages/latex-lsp
+        run: cargo test --locked --release --lib
+
+      - name: Build
+        run: node apps/content/scripts/latex-lsp.ts build apps/content/.engine/latex-lsp
+
+      - name: Hostile edits
+        run: node apps/content/scripts/latex-lsp.ts smoke apps/content/.engine/latex-lsp
+
+      - name: Upload the build
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: latex-lsp
+          path: apps/content/.engine/latex-lsp/
+          if-no-files-found: error
+          retention-days: 5
+
   # The core flows in Chromium, and a smoke test in Firefox, against the built app and content Workers (wrangler dev, workerd): typing in the
   # editor, a comment typed and sent, the theme switch, tooltips at every edge, the new-paper dialog.
   e2e:
     name: Browser tests
+    needs: latex-lsp
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -153,6 +203,12 @@ jobs:
 
       - name: Build
         run: pnpm --filter @yukibana/papers-web --filter @yukibana/papers-content run build
+
+      - name: Download the LaTeX language server
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: latex-lsp
+          path: apps/content/.engine/latex-lsp/
 
       - name: Install Chromium and Firefox
         working-directory: apps/web
@@ -188,7 +244,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [check, toolchain, e2e]
+    needs: [check, toolchain, latex-lsp, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

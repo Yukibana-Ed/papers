@@ -1,0 +1,242 @@
+# The LaTeX kernel's definers and structure commands. The list of names the kernel defines
+# comes from the engine; this file adds what the engine cannot say: argument types and effects.
+[package]
+name = "latex"
+complete = true
+
+[cmd.newcommand]
+args = "s m:cs o:number o:code m:code"
+effect = ["cmd #2 nargs=#3 default=#4 body=#5 local=1 short=#1 keep=1"]
+[cmd.renewcommand]
+args = "s m:cs o:number o:code m:code"
+effect = ["cmd #2 nargs=#3 default=#4 body=#5 local=1 short=#1"]
+[cmd.providecommand]
+args = "s m:cs o:number o:code m:code"
+effect = ["cmd #2 nargs=#3 default=#4 body=#5 local=1 keep=1"]
+[cmd.DeclareRobustCommand]
+args = "s m:cs o:number o:code m:code"
+effect = ["cmd #2 nargs=#3 default=#4 body=#5 local=1 short=#1"]
+[cmd.NewDocumentCommand]
+args = "m:cs m:code m:code"
+effect = ["xcmd #1 spec=#2 body=#3 local=1 exact=1 keep=1"]
+[cmd.RenewDocumentCommand]
+args = "m:cs m:code m:code"
+effect = ["xcmd #1 spec=#2 body=#3 local=1 exact=1"]
+[cmd.ProvideDocumentCommand]
+args = "m:cs m:code m:code"
+effect = ["xcmd #1 spec=#2 body=#3 local=1 keep=1"]
+[cmd.DeclareDocumentCommand]
+args = "m:cs m:code m:code"
+effect = ["xcmd #1 spec=#2 body=#3 local=1 exact=1"]
+[cmd.NewExpandableDocumentCommand]
+args = "m:cs m:code m:code"
+effect = ["xcmd #1 spec=#2 body=#3 local=1 exact=1 keep=1"]
+[cmd.newenvironment]
+args = "s m:envname o:number o:code m:code m:code"
+effect = ["env #2 nargs=#3 default=#4 begin=#5 end=#6 local=1 keep=1"]
+[cmd.renewenvironment]
+args = "s m:envname o:number o:code m:code m:code"
+effect = ["env #2 nargs=#3 default=#4 begin=#5 end=#6 local=1"]
+[cmd.NewDocumentEnvironment]
+args = "m:envname m:code m:code m:code"
+effect = ["xenv #1 spec=#2 begin=#3 end=#4 local=1 keep=1"]
+[cmd.RenewDocumentEnvironment]
+args = "m:envname m:code m:code m:code"
+effect = ["xenv #1 spec=#2 begin=#3 end=#4 local=1"]
+[cmd.newtheorem]
+args = "s m:envname o:text m:text o:text"
+effect = ["env #2 global=1 closed=1", "cmd the#2 global=1", "name c@#2 global=1"]
+[cmd.newcounter]
+args = "m:envname o:text"
+effect = ["cmd the#1 global=1", "name c@#1 global=1", "name p@#1 global=1", "name cl@#1 global=1"]
+[cmd.newlength]
+args = "m:cs"
+effect = ["def #1 global=1"]
+[cmd.newsavebox]
+args = "m:cs"
+effect = ["def #1 global=1"]
+[cmd.newif]
+args = "m:cs"
+effect = ["newif #1 local=1"]
+[cmd.newcount]
+args = "m:cs"
+effect = ["def #1 global=1"]
+[cmd.newdimen]
+args = "m:cs"
+effect = ["def #1 global=1"]
+[cmd.newskip]
+args = "m:cs"
+effect = ["def #1 global=1"]
+[cmd.newtoks]
+args = "m:cs"
+effect = ["def #1 global=1"]
+[cmd.newbox]
+args = "m:cs"
+effect = ["def #1 global=1"]
+[cmd.usepackage]
+args = "o:keys=options m:package o"
+effect = ["load #2 options=#1"]
+[cmd.RequirePackage]
+args = "o:keys=options m:package o"
+effect = ["load #2 options=#1"]
+[cmd.documentclass]
+args = "o:keys=options m:package o"
+effect = ["class #2 options=#1"]
+[cmd.input]
+args = "m:input-file"
+effect = ["input #1"]
+[cmd.include]
+args = "m:file"
+effect = ["input #1"]
+[cmd.AtBeginDocument]
+args = "m:code"
+effect = ["defer #1"]
+[cmd.AtEndPreamble]
+args = "m:code"
+effect = ["defer #1"]
+[cmd."@ifundefined"]
+args = "m:code m m"
+pure = true
+[cmd."@namedef"]
+args = "m:code"
+effect = ["name #1 local=1"]
+[cmd."@nameuse"]
+args = "m:code"
+pure = true
+[cmd.label]
+args = "m:label-def"
+pure = true
+[cmd.ref]
+args = "m:label-ref"
+pure = true
+[cmd.pageref]
+args = "m:label-ref"
+pure = true
+[cmd.cite]
+args = "o o m:cite"
+pure = true
+[cmd.nocite]
+args = "m:cite"
+pure = true
+[cmd.bibitem]
+args = "o m:cite-def"
+pure = true
+[cmd.bibliography]
+args = "m:bib"
+pure = true
+[cmd.bibliographystyle]
+args = "m:file"
+pure = true
+[cmd.includeonly]
+args = "m:file"
+pure = true
+[cmd.setcounter]
+args = "m m"
+pure = true
+[cmd.addtocounter]
+args = "m m"
+pure = true
+[cmd.setlength]
+args = "m:cs m:dimen"
+pure = true
+[cmd.addtolength]
+args = "m:cs m:dimen"
+pure = true
+# Stored, run by \\maketitle (measured: the engine does not run it here).
+[cmd.title]
+args = "o m"
+pure = true
+# Stored, run by \\maketitle (measured: the engine does not run it here).
+[cmd.author]
+args = "o m"
+pure = true
+[cmd.date]
+args = "m"
+pure = true
+[cmd.AtEndDocument]
+args = "m:code"
+pure = true
+[cmd.hyphenation]
+args = "m:code"
+pure = true
+[cmd.typeout]
+args = "m:code"
+pure = true
+[env.verbatim]
+verbatim = true
+[env."verbatim*"]
+verbatim = true
+[env.filecontents]
+args = "o m:file"
+verbatim = true
+[cmd.hspace]
+args = "s m:dimen"
+pure = true
+[cmd.vspace]
+args = "s m:dimen"
+pure = true
+[cmd.footnote]
+args = "o m:text"
+pure = true
+[cmd.footnotetext]
+args = "o m:text"
+pure = true
+# The column specification is a language of its own (and >{...} is not run without the array package).
+[cmd.multicolumn]
+args = "m:number m:code m:text"
+pure = true
+[cmd.cline]
+args = "m"
+pure = true
+[cmd.raisebox]
+args = "m o o m:text"
+pure = true
+# The box dimensions a box command's optional and size arguments may read (\raisebox{0pt}[\height],
+# \makebox[\width], \resizebox{!}{\totalheight}): set by the kernel inside the box, read only.
+[cmd.height]
+pure = true
+[cmd.depth]
+pure = true
+[cmd.totalheight]
+pure = true
+[cmd.width]
+pure = true
+# \\ ends a line, a table row (\@tabularcr, \@arraycr) or a centred line: it defines no public name.
+# No arguments: reading its * and [dimen] peeks past the end of the line, which cost the demo
+# paper's typing sessions 31% more analyzer steps (incremental runs rejoin later).
+[cmd."\\"]
+pure = true
+# colortbl (\usepackage{colortbl}, [table]{xcolor} or a package's \RequirePackage) takes \columncolor
+# out of a column specification's >{...} code before that code runs: none is ever defined. Kept
+# here, whoever loads colortbl; only_in names the environments built on array's preamble.
+[cmd.columncolor]
+pure = true
+only_in = ["tabular", "tabular*", "tabularx", "tabulary", "xltabular", "array", "longtable", "longtable*", "supertabular", "supertabular*", "xtabular", "xtabular*", "mpsupertabular", "mpxtabular", "tabu", "tabu*", "longtabu", "longtabu*", "NiceTabular", "NiceTabular*", "NiceTabularX", "NiceArray"]
+# The header lines of class and style files (measured: they define nothing a document uses).
+[cmd.ProvidesPackage]
+args = "m o"
+pure = true
+[cmd.ProvidesClass]
+args = "m o"
+pure = true
+[cmd.ProvidesFile]
+args = "m o"
+pure = true
+[cmd.NeedsTeXFormat]
+args = "m o"
+pure = true
+# The list environments define no public name inside: the answer is the engine's (oracle/envprobe.sh
+# variant 10, with an \item first, since a list refuses text before its first item). A class that
+# redefines one has its own, open, answer (amsart and acmart, where the probe does not run, among them).
+[env.itemize]
+closed = true
+[env.enumerate]
+closed = true
+[env.description]
+closed = true
+# \@startsection{name}{level}{indent}{beforeskip}{afterskip}{style}, then *[toc]{title}: how a class
+# or a document defines \section and the rest. The style runs in place before the title. Checked by
+# an engine example call (contracts/examples/calls.txt).
+[cmd."@startsection"]
+args = "m m m:dimen m:dimen m:dimen m:text s o m:text"
+pure = true

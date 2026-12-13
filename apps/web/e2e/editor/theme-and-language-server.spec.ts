@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { caretAt, languageServer, monacoDark, openDemo, state } from './helpers.ts';
+import { caretAt, languageServer, monacoDark, openDemo, sessionText, state } from './helpers.ts';
 
 /** Monaco takes the page's theme on first load, in both system schemes, even when its code arrives late; then it
  *  follows every change, including the system's while the choice is "system". */
@@ -43,7 +43,22 @@ test('without the preview frame, the editor works and the Typst language server 
     await page.waitForTimeout(500);
     await expect(page.locator('.suggest-widget.message.visible .message', { hasText: 'Loading' })).toHaveCount(0);
     await expect.poll(() => languageServer(page), { timeout: 40_000 }).toMatchObject({ status: 'failed', detail: 'the preview frame cannot be reached' });
-    await expect(page.locator('[data-lsp="failed"]')).toBeVisible();
+    await expect(page.locator('[data-lsp="failed"][data-server="tinymist"]')).toBeVisible();
+});
+
+test('without the LaTeX language server’s files, the server says it failed, and typing and building go on', async ({ page }) => {
+    test.skip(!process.env['E2E_ENGINE'], 'needs the TeX engine (E2E_ENGINE=1)');
+    test.setTimeout(180_000);
+    // The worker in the content frame asks for them: routed for the whole context, which sees the frame's workers.
+    await page.context().route('**/engine/latex-lsp/**', route => route.fulfill({ status: 404, body: 'not found' }));
+    await openDemo(page);
+    await expect.poll(() => languageServer(page, 'latex'), { timeout: 60_000 }).toMatchObject({ status: 'failed', detail: expect.stringContaining('HTTP 404') });
+    await expect(page.locator('[data-lsp="failed"][data-server="latex"]')).toBeVisible();
+    await caretAt(page, 'sections/intro.tex', 2, 1);
+    await page.keyboard.type('Quokkas agree. ');
+    await expect.poll(() => sessionText(page, 'sections/intro.tex')).toContain('Quokkas agree. Learning');
+    const frame = page.frameLocator('iframe.pv-frame');
+    await expect(frame.locator('.pv-page .textLayer span[data-run]', { hasText: 'Quokkas' }).first()).toBeAttached({ timeout: 150_000 });
 });
 
 test('a LaTeX paper does not load the Typst language server; opening a Typst file does', async ({ page }) => {

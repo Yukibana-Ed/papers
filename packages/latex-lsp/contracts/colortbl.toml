@@ -1,0 +1,12 @@
+# \columncolor: latex.toml, whoever loads colortbl.
+[package]
+name = "colortbl"
+[cmd.arrayrulecolor]
+args = "o m:color"
+pure = true
+[cmd.rowcolor]
+args = "o m:color o o"
+pure = true
+[cmd.cellcolor]
+args = "o m:color"
+pure = true

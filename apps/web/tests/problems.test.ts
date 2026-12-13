@@ -67,7 +67,7 @@ describe('mergeProblems', () => {
     it('keeps different problems on one line apart', () => {
         const list = mergeProblems([
             { source: 'build', items: [{ file: 'a.tex', line: 4, severity: 'error', message: 'Missing $ inserted.' }] },
-            { source: 'texlab', items: [{ file: 'a.tex', line: 4, severity: 'warning', message: 'Unused label' }] },
+            { source: 'latex', items: [{ file: 'a.tex', line: 4, severity: 'warning', message: 'Unused label' }] },
         ]);
         expect(list).toHaveLength(2);
     });

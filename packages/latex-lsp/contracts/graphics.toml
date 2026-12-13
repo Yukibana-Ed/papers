@@ -1,0 +1,21 @@
+# graphics/graphicx: argument types the engine cannot be asked for with made-up words (a length, a
+# factor, a file). Each line is checked by a call in examples.txt.
+[package]
+name = "graphics"
+[cmd.resizebox]
+args = "s m:dimen m:dimen m:text"
+pure = true
+[cmd.scalebox]
+args = "m:number o m:text"
+pure = true
+[cmd.rotatebox]
+args = "o m:number m:text"
+pure = true
+[cmd.reflectbox]
+args = "m:text"
+pure = true
+# The bounding-box form [llx,lly][urx,ury] (graphics) has two optional arguments; given both, the
+# first holds coordinates, not keys (`Analyzer::note_region`).
+[cmd.includegraphics]
+args = "s o:keys=Gin o m:file"
+pure = true

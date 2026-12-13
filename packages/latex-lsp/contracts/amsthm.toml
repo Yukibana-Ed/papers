@@ -1,0 +1,12 @@
+[package]
+name = "amsthm"
+complete = true
+[cmd.newtheorem]
+args = "s m:envname o:text m:text o:text"
+effect = ["env #2 global=1 closed=1", "cmd the#2 global=1"]
+[cmd.theoremstyle]
+args = "m"
+pure = true
+[cmd.newtheoremstyle]
+args = "m m m m m m m m m"
+pure = true

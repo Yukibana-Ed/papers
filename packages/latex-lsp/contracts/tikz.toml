@@ -1,0 +1,57 @@
+# What the engine cannot say about TikZ: which arguments are key lists, and that libraries load.
+# A path command reads up to its semicolon in TikZ's own syntax, which binds names of its own
+# (plot's \x, let's \p1, foreach): nothing in it is judged.
+[package]
+name = "tikz"
+complete = true
+
+[cmd.usetikzlibrary]
+args = "m"
+effect = ["load #1 prefix=tikzlibrary:"]
+[cmd.tikzset]
+args = "m:keys=/tikz"
+pure = true
+[cmd.tikzstyle]
+args = "m"
+pure = true
+[cmd.tikz]
+args = "O{}:keys=/tikz"
+effect = ["within tikzpicture"]
+[cmd.draw]
+args = "O{}:keys=/tikz u{;}:tikzpath"
+pure = true
+only_in = ["tikzpicture"]
+[cmd.node]
+args = "O{}:keys=/tikz u{;}:tikzpath"
+pure = true
+only_in = ["tikzpicture"]
+[cmd.path]
+args = "O{}:keys=/tikz u{;}:tikzpath"
+pure = true
+only_in = ["tikzpicture"]
+[cmd.fill]
+args = "O{}:keys=/tikz u{;}:tikzpath"
+pure = true
+only_in = ["tikzpicture"]
+[cmd.filldraw]
+args = "O{}:keys=/tikz u{;}:tikzpath"
+pure = true
+only_in = ["tikzpicture"]
+[cmd.coordinate]
+args = "O{}:keys=/tikz u{;}:tikzpath"
+pure = true
+only_in = ["tikzpicture"]
+[cmd.clip]
+args = "O{}:keys=/tikz u{;}:tikzpath"
+pure = true
+only_in = ["tikzpicture"]
+[cmd.matrix]
+args = "O{}:keys=/tikz u{;}:tikzpath"
+pure = true
+only_in = ["tikzpicture"]
+# Names TikZ binds inside a picture: the plot variable, calc's \p1 \x1 \y1 \n1, \t.
+[env.tikzpicture]
+args = "O{}:keys=/tikz"
+binds = ["x", "y", "p", "n", "t"]
+[env.scope]
+args = "O{}:keys=/tikz"
