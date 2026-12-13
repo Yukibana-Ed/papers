@@ -140,6 +140,22 @@ describe('the LaTeX language server driver', () => {
         expect(t.posted.filter(m => m.result === 'initialize')).toHaveLength(1);
     });
 
+    it('gives a new instance the snapshot and the probes’ answers it had, and an empty snapshot for none', () => {
+        const t = server(text => text.includes('textDocument/hover'));
+        t.open('a');
+        const key = { id: 'k1', main: 'main.tex', files: [['main.tex', 'a', true] as const], absent: [], present: [] };
+        t.s.receive({ kind: 'snapshot', snapshot: { dump: '{"n":"x","c":"call","p":false,"m":""}', key } });
+        t.s.receive({ kind: 'probed', key: 'k1', answers: [{ name: 'x', variant: 'A', ok: true, defined: [] }] });
+        t.rpc({ jsonrpc: '2.0', id: 7, method: 'textDocument/hover', params: {} });
+        t.run();
+        const hosted = (i: number): unknown[] => (t.f.instances[i] ?? []).filter(c => c.fn === 'host').map(c => field(JSON.parse(c.text), 'kind'));
+        expect(hosted(0)).toEqual(['Start', 'Snapshot', 'Probed']);
+        expect(hosted(1)).toEqual(['Start', 'Snapshot', 'Probed']);
+        expect(JSON.parse(t.f.instances[1]?.[1]?.text ?? '')).toEqual({ kind: 'Snapshot', snapshot: '{"n":"x","c":"call","p":false,"m":""}', key });
+        t.s.receive({ kind: 'snapshot', snapshot: null });
+        expect(JSON.parse(t.f.instances[1]?.at(-1)?.text ?? '')).toEqual({ kind: 'Snapshot', snapshot: '', key: { id: '', main: '' } });
+    });
+
     it('stops when the text it replayed traps again', () => {
         const t = server(text => text.includes('BOOM'));
         t.open('a');

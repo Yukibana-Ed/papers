@@ -13,11 +13,17 @@ the frame as it talks to tinymist.
 - `contracts/`: the hand-written contracts the tests read.
 
 The server reports problems (undefined commands, missing arguments, unknown keys, missing labels and citations) only
-once it has a snapshot of what the engine defined at `\begin{document}`. Papers gives it none yet, so it reports
-nothing (`Server::publish`).
+while it has a snapshot of what the engine defined at `\begin{document}` whose key the project's text still gives: what
+the engine read of each file on its way there, and the paths it found missing or there (`Core::checking`). For any
+other text a snapshot says nothing true, so the server then reports nothing for the root, at once, and says so
+(`papers/checking`); completion goes on. It asks the host for the document probes it needs (`papers/probe`, `probes.rs`)
+and reports with their answers once they come. In Papers the snapshots and probes come from our pdfTeX in a worker
+beside the server's (`apps/content/src/lib/lsp/latex-probe-worker.ts`), for pdfLaTeX papers that pdfTeX builds; other
+papers get no report.
 
 Copied, without its history, from the language server's lab at commit 16a3ed07aff57cdea47c05cb5e528bc9ad7a333c, with
-the lab's own tools, measurements and test corpora left out. Licences and the data's provenance: `THIRD-PARTY.md`.
+the lab's own tools, measurements and test corpora left out; the lab's soundness fixes up to b2424cb were ported since,
+and the package data rebuilt from that commit. Licences and the data's provenance: `THIRD-PARTY.md`.
 
     cargo test --release --lib                                        # the tests
     node apps/content/scripts/latex-lsp.ts build apps/content/.engine/latex-lsp   # lsp.wasm, sizes, budget

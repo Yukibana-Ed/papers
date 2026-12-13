@@ -80,6 +80,11 @@ async function regate(): Promise<void> {
         if (gate !== own) return;
     }
     if (!own.ready) return;
+    // An edit while it ran that changed what it read after the edit: again, once the typing pauses.
+    if (!own.fits(new Map(sources))) {
+        gate = null;
+        return later(REGATE_MS);
+    }
     const key = own.key();
     if (key === null) return;
     toServer({ type: 'snapshot', dump: own.snapshot(), key });
@@ -128,13 +133,18 @@ function files(m: Extract<ToProbeWorker, { type: 'files' }>): void {
         else sources.set(path, typeof contents === 'string' ? encoder.encode(contents) : contents);
     }
     const first = root === '';
-    // An edit after what the preamble read keeps the gate, and the server's key holds too.
+    // An edit after what the preamble read keeps the gate (and the server's key holds too), or lets it go on.
     if (m.root === root && gate?.fits(new Map(sources)) === true) return;
     root = m.root;
     gate = null;
     asked = null;
+    later(first ? 0 : REGATE_MS);
+}
+
+/** Runs the preamble again in `ms` milliseconds, unless an edit comes first. */
+function later(ms: number): void {
     clearTimeout(timer);
-    timer = self.setTimeout(() => void regate(), first ? 0 : REGATE_MS);
+    timer = self.setTimeout(() => void regate(), ms);
 }
 
 self.addEventListener('message', (e: MessageEvent<ToProbeWorker>) => {

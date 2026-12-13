@@ -18,6 +18,7 @@ import {
     type Kind,
     type Machine,
     type MemoryImage,
+    type Observed,
     type PdftexLayout,
     type Project,
     type Snapshot,
@@ -188,33 +189,16 @@ export class Gate {
      *  the server cannot check (a directory's entries). Precondition: `ready`. */
     key(): SnapshotKey | null {
         if (this.#at === null) throw new Error('not at the gate');
-        if (this.#key === undefined) this.#key = this.#keyNow(this.#at.snapshot);
+        if (this.#key === undefined) this.#key = snapshotKey(Run.observed(this.#at.snapshot), this.project, this.root, this.#engine.build);
         return this.#key;
     }
 
-    #keyNow(at: Snapshot): SnapshotKey | null {
-        const { files, paths } = Run.observed(at);
-        const read: [string, string, boolean][] = [...files].map(([path, f]) => [path, decoder.decode(f.bytes), f.whole]);
-        const absent = new Set<string>();
-        const present = new Set<string>();
-        for (const o of paths) {
-            const path = o[1];
-            if (path === '' || files.has(path)) continue;
-            if (o[0] === 'list') return null;
-            const kind = o[0] === 'absent' ? 0 : o[2];
-            if (kind === 0) absent.add(path);
-            // A file whose length the run asked for: the whole file, when the server reads it.
-            else if (o[0] === 'stat' && kind === 1 && isServerText(path)) read.push([path, decoder.decode(this.project.get(path)), true]);
-            else present.add(path);
-        }
-        read.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-        const key = { main: this.root, files: read, absent: [...absent].toSorted(), present: [...present].toSorted() };
-        return { id: `${this.#engine.build}:${digest(JSON.stringify(key))}`, ...key };
-    }
-
-    /** Whether the engine is at the gate of `project` too: everything the run read to get there is the same in it. */
+    /** Whether the gate is of `project` too: everything the run read so far (to the gate, once there) is the same in
+     *  it. A gate on its way that fits may go on: it reads the rest from the project it started with, which `fits`
+     *  tells again once it is there. */
     fits(project: Project): boolean {
-        return this.#at !== null && Run.fits(this.#at.snapshot, project);
+        const at = this.#at?.snapshot ?? this.#run.last;
+        return at !== null && !this.#over && Run.fits(at, project);
     }
 
     /** Runs `call` from the gate, for at most `limit` milliseconds of engine time: whether it ran to its end with the
@@ -239,6 +223,30 @@ export class Gate {
         const defined = changed.filter(c => c.defined && /^[A-Za-z]+$/.test(c.name) && !at.names.has(c.name) && !OWN.has(c.name)).map(c => c.name);
         return { ok: true, defined: defined.toSorted() };
     }
+}
+
+/** The key of a snapshot whose run observed `observed` of `project` on its way to the gate of the document whose main
+ *  file is `root`, with the engine of `build`: what it read of each file, whole when it saw the file end or asked for
+ *  its length (a file of the server's text whose length alone was asked for counts whole), and the paths it found
+ *  missing or there; null when it observed what the server cannot check (a directory's entries). The project's root
+ *  directory is always there. */
+export function snapshotKey(observed: Observed, project: Project, root: string, build: string): SnapshotKey | null {
+    const { files, paths } = observed;
+    const read: [string, string, boolean][] = [...files].map(([path, f]) => [path, decoder.decode(f.bytes), f.whole]);
+    const absent = new Set<string>();
+    const present = new Set<string>();
+    for (const o of paths) {
+        const path = o[1];
+        if (path === '' || files.has(path)) continue;
+        if (o[0] === 'list') return null;
+        const kind = o[0] === 'absent' ? 0 : o[2];
+        if (kind === 0) absent.add(path);
+        else if (o[0] === 'stat' && kind === 1 && isServerText(path)) read.push([path, decoder.decode(project.get(path)), true]);
+        else present.add(path);
+    }
+    read.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    const key = { main: root, files: read, absent: [...absent].toSorted(), present: [...present].toSorted() };
+    return { id: `${build}:${digest(JSON.stringify(key))}`, ...key };
 }
 
 /** A 64-bit FNV-1a digest of `text`, in hex: names a key within one page's life. */

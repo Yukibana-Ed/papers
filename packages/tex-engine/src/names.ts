@@ -267,18 +267,22 @@ export class PdftexNames {
         return p >= 0 && !this.undefined(p);
     }
 
-    /** The name of hash entry `p` when it is one, that is when its name's chain leads to it; else null. */
-    nameAt(p: number): string | null {
-        const t = this.#text(p);
-        if (p < HASH_BASE || t <= 0) return null;
-        const at = this.#t.strStart >> 2;
-        if (t + 1 >= this.#w.length - at || (this.#w[at + t] ?? -1) < 0) return null;
-        const name = this.#string(t);
-        if (name.length === 0) return null;
-        let h = name[0] ?? 0;
-        for (let k = 1; k < name.length; k++) h = (h + h + (name[k] ?? 0)) % this.#layout.hashPrime;
-        for (let q = HASH_BASE + h, steps = 0; q > 0 && steps < 1_000_000; q = this.#next(q), steps++) if (q === p) return utf8.decode(name);
-        return null;
+    /** The hash entries that name a control sequence now: every entry with a name on a chain from a hash head. */
+    named(): Set<number> {
+        const out = new Set<number>();
+        const seen = new Set<number>();
+        for (let head = HASH_BASE; head < HASH_BASE + this.#layout.hashSize; head++) {
+            for (let p = head; p > 0 && !seen.has(p); p = this.#next(p)) {
+                seen.add(p);
+                if (this.#text(p) > 0) out.add(p);
+            }
+        }
+        return out;
+    }
+
+    /** The name of hash entry `p`. Precondition: `p` is in `named()`. */
+    nameOf(p: number): string {
+        return utf8.decode(this.#string(this.#text(p)));
     }
 
     /** Every control sequence defined now, with the category codes in force (`NameEntry`). Names come by following
@@ -299,14 +303,7 @@ export class PdftexNames {
             add(1 + c, `￿${String.fromCharCode(c)}`);
             add(SINGLE_BASE + c, String.fromCharCode(c));
         }
-        const seen = new Set<number>();
-        for (let head = HASH_BASE; head < HASH_BASE + this.#layout.hashSize; head++) {
-            for (let p = head; p > 0 && !seen.has(p); p = this.#next(p)) {
-                seen.add(p);
-                const t = this.#text(p);
-                if (t > 0) add(p, utf8.decode(this.#string(t)));
-            }
-        }
+        for (const p of this.named()) add(p, this.nameOf(p));
         return out;
     }
 
@@ -371,25 +368,28 @@ function latin1(bytes: Uint8Array): string {
 }
 
 /** The names whose hash or eqtb entry differs between `before` and `after`, two images of one run of the build that
- *  `layout` is of, read in `after` (`names`, which must be of `after`'s memory). Only the pages the two images do not
- *  share are read. Each comes with whether it is defined in `after`. */
+ *  `layout` is of, read in `after` (`names`, which must be of `after`'s memory). Only the pages of the two tables that
+ *  the images do not share are read. Each comes with whether it is defined in `after`. */
 export function changedNames(before: MemoryImage, after: MemoryImage, names: PdftexNames, bytes: Uint8Array, layout: PdftexLayout): { name: string; defined: boolean }[] {
     const t = tables(words(bytes), layout);
+    const named = names.named();
+    let top = HASH_BASE;
+    for (const p of named) top = Math.max(top, p);
     const out = new Map<string, boolean>();
     const page = (image: MemoryImage, p: number): Uint32Array | undefined => image.chunks[p >> 8]?.[p & 255];
     for (const base of [t.hash, t.eqtb]) {
         const start = base + 8 * HASH_BASE;
-        for (let p = start >>> 12; p < after.size >>> 12; p++) {
+        const end = base + 8 * (top + 1);
+        for (let p = start >>> 12; p < Math.min(after.size, end + 4095) >>> 12; p++) {
             const a = page(before, p);
             const b = page(after, p);
             if (a === b || a === undefined || b === undefined) continue;
             for (let i = 0; i < 1024; i++) {
                 if (a[i] === b[i]) continue;
                 const address = p * 4096 + 4 * i;
-                if (address < start) continue;
+                if (address < start || address >= end) continue;
                 const entry = Math.floor((address - base) / 8);
-                const name = names.nameAt(entry);
-                if (name !== null) out.set(name, !names.undefined(entry));
+                if (named.has(entry)) out.set(names.nameOf(entry), !names.undefined(entry));
             }
         }
     }
