@@ -205,21 +205,22 @@ fn tail(d: &Dump, body: &str, own: Signature, truncated: bool, depth: u32) -> In
         return partial(own);
     }
     // A body that ends in braced arguments of a call (`\AddToHook {env/#2/before}[#1]`) hands the
-    // following tokens to that call when it takes more.
+    // following tokens to that call when it takes more, and to whatever ends the group it runs
+    // last: a command that reads past it, or a name it builds (`\iftoggle`, whose branch
+    // `{\csname etb@tgl@#1\endcsname}` is `\@firstoftwo`).
     let (b, groups) = trailing_groups(body);
-    if groups > 0 {
+    if !groups.is_empty() {
+        let reads_past = |g: &str| g.contains("\\csname") || !matches!(tail(d, g, Signature::default(), false, depth + 1), Inferred::Exact(s) if s.args.is_empty());
+        let braces = groups.iter().filter(|g| g.1).count();
         let name_len: usize = b.chars().rev().take_while(|c| c.is_alphabetic() || *c == '@' || *c == '_' || *c == ':').map(char::len_utf8).sum();
-        if name_len > 0 && b[..b.len() - name_len].ends_with('\\') {
+        // A primitive takes the group; a call reads more when it takes more mandatory arguments
+        // than the body gives it, or may peek after them, or is one we cannot read.
+        let reads_more = name_len > 0 && b[..b.len() - name_len].ends_with('\\') && {
             let callee = &b[b.len() - name_len..];
-            // A call known to take more mandatory arguments than the body gives it reads them from
-            // what follows; a primitive takes the group; a call we cannot read is left as before.
-            let reads_more = match infer_depth(d, callee, depth + 1) {
-                Some(Inferred::Exact(t) | Inferred::Prefix(t)) if d.get(callee).is_some_and(|e| is_macro(&e.c)) => t.args.iter().filter(|a| a.kind == Kind::Mandatory).count() > groups,
-                _ => false,
-            };
-            if reads_more {
-                return partial(own);
-            }
+            d.get(callee).is_none_or(|e| is_macro(&e.c)) && !matches!(infer_depth(d, callee, depth + 1), Some(Inferred::Exact(t)) if t.args.iter().filter(|a| a.kind == Kind::Mandatory).count() <= braces && t.args.last().is_none_or(|a| a.kind == Kind::Mandatory))
+        };
+        if reads_more || groups.iter().any(|g| reads_past(g.0)) {
+            return partial(own);
         }
         return Inferred::Exact(own);
     }
@@ -260,9 +261,9 @@ fn tail(d: &Dump, body: &str, own: Signature, truncated: bool, depth: u32) -> In
 
 /// `body` without the balanced `{…}` and `[…]` groups at its end, and how many braced groups
 /// there were.
-fn trailing_groups(body: &str) -> (&str, usize) {
+fn trailing_groups(body: &str) -> (&str, Vec<(&str, bool)>) {
     let mut b = body.trim_end();
-    let mut groups = 0;
+    let mut groups = vec![];
     loop {
         let close = match b.chars().last() {
             Some(c @ ('}' | ']')) if !b[..b.len() - 1].ends_with('\\') => c,
@@ -286,7 +287,7 @@ fn trailing_groups(body: &str) -> (&str, usize) {
             }
         }
         let Some(i) = start else { return (b, groups) };
-        groups += usize::from(close == '}');
+        groups.push((&b[i + 1..b.len() - 1], close == '}'));
         b = b[..i].trim_end();
     }
 }
@@ -515,7 +516,7 @@ mod tests {
         ]);
         assert!(matches!(infer(&d, "BeforeBeginEnvironment"), Some(Inferred::Prefix(s)) if s.args.len() == 2));
         assert!(matches!(infer(&d, "bold"), Some(Inferred::Exact(s)) if s.args.len() == 1));
-        assert_eq!(trailing_groups("\\a {x}[y] {z}"), ("\\a", 2));
-        assert_eq!(trailing_groups("\\a \\}"), ("\\a \\}", 0));
+        assert_eq!(trailing_groups("\\a {x}[y] {z}"), ("\\a", vec![("z", true), ("y", false), ("x", true)]));
+        assert_eq!(trailing_groups("\\a \\}"), ("\\a \\}", vec![]));
     }
 }

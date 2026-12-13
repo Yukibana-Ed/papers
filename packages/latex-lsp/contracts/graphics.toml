@@ -14,8 +14,6 @@ pure = true
 [cmd.reflectbox]
 args = "m:text"
 pure = true
-# The bounding-box form [llx,lly][urx,ury] (graphics) has two optional arguments; given both, the
-# first holds coordinates, not keys (`Analyzer::note_region`).
-[cmd.includegraphics]
-args = "s o:keys=Gin o m:file"
-pure = true
+# \includegraphics is described in graphicx.toml only: graphics alone has no keys (its optional
+# arguments are [urx,ury] or [llx,lly][urx,ury]), and a package that loads graphicx takes the
+# description its loads agree on (`db::borrow`).

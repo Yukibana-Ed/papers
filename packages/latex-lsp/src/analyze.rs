@@ -296,6 +296,10 @@ thread_local! {
 
 /// The steps one run takes at most: it stops there with the world open (`Analyzer::step`).
 const MAX_STEPS: usize = 5_000_000;
+/// The files one run starts reading at most: it stops at the next with the world open
+/// (`Analyzer::push_file`). Each file read keeps memory that its steps do not bound (a tree of 12
+/// files, each input four times by the one above, filled 700 MB within the step cap).
+const MAX_FILE_READS: usize = 1000;
 /// The groups open at once at most (the engine's limit is 255): a run stops at a deeper one with
 /// the world open (`Analyzer::open_group`).
 const MAX_SCOPES: usize = 1000;
@@ -413,6 +417,8 @@ pub struct Analyzer<'a> {
     /// Catcodes carried across \input.
     cat: Catcodes,
     steps: usize,
+    /// Files this run started reading (`MAX_FILE_READS`).
+    file_reads: usize,
     /// Source depths of project packages being read: @ goes back to other when they end.
     local_pkg_depth: Vec<usize>,
     /// The main file: input and package file names are found from its folder.
@@ -507,6 +513,11 @@ pub struct Analyzer<'a> {
     /// An active character was read in this paragraph: we do not know what it did with the text
     /// after it (a short verbatim, a shorthand), so nothing is reported up to the paragraph's end.
     quiet_par: bool,
+    /// A document macro that may begin or end an environment or group (`may_unbalance`; `\\bfig`
+    /// with `\\newcommand\\bfig{\\begin{figure}}`) ran without being expanded, or a copy of a
+    /// command that does was made (`let_copy`): what it opens or ends is not seen, so no structural
+    /// diagnostic is given from then on.
+    loose: bool,
     /// Files that have been entered.
     visited: Vec<bool>,
     last_cp_step: usize,
@@ -1046,6 +1057,7 @@ const RUN_BY_NAME: &[&str] = &[
     "string", "meaning", "noexpand", "show", "fontname", "detokenize", "makeatletter", "makeatother", "ExplSyntaxOn", "ExplSyntaxOff", "verb", "lstinline", "mintinline",
     "Verb", "csname", "def", "edef", "gdef", "xdef", "global", "let", "futurelet", "chardef", "mathchardef", "Umathchardef", "Umathcharnumdef", "countdef", "dimendef",
     "skipdef", "muskipdef", "toksdef", "attributedef", "luadef", "font", "begin", "end", "expandafter", "long", "outer", "protected", "catcode", "endinput",
+    "@namedef", "NewCommandCopy", "RenewCommandCopy", "DeclareCommandCopy", "NewEnvironmentCopy", "RenewEnvironmentCopy", "DeclareEnvironmentCopy",
 ];
 
 /// Body tokens read in the outermost expansion past which no call is expanded (`will_expand`):
@@ -1112,6 +1124,7 @@ impl<'a> Analyzer<'a> {
             out: Analysis { uses: vec![], defs: vec![], marks: vec![], diags: vec![], regions: vec![], typed: vec![], opened: None, opens: vec![], loaded: vec![], missing_contracts: vec![], unknown_cmds: vec![] },
             cat: Catcodes::latex(),
             steps: 0,
+            file_reads: 0,
             local_pkg_depth: vec![],
             main: 0,
             env_info: Rc::new(HashMap::new()),
@@ -1144,6 +1157,7 @@ impl<'a> Analyzer<'a> {
             scanned: vec![0..0; project.files.len()],
             reach: vec![0; project.files.len()],
             quiet_par: false,
+            loose: false,
             visited: vec![false; project.files.len()],
             last_cp_step: 0,
             last_anchor_step: 0,
@@ -1173,6 +1187,11 @@ impl<'a> Analyzer<'a> {
 
     fn push_file(&mut self, file: usize) {
         if self.sources.len() > 20 {
+            return;
+        }
+        self.file_reads += 1;
+        if self.file_reads > MAX_FILE_READS {
+            self.stop(format!("the analysis stopped after reading {MAX_FILE_READS} files"));
             return;
         }
         let mut lex = Lexer::new(&self.project.files[file].1);
@@ -1449,13 +1468,20 @@ impl<'a> Analyzer<'a> {
     }
 
     /// Whether the kernel runs command `name` by a name it builds, which no macro names: `\\cite`
-    /// runs `\\b@KEY`, `\\ref` reads `\\r@KEY`, counter NAME prints with `\\theNAME`, and
-    /// `\\@startsection{NAME}` (`\\section`, whose counter is NAME) runs `\\NAMEmark`.
+    /// runs `\\b@KEY`, `\\ref` reads `\\r@KEY`, counter NAME prints with `\\theNAME`,
+    /// `\\@startsection{NAME}` (`\\section`, whose counter is NAME) runs `\\NAMEmark`,
+    /// `\\pagestyle{NAME}` runs `\\ps@NAME`, `\\caption` in a float of TYPE `\\fnum@TYPE`, a
+    /// contents line of NAME `\\l@NAME`, `\\stepcounter{NAME}` `\\cl@NAME`, and a list at depth N
+    /// `\\@listN`, `\\labelitemN` or `\\labelenumN` (N in roman numerals).
     /// Known deviation: in the body and without a snapshot, a counter made after the definition
     /// is not seen.
     fn built_name(&self, name: &str) -> bool {
         let counter = |c: Option<&str>| c.is_some_and(|c| self.lookup(&format!("c@{c}"), false).is_some());
-        name.starts_with("b@") || name.starts_with("r@") || counter(name.strip_prefix("the")) || counter(name.strip_suffix("mark"))
+        let depth = |p: &str| name.strip_prefix(p).is_some_and(|n| ["i", "ii", "iii", "iv", "v", "vi"].contains(&n));
+        ["b@", "r@", "ps@", "fnum@", "l@", "cl@"].iter().any(|p| name.starts_with(p))
+            || counter(name.strip_prefix("the"))
+            || counter(name.strip_suffix("mark"))
+            || ["@list", "labelitem", "labelenum"].iter().any(|p| depth(p))
     }
 
     /// Adds to `tainted` what calls `name` in the snapshot's meanings, through any chain of
@@ -1675,9 +1701,10 @@ impl<'a> Analyzer<'a> {
     /// A problem with the structure of the text. Not reported where we may be reading text that is
     /// not TeX (inside an environment we do not know, after an active character), nor at a token of a
     /// macro's body (`expand`), whose span is the call's, nor inside a conditional, whose other
-    /// branch may hold what makes it whole.
+    /// branch may hold what makes it whole, nor after a call that may have opened or ended what we
+    /// did not see (`loose`).
     fn diag(&mut self, file: usize, span: Range<usize>, message: String) {
-        if !message.ends_with("is undefined") && (self.cond_depth > 0 || self.quiet_par || self.cat_unknown || self.from_body || self.scopes.iter().any(Scope::hides)) {
+        if !message.ends_with("is undefined") && (self.cond_depth > 0 || self.quiet_par || self.loose || self.cat_unknown || self.from_body || self.scopes.iter().any(Scope::hides)) {
             return;
         }
         self.out.diags.push(Diag { file, span, message, error: false });
@@ -1717,10 +1744,10 @@ impl<'a> Analyzer<'a> {
     /// packages mixed); a package of the project itself is returned, for `read_packages`.
     ///
     /// The engine reads the project's own `NAME.sty` (`NAME.cls` for a class) before any other
-    /// copy. Where a contract describes another copy, the contract gives the arguments only: the
-    /// world opens (a snapshot says what exists at `\\begin{document}`), its commands have unknown
-    /// effects (the snapshot's closure or the document's probes tell), and its environments' code
-    /// is not known (`tainted`).
+    /// copy. Where a contract describes another copy, the contract gives nothing (the project's copy
+    /// may read other arguments, and load other packages): the world opens, a snapshot says what
+    /// exists at `\\begin{document}` and what it reads (the engine's meanings), and the contract's
+    /// environments' code is not known (`tainted`).
     fn load(&mut self, name: &str, file: usize, span: Range<usize>) -> Option<usize> {
         if self.out.loaded.iter().any(|l| l == name) {
             return None;
@@ -1739,10 +1766,10 @@ impl<'a> Analyzer<'a> {
             }
             return local;
         };
-        let own = local.is_some();
-        if own {
+        if local.is_some() {
             self.open_world(file, span.start, format!("{name} is the project's own copy"));
             Rc::make_mut(&mut self.tainted).extend(c.envs.keys().cloned());
+            return None;
         }
         if !c.complete {
             self.open_world(file, span.start, format!("contract for {name} is not complete"));
@@ -1752,8 +1779,7 @@ impl<'a> Analyzer<'a> {
         // Loading a contract costs about as much per name as a step.
         self.work += c.cmds.len() + c.envs.len();
         for (n, cmd) in &c.cmds {
-            let purity = if own { Purity::Unknown } else { cmd.purity.clone() };
-            let def = Def { only_in: cmd.only_in.clone(), cond: cmd.cond, more: cmd.more, ..Def::new(cmd.sig.clone(), Certainty::Definite, Origin::Package(name.to_string()), purity) };
+            let def = Def { only_in: cmd.only_in.clone(), cond: cmd.cond, more: cmd.more, ..Def::new(cmd.sig.clone(), Certainty::Definite, Origin::Package(name.to_string()), cmd.purity.clone()) };
             // Packages define globally.
             self.scopes[0].cmds.insert(n.clone(), def);
         }
@@ -1920,6 +1946,14 @@ impl<'a> Analyzer<'a> {
                 }
                 self.skip_spaces();
                 let Some((f, t)) = self.next() else { return empty(0) };
+                // No argument begins with `}`: the engine stops with an error there. Where it did
+                // not, the command in force reads fewer arguments than we know of (a definition we
+                // could not follow, `\\csname` code in a hook), and the `}` closes its group.
+                if t.cat() == Some(Cat::EndGroup) && *kind == Kind::Mandatory {
+                    let p = t.span.start;
+                    self.unread((f, t));
+                    return empty(p);
+                }
                 if t.cat() == Some(Cat::BeginGroup) {
                     if (*ty == Ty::Verbatim || *kind == Kind::Verbatim) && self.pushback.is_empty() {
                         if let Some(span) = self.sources.last_mut().filter(|s| s.file == f && s.lex.pos == t.span.end).and_then(|s| s.lex.skip_raw_group()) {
@@ -2031,15 +2065,22 @@ impl<'a> Analyzer<'a> {
     /// Records what an argument of type `ty` at `span` of `file` holds: the keys of a key argument
     /// (marks), or the region of a typed one. A key argument that is never closed (TeX runs away
     /// at the paragraph's end) names no key: what follows its brace is prose being written. Nor does
-    /// a bracketed key list right before another `[`: two optional arguments are the
+    /// a bracketed key list before another `[` (spaces and comments between): two optional arguments are the
     /// coordinates of `\\includegraphics[llx,lly][urx,ury]`, not keys.
     fn note_region(&mut self, file: usize, span: Range<usize>, ty: &Ty) {
         if self.body_reads != self.body_reads_at_arg {
             return;
         }
         let text = &self.project.files[file].1;
-        if matches!(ty, Ty::Keys(_)) && text.as_bytes().get(span.end) == Some(&b']') && text[span.end + 1..].trim_start().starts_with('[') {
-            return;
+        if matches!(ty, Ty::Keys(_)) && text.as_bytes().get(span.end) == Some(&b']') {
+            // What the engine skips looking for the next `[`: spaces, and comments with their line ends.
+            let mut rest = text[span.end + 1..].trim_start();
+            while let Some(r) = rest.strip_prefix('%') {
+                rest = r.split_once('\n').map_or("", |x| x.1).trim_start();
+            }
+            if rest.starts_with('[') {
+                return;
+            }
         }
         match ty {
             _ if ty.key().is_some() => {
@@ -2407,24 +2448,7 @@ impl<'a> Analyzer<'a> {
             Tok::Cs(n) => matches!(n.as_str(), "input" | "include" | "verb" | "Verb" | "lstinline" | "mintinline") || self.lookup(n, false).is_some_and(verbatim),
             _ => false,
         });
-        let mut depth = [0i32; 3];
-        let balanced = toks.iter().all(|t| {
-            let (k, d) = match &t.tok {
-                Tok::Cs(n) => match n.as_str() {
-                    "begingroup" => (0, 1),
-                    "endgroup" => (0, -1),
-                    "bgroup" => (1, 1),
-                    "egroup" => (1, -1),
-                    "begin" => (2, 1),
-                    "end" => (2, -1),
-                    _ => return true,
-                },
-                _ => return true,
-            };
-            depth[k] += d;
-            depth[k] >= 0
-        }) && depth == [0; 3];
-        if reads_source || !balanced {
+        if reads_source || !balanced(&toks) {
             return None;
         }
         let e = self.call_effects(&b, 0, &mut HashMap::new());
@@ -2488,6 +2512,26 @@ impl<'a> Analyzer<'a> {
         true
     }
 
+    /// Whether running document macro `name`, defined by `d`, may begin or end a group or an
+    /// environment that the text around it ends or begins: the body it runs here (`call_body`) is
+    /// one we do not hold, is not `balanced`, holds a conditional and a group command (one branch
+    /// may hold the `\\begin`, the other the `\\end`), or names a document macro that may. False
+    /// for any other command, and for a name in `seen` (already being looked at).
+    fn may_unbalance(&self, name: &str, d: &Def, seen: &mut HashSet<String>) -> bool {
+        if !matches!(d.origin, Origin::Source { .. }) || !seen.insert(name.to_string()) {
+            return false;
+        }
+        let Some(b) = self.call_body(name, d) else { return true };
+        let toks: Vec<&Token> = b.toks.iter().chain(b.default.iter().flatten()).collect();
+        let names = || toks.iter().filter_map(|t| match &t.tok {
+            Tok::Cs(n) => Some(n.as_str()),
+            _ => None,
+        });
+        !balanced(&toks)
+            || (names().any(|n| GROUP_CS.contains(&n)) && names().any(|n| self.may_be_conditional(n)))
+            || names().any(|n| self.lookup(n, false).is_some_and(|e| self.may_unbalance(n, e, seen)))
+    }
+
     /// Records `name`, run in the body, as one the document's probes are to measure
     /// (`Analysis::unknown_cmds`), and `probe_root`.
     fn unknown_cmd(&mut self, name: &str, sig: Option<Signature>) {
@@ -2517,7 +2561,8 @@ impl<'a> Analyzer<'a> {
     /// does not pass: it has parameters (the probe passes fresh words, or none), or it peeks past
     /// its call (`\\@ifstar` in a macro without parameters; the probe passes no star): its body, or
     /// that of a document macro without parameters it runs, names a command that looks at the next
-    /// token. False for any other command.
+    /// token, or a copy of a package's command that may read past its signature (`more`). False for
+    /// any other command.
     /// Known deviations: a body we do not hold (`\\edef`, `MacroBody`) is not looked at, nor is a
     /// command with arguments that ends a body and so reads them past the call (`\\zzp` with
     /// `\\newcommand\\zzp{\\zzq}`; such a call is usually expanded, `will_expand`).
@@ -2525,6 +2570,8 @@ impl<'a> Analyzer<'a> {
         const PEEKS: &[&str] = &["@ifstar", "@ifnextchar", "kernel@ifnextchar", "new@ifnextchar", "@ifnch", "futurelet"];
         let source = |d: &Def| matches!(d.origin, Origin::Source { .. });
         let params = |d: &Def| !d.sig.as_ref().is_some_and(|s| s.args.is_empty());
+        // A package's command under a name its contract does not have: a copy (`\\let\\zzpeek\\@ifstar`).
+        let copy = |n: &str, d: &Def| matches!(&d.origin, Origin::Package(p) if self.db.contracts.get(p).is_none_or(|k| !k.cmds.contains_key(n)));
         if !source(d) {
             return false;
         }
@@ -2537,10 +2584,11 @@ impl<'a> Analyzer<'a> {
             let Some(b) = &d.body else { continue };
             for t in &b.toks {
                 let Tok::Cs(n) = &t.tok else { continue };
-                if PEEKS.contains(&n.as_str()) || n.starts_with("peek_") {
+                let c = self.lookup(n, false);
+                if PEEKS.contains(&n.as_str()) || n.starts_with("peek_") || c.is_some_and(|c| c.more && copy(n, c)) {
                     return true;
                 }
-                if let Some(c) = self.lookup(n, false).filter(|c| source(c) && !params(c)) {
+                if let Some(c) = c.filter(|c| source(c) && !params(c)) {
                     if seen.insert(n) {
                         todo.push(c);
                     }
@@ -3092,7 +3140,24 @@ impl<'a> Analyzer<'a> {
                 self.global_next = true;
                 return;
             }
+            // `\\expandafter\\def\\csname NAME\\endcsname`: the parameters and body follow.
+            "@namedef" => {
+                let a = self.read_arg(&Kind::Mandatory, &Ty::Code);
+                if !a.present || !a.tokens.iter().all(|t| matches!(t.tok, Tok::Char(..))) {
+                    return self.open_world(file, span.start, "\\@namedef of a computed name".into());
+                }
+                let n = a.tokens.iter().filter_map(|t| match t.tok { Tok::Char(c, _) => Some(c), _ => None }).collect();
+                self.unread((a.file, Token { tok: Tok::Cs(n), span: a.span.clone() }));
+                return self.tex_def(file, span, global, long, false, false);
+            }
+            // etoolbox's, in the preamble: `\AddToHook{begindocument/end}` under the current label.
+            "AfterEndPreamble" if !self.in_body && self.opts.snapshot.is_some() && self.lookup(name, false).is_some_and(|d| d.origin == Origin::Package("etoolbox".into())) => {
+                self.use_cs(file, span.clone(), name, false);
+                let a = self.read_arg(&Kind::Mandatory, &Ty::Code);
+                return self.preamble_hook("AddToHook", "begindocument/end", false, vec![(a.file, a.tokens)], file, span);
+            }
             "let" | "futurelet" => return self.tex_let(file, span, global, after_ea, name == "futurelet"),
+            "NewCommandCopy" | "RenewCommandCopy" | "DeclareCommandCopy" | "NewEnvironmentCopy" | "RenewEnvironmentCopy" | "DeclareEnvironmentCopy" => return self.command_copy(file, span, name),
             "chardef" | "mathchardef" | "Umathchardef" | "Umathcharnumdef" | "countdef" | "dimendef" | "skipdef" | "muskipdef" | "toksdef" | "attributedef" | "luadef" | "font" => {
                 return self.tex_shorthand(file, span, global, name == "font", after_ea);
             }
@@ -3145,21 +3210,54 @@ impl<'a> Analyzer<'a> {
         self.push_use(from_body, Use { file, span: span.clone(), name: name.to_string(), env: false, status, in_body: self.in_body, deferred: false, sig_known, closed: !self.unsure(), why: self.why_unsure() });
         // Code given to a token register in the preamble under a snapshot is stored, not run:
         // judged at \\begin{document} (`stored_code`). In the body, and without a snapshot, it runs
-        // in place, which only misses reports.
-        if !self.in_body && !from_body && self.toks_register(name) {
-            self.skip_spaces();
-            let mut next = self.next();
-            while next.as_ref().is_some_and(|(_, u)| u.is_char('=') || u.is_cs("expandafter") || u.cat() == Some(Cat::Space)) {
-                next = self.next();
-            }
-            match next {
-                Some((f, u)) if u.cat() == Some(Cat::BeginGroup) => {
-                    let (code, _) = self.read_group(f, u.span.clone());
-                    Rc::make_mut(&mut self.stored_code).push(code);
-                    return;
+        // in place, which only misses reports. `\toks` takes the register's number first, and the
+        // kernel's `\addto@hook` the register.
+        let numbered = name == "toks" || name == "addto@hook";
+        if !self.in_body && !from_body && (self.toks_register(name) || (numbered && self.opts.snapshot.is_some())) {
+            let mut read: Vec<(usize, Token)> = vec![];
+            let mut ok = !numbered;
+            if numbered {
+                self.skip_spaces();
+                let digit = |u: &Token| matches!(u.tok, Tok::Char(c, _) if c.is_ascii_digit());
+                match self.next() {
+                    // A register (`\toks\count@`, `\addto@hook\everypar`).
+                    Some((f, u)) if matches!(&u.tok, Tok::Cs(r) if name == "toks" || self.toks_register(r)) => {
+                        read.push((f, u));
+                        ok = true;
+                    }
+                    Some((f, u)) if name == "toks" && digit(&u) => {
+                        read.push((f, u));
+                        while let Some((g, w)) = self.next() {
+                            if !digit(&w) {
+                                self.unread((g, w));
+                                break;
+                            }
+                            read.push((g, w));
+                        }
+                        ok = true;
+                    }
+                    Some(t) => read.push(t),
+                    None => {}
                 }
-                Some(u) => self.unread(u),
-                None => {}
+            }
+            if ok {
+                self.skip_spaces();
+                let mut next = self.next();
+                while next.as_ref().is_some_and(|(_, u)| u.is_char('=') || u.is_cs("expandafter") || u.cat() == Some(Cat::Space)) {
+                    next = self.next();
+                }
+                match next {
+                    Some((f, u)) if u.cat() == Some(Cat::BeginGroup) => {
+                        let (code, _) = self.read_group(f, u.span.clone());
+                        Rc::make_mut(&mut self.stored_code).push(code);
+                        return;
+                    }
+                    Some(u) => read.push(u),
+                    None => {}
+                }
+            }
+            for t in read.into_iter().rev() {
+                self.unread(t);
             }
         }
         // A line break may number a row anywhere but in the closed family of environments that
@@ -3189,6 +3287,9 @@ impl<'a> Analyzer<'a> {
         let typed = !borrowed && !expanded && !from_body && !matches!(def.origin, Origin::Source { .. });
         // Once the world is open nothing is checked: a call is not expanded to keep it closed.
         let expand = if borrowed || self.open { None } else { self.will_expand(name, &def) };
+        if !self.loose && expand.is_none() && self.may_unbalance(name, &def, &mut HashSet::new()) {
+            self.loose = true;
+        }
         self.read_args(Pending { name: name.to_string(), def, args: vec![], next: 0, file, span, global, steps, exact, typed, expand });
     }
 
@@ -3376,26 +3477,11 @@ impl<'a> Analyzer<'a> {
         }
         let more_effects = changed && matches!(def.purity, Purity::Effects(_));
         let def = if changed && !more_effects { Def { purity: Purity::Unknown, effectful: true, ..def } } else { def };
-        // The preamble's hook code, where a snapshot stands for the preamble: the snapshot holds the
-        // code but not what it defines where the body runs it. A command's and an environment's hook
-        // code is theirs (`hooked`); the `begindocument…` hooks ran before the snapshot and the
-        // `enddocument…` ones run after the body; any other hook's code that may define opens the
-        // world at \begin{document}. Elsewhere hook code runs in place (`read_arg`): what it defines
-        // exists from here on, before the engine has it, which only misses reports.
         if HOOK_CMDS.contains(&name) && !self.in_body && self.opts.snapshot.is_some() {
             let hook = args.first().map(|h| h.text(self.project)).unwrap_or_default();
-            let begin = !name.contains("Environment") && hook.trim_start().starts_with("begindocument");
-            for a in args.iter().filter(|a| a.present) {
-                let toks = a.tokens.clone();
-                let opaque = self.scan_body(a.file, &toks);
-                if opaque || !self.last_body_defs.borrow().is_empty() {
-                    self.open_world(file, span.start, format!("\\{name} with code that may define"));
-                    self.hooks_define |= !name.contains("Environment") && !["cmd/", "env/", "begindocument", "enddocument"].iter().any(|p| hook.trim_start().starts_with(p));
-                }
-                if begin {
-                    self.begin_hook_code(&toks);
-                }
-            }
+            let label = name == "AddToHook" && args.get(1).is_some_and(|a| a.present);
+            let code: Vec<(usize, Vec<Token>)> = args.iter().filter(|a| a.present).map(|a| (a.file, a.tokens.clone())).collect();
+            self.preamble_hook(name, hook.trim(), label, code, file, span.clone());
         }
         match &def.purity {
             Purity::Pure => {}
@@ -3484,6 +3570,36 @@ impl<'a> Analyzer<'a> {
         }
     }
 
+    /// The preamble's hook code (`code`, with the other arguments of `\\name`, which adds it to hook
+    /// `hook`, under the label given when `label`), where a snapshot stands for the preamble: the
+    /// snapshot holds the code but not what it defines where the body runs it. A command's and an
+    /// environment's hook code is theirs (`hooked`); the `begindocument…` hooks ran before the
+    /// snapshot and the `enddocument…` ones run after the body; any other hook's code that may
+    /// define opens the world at \\begin{document}. But `oracle/truth.sh` takes the snapshot in
+    /// `begindocument/end` under the top-level label: that hook's code from the document's own files
+    /// without a label (etoolbox's `\\AfterEndPreamble` too), and its next code, run after it, so
+    /// they are read at \\begin{document} (`deferred`). Without a snapshot, hook code runs in place
+    /// (`read_arg`): what it defines exists from here on, before the engine has it, which only
+    /// misses reports.
+    fn preamble_hook(&mut self, name: &str, hook: &str, label: bool, code: Vec<(usize, Vec<Token>)>, file: usize, span: Range<usize>) {
+        let after = hook == "begindocument/end" && (name == "AddToHookNext" || (!label && self.local_pkg_depth.is_empty()));
+        if after {
+            self.deferred.extend(code.last().cloned());
+            return;
+        }
+        let begin = !name.contains("Environment") && hook.starts_with("begindocument");
+        for (f, toks) in code {
+            let opaque = self.scan_body(f, &toks);
+            if opaque || !self.last_body_defs.borrow().is_empty() {
+                self.open_world(file, span.start, format!("\\{name} with code that may define"));
+                self.hooks_define |= !name.contains("Environment") && !["cmd/", "env/", "begindocument", "enddocument"].iter().any(|p| hook.starts_with(p));
+            }
+            if begin {
+                self.begin_hook_code(&toks);
+            }
+        }
+    }
+
     /// The arguments of a call of an engine or package command whose effects are known (`def`)
     /// that may define what those effects leave out: a key list, a number or an optional argument,
     /// which the analyzer does not run, holding code that may define (`code_may_define`; not an
@@ -3510,16 +3626,20 @@ impl<'a> Analyzer<'a> {
     /// reading gave them (`\\AtBeginDocument{\\renewcommand\\zzf[1]{#1}}` over a two-argument
     /// `\\zzf`): each is a command whose arguments we do not know and whose effects the snapshot's
     /// meaning decides (`adopt_snapshot`). What that meaning calls is tainted as for any
-    /// redefinition (`define`). A scratch macro (`SCRATCH`) is set where it is run.
+    /// redefinition (`define`). A scratch macro (`SCRATCH`) is set where it is run. Code it gives
+    /// a hook may run after the snapshot (`preamble_hook`): the world opens at \\begin{document}.
     /// Known deviation: what code we cannot follow there (an unknown command, a computed name)
     /// redefines is not seen, as for such code anywhere in the preamble.
     fn begin_hook_code(&mut self, toks: &[Token]) {
         for n in self.effects_of(toks, 0, &mut HashMap::new()).names.into_iter().filter(|n| !SCRATCH.contains(&n.as_str())) {
             self.define(n, false, Def { more: true, ..Def::new(None, Certainty::Possible, Origin::Primitive, Purity::Unknown) }, true);
         }
-        // What it gives a token register runs in the body, after the snapshot (`\\everypar`).
-        let code = self.toks_code(toks);
+        // What it gives a token register runs in the body, after the snapshot (`\\everypar`), as
+        // may what it gives a command that stores code (`code_args`: enumitem's `\\setlist`).
+        let mut code = self.toks_code(toks);
+        code.extend(self.stored_args(toks, 0));
         Rc::make_mut(&mut self.stored_code).extend(code);
+        self.hooks_define |= toks.iter().any(|t| matches!(&t.tok, Tok::Cs(n) if HOOK_CMDS.contains(&n.as_str()) || n == "AfterEndPreamble"));
     }
 
     /// Whether the snapshot holds `name` as a token register (`\\everypar`, a `\\newtoks`).
@@ -3529,14 +3649,19 @@ impl<'a> Analyzer<'a> {
 
     /// The code `toks` gives token registers (`toks_register`), written out: the group after a
     /// register, an `=`, spaces and `\\expandafter`s (`\\everypar\\expandafter{\\the\\everypar..}`).
-    /// Known deviation: code a macro stores there (`\\addto@hook\\everypar{..}`) is not seen.
+    /// `\\toks` with the register's number counts (`\\toks0={..}`), and so does the kernel's
+    /// `\\addto@hook\\everypar{..}`, whose register and group are written out the same way.
+    /// Known deviation: code another macro stores there is not seen.
     fn toks_code(&self, toks: &[Token]) -> Vec<Vec<Token>> {
         let mut out = vec![];
         for (i, t) in toks.iter().enumerate() {
-            if !matches!(&t.tok, Tok::Cs(n) if self.toks_register(n)) {
+            let numbered = t.is_cs("toks");
+            if !matches!(&t.tok, Tok::Cs(n) if self.toks_register(n)) && !numbered {
                 continue;
             }
-            let Some(open) = toks[i + 1..].iter().position(|u| !(u.is_char('=') || u.is_cs("expandafter") || u.cat() == Some(Cat::Space))).map(|j| i + 1 + j) else { continue };
+            // `\\toks` takes the register's number first: digits, or a register (`\\count@`).
+            let number = |j: usize, u: &Token| numbered && (matches!(u.tok, Tok::Char(c, _) if c.is_ascii_digit()) || (j == 0 && matches!(u.tok, Tok::Cs(_))));
+            let Some(open) = toks[i + 1..].iter().enumerate().position(|(j, u)| !(number(j, u) || u.is_char('=') || u.is_cs("expandafter") || u.cat() == Some(Cat::Space))).map(|j| i + 1 + j) else { continue };
             if toks[open].cat() != Some(Cat::BeginGroup) {
                 continue;
             }
@@ -3550,6 +3675,76 @@ impl<'a> Analyzer<'a> {
                 depth == 0
             });
             out.push(toks[open + 1..end.map_or(toks.len(), |e| open + e)].to_vec());
+        }
+        out
+    }
+
+    /// The arguments in `toks` (code not read: `begin_hook_code`) of each call of a command that may
+    /// store code it is given (`code_args`), split as the command's signature reads them; where an
+    /// argument's form is not one split here, every token after the command. The bodies of the
+    /// document macros `toks` names are looked at too, to `depth` 8 (all their tokens past it).
+    /// Known deviation: as in `effects_of`, a body we do not hold (`\\edef`) is not looked at.
+    fn stored_args(&self, toks: &[Token], depth: u32) -> Vec<Vec<Token>> {
+        let mut out = vec![];
+        for (i, t) in toks.iter().enumerate() {
+            let Tok::Cs(n) = &t.tok else { continue };
+            let Some(d) = self.lookup(n, false) else { continue };
+            if let Some(b) = d.body.as_ref().filter(|_| matches!(d.origin, Origin::Source { .. })) {
+                if depth < 8 {
+                    out.extend(self.stored_args(&b.toks, depth + 1));
+                } else {
+                    out.push(b.toks.clone());
+                }
+            }
+            let Some(sig) = d.sig.as_ref().filter(|_| d.purity != Purity::Unknown && !matches!(d.origin, Origin::Source { .. })) else { continue };
+            let mut args = vec![];
+            let mut j = i + 1;
+            for a in &sig.args {
+                while toks.get(j).is_some_and(|u| u.cat() == Some(Cat::Space)) {
+                    j += 1;
+                }
+                let (open, close) = match &a.kind {
+                    Kind::Mandatory if toks.get(j).is_some_and(|u| u.cat() != Some(Cat::BeginGroup)) => {
+                        args.push(ArgVal { file: 0, tokens: toks[j..j + 1].to_vec(), span: 0..0, present: true, synthetic: true });
+                        j += 1;
+                        continue;
+                    }
+                    Kind::Mandatory => ('{', '}'),
+                    Kind::Optional { open, close, .. } => (*open, *close),
+                    Kind::Flag(c) => {
+                        let present = toks.get(j).is_some_and(|u| u.is_char(*c));
+                        args.push(ArgVal { file: 0, tokens: vec![], span: 0..0, present, synthetic: true });
+                        j += usize::from(present);
+                        continue;
+                    }
+                    _ => {
+                        args.clear();
+                        out.push(toks[i + 1..].to_vec());
+                        break;
+                    }
+                };
+                if !toks.get(j).is_some_and(|u| u.is_char(open)) {
+                    args.push(ArgVal { file: 0, tokens: vec![], span: 0..0, present: false, synthetic: true });
+                    continue;
+                }
+                // To the `close` at brace depth 0 (the `}` that ends a braced one).
+                let mut depth = 0i32;
+                let Some(end) = toks[j..].iter().position(|u| {
+                    depth += match u.cat() {
+                        Some(Cat::BeginGroup) => 1,
+                        Some(Cat::EndGroup) => -1,
+                        _ => 0,
+                    };
+                    depth == 0 && (open == '{' || u.is_char(close))
+                }) else {
+                    args.clear();
+                    out.push(toks[i + 1..].to_vec());
+                    break;
+                };
+                args.push(ArgVal { file: 0, tokens: toks[j + 1..j + end].to_vec(), span: 0..0, present: true, synthetic: true });
+                j += end + 1;
+            }
+            out.extend(self.code_args(d, &args).into_iter().map(|a| a.tokens.clone()));
         }
         out
     }
@@ -3885,8 +4080,9 @@ impl<'a> Analyzer<'a> {
                     let toks = a.tokens.clone();
                     if self.opts.snapshot.is_some() && !self.in_body {
                         self.begin_hook_code(&toks);
+                    } else {
+                        self.deferred.push((a.file, toks));
                     }
-                    self.deferred.push((a.file, toks));
                 }
             }
             Verb::Verbatim => {}
@@ -4090,8 +4286,38 @@ impl<'a> Analyzer<'a> {
         self.define(name, false, d, global);
     }
 
+    /// `\\NewCommandCopy\\a\\b` and its kin (braces optional): a local `\\let\\a\\b` (`tex_let`),
+    /// which is what the kernel runs. `\\NewEnvironmentCopy{a}{b}` and its kin copy `\\b` and
+    /// `\\endb` so, and environment `a` gets `b`'s definition, its code not known (`tainted`): what
+    /// the engine found inside `a` or `b` is about other code. A name not written out opens the world.
+    fn command_copy(&mut self, file: usize, span: Range<usize>, cmd: &str) {
+        self.use_cs(file, span.clone(), cmd, false);
+        let env = cmd.contains("Environment");
+        let (a, b) = (self.read_arg(&Kind::Mandatory, &Ty::Code), self.read_arg(&Kind::Mandatory, &Ty::Code));
+        let name_of = |me: &Self, x: &ArgVal| if env { Some(x.text(me.project)).filter(|t| !t.is_empty() && !t.contains(['\\', '#', '{', '}', '~'])) } else { x.cs() };
+        let (Some(name), Some(src)) = (name_of(self, &a), name_of(self, &b)) else {
+            return self.open_world(file, span.start, "copy of a name not written out".into());
+        };
+        let pairs = if env { vec![(format!("end{name}"), format!("end{src}")), (name.clone(), src.clone())] } else { vec![(name.clone(), src.clone())] };
+        if env {
+            let d = self.lookup(&src, true).cloned().unwrap_or_else(|| Def::new(None, Certainty::Possible, Origin::Primitive, Purity::Unknown));
+            Rc::make_mut(&mut self.tainted).insert(name.clone());
+            self.define(name.clone(), true, Def { local: true, ..d }, false);
+        }
+        for (n, s) in pairs {
+            let d = Def { local: true, ..self.let_copy(&s, a.file, &a.span) };
+            if !matches!(d.origin, Origin::Source { .. }) {
+                self.out.defs.push(DefRec { name: n.clone(), env: false, file: a.file, span: a.span.clone(), sig: d.sig.clone() });
+            }
+            self.define(n, false, d, false);
+        }
+    }
+
     /// What `\\let` copies from `\\src` (see `tex_let`), for a copy written at `span` of `file`.
-    fn let_copy(&self, src: &str, file: usize, span: &Range<usize>) -> Def {
+    /// A copy of a command that begins or ends a group (`\\let\\bc\\begin`) runs where we do not
+    /// follow what it opens or ends (`loose`).
+    fn let_copy(&mut self, src: &str, file: usize, span: &Range<usize>) -> Def {
+        self.loose |= GROUP_CS.contains(&src);
         if RUN_BY_NAME.contains(&src) || HOOK_CMDS.contains(&src) {
             return Def { more: true, local: true, ..Def::new(None, Certainty::Possible, Origin::Primitive, Purity::Unknown) };
         }
@@ -4478,8 +4704,8 @@ impl<'a> Analyzer<'a> {
                 if self.stored_code.iter().any(|t| self.code_may_define(t)) {
                     self.open_world(file, span.start, "code in the preamble's keys that may define".into());
                 }
-                // The snapshot is taken after the \begin{document} hooks ran: what they defined is in it.
-                self.deferred.clear();
+                // The snapshot is taken after the \begin{document} hooks ran (what they defined is in
+                // it), but for the code `deferred` holds (`preamble_hook`).
             }
             let deferred = std::mem::take(&mut self.deferred);
             for (df, toks) in deferred.into_iter().rev() {
@@ -4836,6 +5062,7 @@ struct State {
     stored_code: Rc<Vec<Vec<Token>>>,
     odd_defs: bool,
     quiet_par: bool,
+    loose: bool,
     cur_cmd: String,
     env_info: Rc<HashMap<String, (Vec<String>, Vec<String>, bool)>>,
     env_only: Rc<HashMap<String, Def>>,
@@ -5232,6 +5459,7 @@ impl<'a> Analyzer<'a> {
             stored_code: self.stored_code.clone(),
             odd_defs: self.odd_defs,
             quiet_par: self.quiet_par,
+            loose: self.loose,
             cur_cmd: self.cur_cmd.clone(),
             env_info: self.env_info.clone(),
             env_only: self.env_only.clone(),
@@ -5360,6 +5588,7 @@ impl<'a> Analyzer<'a> {
         self.scanned.iter_mut().for_each(|r| *r = 0..0);
         self.reach = c.reach.clone();
         self.quiet_par = s.quiet_par;
+        self.loose = s.loose;
         self.cur_cmd = s.cur_cmd.clone();
         self.env_info = s.env_info;
         self.env_only = s.env_only;
@@ -5918,6 +6147,31 @@ fn name_char(c: Cat) -> bool {
     matches!(c, Cat::Letter | Cat::Other | Cat::MathShift | Cat::AlignTab | Cat::Param | Cat::Superscript | Cat::Subscript)
 }
 
+/// The commands that begin or end a group or an environment (`balanced`).
+const GROUP_CS: &[&str] = &["begingroup", "endgroup", "bgroup", "egroup", "begin", "end"];
+
+/// Whether `toks` end every group they begin (`\\begingroup`, `\\bgroup`, `\\begin`), in order,
+/// and end no other.
+fn balanced(toks: &[&Token]) -> bool {
+    let mut depth = [0i32; 3];
+    toks.iter().all(|t| {
+        let (k, d) = match &t.tok {
+            Tok::Cs(n) => match n.as_str() {
+                "begingroup" => (0, 1),
+                "endgroup" => (0, -1),
+                "bgroup" => (1, 1),
+                "egroup" => (1, -1),
+                "begin" => (2, 1),
+                "end" => (2, -1),
+                _ => return true,
+            },
+            _ => return true,
+        };
+        depth[k] += d;
+        depth[k] >= 0
+    }) && depth == [0; 3]
+}
+
 #[cfg(test)]
 mod project_file_tests {
     use super::*;
@@ -6124,24 +6378,50 @@ pure = true
     }
 
     /// The work of one run is capped (review 2026-12-11, product 1): past 5,000,000 steps (here a
-    /// tree of distinct files, each input three times by the one above) the run stops, the world
-    /// opens there with the reason, and any citation key or label may be defined in what is left.
+    /// tree of distinct files, each input twice by the one above, 256 reads of a 20,000-token leaf)
+    /// the run stops, the world opens there with the reason, and any citation key or label may be
+    /// defined in what is left.
     #[test]
     fn a_run_stops_after_its_steps_with_the_world_open() {
+        let mut files = vec![];
+        for k in 1..9 {
+            files.push((format!("f{k}.tex"), format!("\\input{{f{0}}}\\input{{f{0}}}\n", k + 1)));
+        }
+        files.push(("f9.tex".into(), "x ".repeat(10_000)));
+        let why = stop_reasons(files);
+        assert_eq!(why, ["the analysis stopped after 5000000 steps"]);
+    }
+
+    /// The files one run reads are capped too (fix check of 2026-12-11: a tree of 12 files, each
+    /// input four times by the one above, filled the product's 1 GiB of memory within the step
+    /// cap): the run stops at the 1001st with the world open.
+    #[test]
+    fn a_run_stops_after_its_file_reads_with_the_world_open() {
+        let mut files = vec![];
+        for k in 1..12 {
+            files.push((format!("f{k}.tex"), format!("\\input{{f{}}}", k + 1).repeat(4)));
+        }
+        files.push(("f12.tex".into(), "z\n".into()));
+        let t = std::time::Instant::now();
+        let why = stop_reasons(files);
+        assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
+        assert_eq!(why, ["the analysis stopped after reading 1000 files"]);
+    }
+
+    /// Runs main.tex, which inputs f1 in its preamble and uses `\nope` in its body, with `files`;
+    /// asserts that any citation key or label may be defined in what is not read and that `\nope`
+    /// is not reported, and returns why the world opened.
+    fn stop_reasons(files: Vec<(String, String)>) -> Vec<String> {
         let latex = crate::contract::parse_toml(LATEX).unwrap();
         let db = Db { contracts: [("latex".to_string(), latex)].into_iter().collect() };
-        let mut files = vec![("main.tex".to_string(), "\\documentclass{article}\n\\input{f1}\n\\begin{document}\n\\nope\n\\end{document}\n".to_string())];
-        for k in 1..16 {
-            files.push((format!("f{k}.tex"), format!("x\\input{{f{0}}}\\input{{f{0}}}\\input{{f{0}}}\n", k + 1)));
-        }
-        files.push(("f16.tex".into(), "y\n".into()));
-        let project = Project { files };
+        let main = ("main.tex".to_string(), "\\documentclass{article}\n\\input{f1}\n\\begin{document}\n\\nope\n\\end{document}\n".to_string());
+        let project = Project { files: std::iter::once(main).chain(files).collect() };
         let a = run_full(&project, &db, Options { ignore_unknown_packages: true, ..Default::default() }, 0).analysis;
-        let why: Vec<&str> = a.opens.iter().map(|o| o.2.as_str()).collect();
-        assert_eq!(why, ["the analysis stopped after 5000000 steps"]);
         for ns in [Ns::Cite, Ns::Label] {
             assert!(a.marks.iter().any(|m| m.kind == MarkKind::Def(ns) && m.name == "#"), "{ns:?}");
         }
+        assert!(a.uses.iter().all(|u| u.name != "nope" || u.status != Status::Undefined));
+        a.opens.into_iter().map(|o| o.2).collect()
     }
 
     /// \input without braces reads the file name up to a space, as the engine does; \include
@@ -6270,15 +6550,17 @@ pure = true
     /// make the ICML template's `\\INPUT` (defined inside algorithmic) undefined.
     #[test]
     fn a_project_package_is_read_before_the_contract_of_its_name() {
-        let alg = "[package]\nname = \"algorithmic\"\ncomplete = true\n[env.algorithmic]\nclosed = true\nbinds = [\"STATE\"]\n";
+        let alg = "[package]\nname = \"algorithmic\"\ncomplete = true\n[cmd.algcmd]\nargs = \"m:text\"\npure = true\n[env.algorithmic]\nclosed = true\nbinds = [\"STATE\"]\n";
         let db = Db { contracts: [("latex", LATEX), ("algorithmic", alg)].into_iter().map(|(k, t)| (k.to_string(), crate::contract::parse_toml(t).unwrap())).collect() };
-        let sty = "\\newenvironment{algorithmic}{\\newcommand{\\STATE}{x}\\newcommand{\\INPUT}{y}}{}\n";
-        let main = "\\documentclass{article}\n\\usepackage{algorithmic}\n\\begin{document}\n\\begin{algorithmic}\n\\INPUT \\STATE\n\\end{algorithmic}\n\\end{document}\n";
+        // The project's copy discards the argument that the contract's copy typesets.
+        let sty = "\\newenvironment{algorithmic}{\\newcommand{\\STATE}{x}\\newcommand{\\INPUT}{y}}{}\\def\\algcmd#1{}\n";
+        let main = "\\documentclass{article}\n\\usepackage{algorithmic}\n\\begin{document}\n\\algcmd{\\zzq}\n\\begin{algorithmic}\n\\INPUT \\STATE\n\\end{algorithmic}\n\\end{document}\n";
         let entry = |n: &str, m: &str| (n.to_string(), crate::engine::Entry { n: n.to_string(), c: "call".into(), p: false, m: m.to_string() });
         let snap: crate::engine::Dump = [
             entry("ver@algorithmic.sty", "->2026/01/01"),
             entry("algorithmic", "->\\def \\STATE {x}\\def \\INPUT {y}"),
             entry("endalgorithmic", "->"),
+            entry("algcmd", "#1->"),
             entry("document", "->\\relax "),
             entry("enddocument", "->\\relax "),
         ]
@@ -6291,7 +6573,7 @@ pure = true
         };
         for s in [None, Some(&snap)] {
             assert_eq!(undefined(vec![("main.tex".into(), main.into()), ("algorithmic.sty".into(), sty.into())], s), Vec::<String>::new());
-            assert_eq!(undefined(vec![("main.tex".into(), main.into())], s), vec!["INPUT".to_string()]);
+            assert_eq!(undefined(vec![("main.tex".into(), main.into())], s), vec!["zzq".to_string(), "INPUT".to_string()]);
         }
     }
 
