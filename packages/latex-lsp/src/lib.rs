@@ -18,6 +18,7 @@ pub mod cite;
 pub mod outline;
 pub mod fold;
 pub mod structure;
+pub mod probes;
 
 /// Bytes the program holds on the heap, counted in the lab's WebAssembly, where the browser's
 /// memory is what is measured; natively nothing is counted, since one counter shared by every

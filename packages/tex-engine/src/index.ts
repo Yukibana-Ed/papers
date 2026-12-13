@@ -4,3 +4,4 @@ export { FitMemo, furthest, Run, type JobSettings, type RunOptions, type Snapsho
 export { Session, type Resumption, type SessionOptions } from './session.ts';
 export { dumpFormat, Latex, type Flavor, type LatexResult, type LatexSettings } from './latex.ts';
 export { RemoteTree, type RemoteFacts } from './remote.ts';
+export { changedNames, locate, PDFTEX_LAYOUTS, PdftexNames, type NameEntry, type PdftexLayout } from './names.ts';

@@ -30,21 +30,53 @@ impl PackageData {
 }
 
 /// What the engine measured on one build of the document: its names at `\begin{document}`, and
-/// what the document's own commands define when run (its document probes).
+/// what the document's own commands define when run (its document probes), with the key of the
+/// text it was measured on.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
     names: Dump,
     doc_purity: HashMap<String, Purity>,
+    key: Option<SnapshotKey>,
 }
 
 impl Snapshot {
     /// From the engine's dump (`oracle/dump.lua`: one JSON entry per line; lines that are not an
     /// entry are skipped) and the document probes' answers. An empty dump is a project that never
-    /// compiled: the analysis then runs the preamble from the package contracts.
+    /// compiled: the analysis then runs the preamble from the package contracts. Without a key
+    /// (`keyed`), the snapshot is taken to be of whatever the text is: for hosts that give one
+    /// snapshot of a text that does not change (the lab, the tests).
     pub fn new(dump: &str, doc_purity: HashMap<String, Purity>) -> Snapshot {
         let names = dump.lines().filter_map(|l| serde_json::from_str::<Entry>(l).ok()).map(|e| (e.n.clone(), e)).collect();
-        Snapshot { names, doc_purity }
+        Snapshot { names, doc_purity, key: None }
     }
+
+    /// This snapshot, measured on the text that `key` describes: it holds only while the
+    /// project's text gives the same key (`Core::checking`).
+    pub fn keyed(self, key: SnapshotKey) -> Snapshot {
+        Snapshot { key: Some(key), ..self }
+    }
+}
+
+/// What the engine was told about the project on its way to `\begin{document}` when it made a
+/// snapshot: the snapshot is of every text that would tell the engine the same, and of no other.
+/// Paths are the project's.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+pub struct SnapshotKey {
+    /// Names the snapshot: its engine, format and these observations (the host's digest). The
+    /// document probes' answers carry it.
+    pub id: String,
+    /// The file the engine compiled.
+    pub main: String,
+    /// Each project file the engine read: its path, the text it read from the file's start, and
+    /// whether that is all of the file (the engine saw the end, or asked for the length).
+    #[serde(default)]
+    pub files: Vec<(String, String, bool)>,
+    /// Paths the engine looked for and was told are not there.
+    #[serde(default)]
+    pub absent: Vec<String>,
+    /// Paths the engine was told are there (files or folders) without reading them.
+    #[serde(default)]
+    pub present: Vec<String>,
 }
 
 /// Is `name` a file the bibliography code reads rather than the analysis (`.bib`, `.bbl`)?
@@ -111,6 +143,8 @@ pub struct Core {
     eager: bool,
     /// What the engine measured for this document's own commands at `\\begin{document}`.
     doc_purity: HashMap<String, Purity>,
+    /// The key of the text the snapshot was measured on; none for a snapshot taken to be of every text.
+    key: Option<SnapshotKey>,
     run: Option<Run>,
     key_tree: BTreeMap<String, keys::Key>,
     /// The key families whose code stops with an error on a key it does not define, as the
@@ -368,7 +402,7 @@ impl Core {
             });
         };
         let closed_keys = package.contracts.iter().flat_map(|c| c.closed_keys.iter().cloned()).collect();
-        let Snapshot { names, doc_purity } = snapshot;
+        let Snapshot { names, doc_purity, key } = snapshot;
         let mut c = Core {
             paths,
             project: Project { files },
@@ -381,6 +415,7 @@ impl Core {
             snapshot: names,
             eager: false,
             doc_purity,
+            key,
             run: None,
             place,
             heat: vec![],
@@ -396,7 +431,8 @@ impl Core {
 
     /// A build made new measurements: analyses the project again with them.
     pub fn set_snapshot(&mut self, snapshot: Snapshot) {
-        let Snapshot { names, doc_purity } = snapshot;
+        let Snapshot { names, doc_purity, key } = snapshot;
+        self.key = key;
         self.key_tree = keys::tree(&names);
         self.index = analyze::SnapIndex::new(&names);
         self.tables = crate::structure::classify(&names);
@@ -986,6 +1022,39 @@ impl Core {
     /// Whether the engine measured the document: a snapshot was given (`open`, `set_snapshot`).
     pub fn has_snapshot(&self) -> bool {
         !self.snapshot.is_empty()
+    }
+
+    /// Whether the snapshot is of the text as it is now: there is one, and its key (if it has one)
+    /// says what the text says now. Every file the key read is a source or database the core holds
+    /// (the editor's text where the editor owns the file) that starts with what was read, and is
+    /// exactly that when all of it was read; every path it found absent is not a path of the
+    /// project, and every path it found there is one (a file, or a folder of files). A file the
+    /// key read that the core holds only as a path fails it, since its text cannot be compared.
+    /// Cost: the length of the text the key read.
+    pub fn checking(&self) -> bool {
+        self.has_snapshot() && self.key.as_ref().is_none_or(|k| self.holds(k))
+    }
+
+    fn holds(&self, k: &SnapshotKey) -> bool {
+        // `paths` is sorted: the files of a folder follow one another, from where its name would be.
+        let there = |p: &str| {
+            let dir = format!("{p}/");
+            self.paths.binary_search_by(|q| q.as_str().cmp(p)).is_ok() || self.paths.get(self.paths.partition_point(|q| q.as_str() < dir.as_str())).is_some_and(|q| q.starts_with(&dir))
+        };
+        k.main == self.main_name()
+            && k.files.iter().all(|(p, read, all)| self.file_text(p).is_some_and(|t| if *all { t == read } else { t.starts_with(read.as_str()) }))
+            && k.absent.iter().all(|p| !there(p))
+            && k.present.iter().all(|p| there(p))
+    }
+
+    /// The snapshot's key, when it has one.
+    pub fn key(&self) -> Option<&SnapshotKey> {
+        self.key.as_ref()
+    }
+
+    /// The snapshot's names, for the document probes (`probes::wanted`); `None` without one.
+    pub fn probes_wanted(&self) -> Option<Vec<crate::probes::Probe>> {
+        self.has_snapshot().then(|| crate::probes::wanted(&self.project, self.main, &self.db, &self.snapshot))
     }
 
     /// The engine's names at `\\begin{document}` hold `name`.

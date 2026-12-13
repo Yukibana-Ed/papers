@@ -30,7 +30,7 @@
 //! document version at most once, and otherwise says the analysis stopped.
 
 use crate::contract::{Contract, Purity};
-use crate::core::{OpenError, PackageData, PlaceConfig, Snapshot};
+use crate::core::{OpenError, PackageData, PlaceConfig, Snapshot, SnapshotKey};
 use crate::host::{FileChange, Host, MemHost, RelPath};
 use crate::lsp::{Docs, Server, READS};
 use serde_json::{json, Value};
@@ -72,17 +72,11 @@ pub enum HostMessage {
     Start(Box<Start>),
     /// Files of the project were added, changed or deleted (`FileChange`).
     Files { changes: Vec<FileChange> },
-    /// A build made a new snapshot (`Core::set_snapshot`), with its document probes' answers.
-    Snapshot {
-        snapshot: String,
-        #[serde(default, rename = "docPurity")]
-        doc_purity: HashMap<String, Purity>,
-    },
-    /// The document probes answered for the snapshot the server has (`Core::set_doc_purity`).
-    Probed {
-        #[serde(rename = "docPurity")]
-        doc_purity: HashMap<String, Purity>,
-    },
+    /// The engine made a new snapshot (`Core::set_snapshot`) of the text its key describes (`SnapshotKey`); an empty
+    /// one is none (the analysis then reports nothing). The server asks for its document probes (`Server::set_snapshot`).
+    Snapshot { snapshot: String, key: SnapshotKey },
+    /// The document probes that `papers/probe` asked for, answered in the snapshot of key `key` (`Server::probed`).
+    Probed { key: String, answers: Vec<crate::probes::Answer> },
 }
 
 impl Server<MemHost> {
@@ -166,8 +160,8 @@ impl Driver<MemHost> {
                 let changed = d.server.host_mut().apply(changes);
                 d.server.files_changed(&changed)
             }
-            (HostMessage::Snapshot { snapshot, doc_purity }, Some(d)) => d.server.set_snapshot(Snapshot::new(&snapshot, doc_purity)),
-            (HostMessage::Probed { doc_purity }, Some(d)) => d.server.set_doc_purity(doc_purity),
+            (HostMessage::Snapshot { snapshot, key }, Some(d)) => d.server.set_snapshot(Snapshot::new(&snapshot, HashMap::new()).keyed(key)),
+            (HostMessage::Probed { key, answers }, Some(d)) => d.server.probed(&key, &answers),
         }
     }
 }
@@ -446,6 +440,149 @@ mod tests {
         let out = d.server.set_snapshot(stand_in(&files));
         let reported: Vec<&str> = out.iter().filter(|m| m["method"] == "textDocument/publishDiagnostics").flat_map(|m| m["params"]["diagnostics"].as_array().unwrap()).map(|x| x["message"].as_str().unwrap()).collect();
         assert!(reported.iter().any(|m| m.contains("\\nope")), "{reported:?}");
+    }
+
+    /// A started, initialized driver on `files` (main.tex first) and the other paths `others`, every file open in the
+    /// editor at version 1, its analysis through.
+    fn opened(files: &[(&str, &str)], others: &[&str]) -> Option<Driver<MemHost>> {
+        let start = json!({"kind": "Start", "files": files, "paths": others, "contracts": kernel()});
+        let mut d = None;
+        Driver::host(&mut d, serde_json::from_value(start).unwrap());
+        let x = d.as_mut().unwrap();
+        x.step(vec![Ok(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"rootUri": "file:///w/", "capabilities": {}}}))]);
+        x.step(vec![Ok(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}))]);
+        for (f, t) in files {
+            x.step(vec![Ok(json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": format!("file:///w/{f}"), "languageId": "latex", "version": 1, "text": t}}}))]);
+        }
+        settle(x);
+        d
+    }
+
+    /// Idle time until the server wants none; what it sent meanwhile.
+    fn settle(d: &mut Driver<MemHost>) -> Vec<Value> {
+        let mut out = vec![];
+        loop {
+            let (o, more) = d.idle(30000);
+            out.extend(o);
+            if !more {
+                return out;
+            }
+        }
+    }
+
+    /// The keyed snapshot of `files` (stand-in names), as the engine would have read them up to the end of the line
+    /// of `\begin{document}`, and the other files whole; with `absent` and `present` as given.
+    fn keyed(files: &[(&str, &str)], absent: &[&str], present: &[&str]) -> HostMessage {
+        let texts: Vec<(String, String)> = files.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
+        let contracts: Vec<Contract> = serde_json::from_value(kernel()).unwrap();
+        let dump = crate::engine::stand_in_snapshot(&contracts, &texts);
+        let read: Vec<Value> = files
+            .iter()
+            .map(|(p, t)| match t.find("\\begin{document}") {
+                Some(at) => json!([p, &t[..at + t[at..].find('\n').map_or(t.len() - at, |n| n + 1)], false]),
+                None => json!([p, t, true]),
+            })
+            .collect();
+        serde_json::from_value(json!({"kind": "Snapshot", "snapshot": dump, "key": {"id": "k1", "main": "main.tex", "files": read, "absent": absent, "present": present}})).unwrap()
+    }
+
+    /// `didChange` of `file` to `version`: `text` put in place of the lines `from` to `to` (end excluded).
+    fn change(file: &str, version: i64, from: u64, to: u64, text: &str) -> Result<Value, String> {
+        let range = json!({"start": {"line": from, "character": 0}, "end": {"line": to, "character": 0}});
+        Ok(json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": format!("file:///w/{file}"), "version": version}, "contentChanges": [{"range": range, "text": text}]}}))
+    }
+
+    /// The messages of `out` of one method.
+    fn of<'a>(out: &'a [Value], method: &str) -> Vec<&'a Value> {
+        out.iter().filter(|m| m["method"] == method).collect()
+    }
+
+    /// Every diagnostic's message published in `out`.
+    fn messages(out: &[Value]) -> Vec<String> {
+        of(out, "textDocument/publishDiagnostics").iter().flat_map(|m| m["params"]["diagnostics"].as_array().unwrap()).map(|x| x["message"].as_str().unwrap().to_string()).collect()
+    }
+
+    const PAPER: &str = "\\documentclass{article}\n\\newcommand\\mine{x}\n\\begin{document}\n\\mine \\nope\n\\end{document}\n";
+
+    /// A keyed snapshot reports while the text says what it read. An edit of the preamble (here a definition of the
+    /// name reported) empties every list at once, before the analysis is through, and `papers/checking` says so; an
+    /// edit of the body keeps the key; the preamble as it was brings the reports back.
+    #[test]
+    fn reports_only_while_the_key_holds() {
+        let files = [("main.tex", PAPER)];
+        let mut d = opened(&files, &[]);
+        let mut out = Driver::host(&mut d, keyed(&files, &[], &[]));
+        let x = d.as_mut().unwrap();
+        out.extend(settle(x));
+        assert_eq!(messages(&out), ["\\nope is not defined here"], "{out:#?}");
+        assert_eq!(of(&out, "papers/checking")[0]["params"]["on"], true);
+        let out = [x.step(vec![change("main.tex", 2, 4, 4, "\\nix\n")]), settle(x)].concat();
+        assert!(messages(&out).contains(&"\\nix is not defined here".to_string()), "{out:#?}");
+        let mut out = x.step(vec![change("main.tex", 3, 1, 1, "\\newcommand\\nope{y}\n")]);
+        assert!(!of(&out, "textDocument/publishDiagnostics").is_empty() && messages(&out).is_empty(), "{out:#?}");
+        assert_eq!(of(&out, "papers/checking")[0]["params"]["on"], false);
+        out.extend(settle(x));
+        assert!(messages(&out).is_empty(), "{out:#?}");
+        let out = [x.step(vec![change("main.tex", 4, 1, 2, "")]), settle(x)].concat();
+        assert_eq!(of(&out, "papers/checking")[0]["params"]["on"], true, "{out:#?}");
+        assert!(messages(&out).contains(&"\\nope is not defined here".to_string()), "{out:#?}");
+    }
+
+    /// The key fails for a file it read that the server holds only as a path (its text cannot be compared), for a path
+    /// it found absent that is there now, and for one it found there that is gone; and for another main file.
+    #[test]
+    fn what_the_key_cannot_compare_fails_it() {
+        let files = [("main.tex", PAPER)];
+        let core = |d: &Option<Driver<MemHost>>| d.as_ref().unwrap().server.core().unwrap().checking();
+        let mut d = opened(&files, &["fig.png", "sty/local.cfg"]);
+        Driver::host(&mut d, keyed(&files, &["main.aux", "article.cls"], &["fig.png", "sty"]));
+        assert!(core(&d));
+        Driver::host(&mut d, keyed(&[("main.tex", PAPER), ("sty/local.cfg", "x")], &[], &[]));
+        assert!(!core(&d), "a file held as a path");
+        Driver::host(&mut d, keyed(&files, &["fig.png"], &[]));
+        assert!(!core(&d), "a path found absent that is there");
+        Driver::host(&mut d, keyed(&files, &["sty"], &[]));
+        assert!(!core(&d), "a folder found absent that is there");
+        Driver::host(&mut d, keyed(&files, &[], &["other.png"]));
+        assert!(!core(&d), "a path found there that is not");
+        let mut m = keyed(&files, &[], &[]);
+        if let HostMessage::Snapshot { key, .. } = &mut m {
+            key.main = "other.tex".into();
+        }
+        Driver::host(&mut d, m);
+        assert!(!core(&d), "another main file");
+    }
+
+    /// With a keyed snapshot whose key holds, the server asks once for the document probes of the commands the body
+    /// runs whose effects nobody stated; answers for another key are dropped, and answers for its own make what they
+    /// measured known: a command that defines a name lets the body use it.
+    #[test]
+    fn asks_for_probes_and_takes_their_answers() {
+        let paper = "\\documentclass{article}\n\\input{setup}\n\\begin{document}\n\\setup \\made \\nope\n\\end{document}\n";
+        let files = [("main.tex", paper)];
+        let mut d = opened(&files, &["setup.tex"]);
+        // What \\setup does is not in its meaning: the meaning may have been cut.
+        let cut = format!("->{}", "\\relax ".repeat(57)).chars().take(400).collect::<String>();
+        let mut m = keyed(&files, &[], &[]);
+        if let HostMessage::Snapshot { snapshot, .. } = &mut m {
+            snapshot.push_str(&format!("\n{}", json!({"n": "setup", "c": "call", "p": false, "m": cut})));
+        }
+        let mut out = Driver::host(&mut d, m);
+        let x = d.as_mut().unwrap();
+        out.extend(settle(x));
+        let asked = of(&out, "papers/probe");
+        assert_eq!(asked.len(), 1, "{out:#?}");
+        assert_eq!(asked[0]["params"]["key"], "k1");
+        let probes = asked[0]["params"]["probes"].as_array().unwrap();
+        assert!(probes.iter().any(|p| p["name"] == "setup" && p["variant"] == "A" && p["call"] == "\\setup"), "{probes:#?}");
+        assert!(messages(&out).iter().all(|m| !m.contains("\\nope")), "the world is open after \\setup: {out:#?}");
+        let answers = json!({"kind": "Probed", "key": "k1", "answers": [{"name": "setup", "variant": "A", "ok": true, "defined": ["made"]}]});
+        let stale = json!({"kind": "Probed", "key": "k0", "answers": [{"name": "setup", "variant": "A", "ok": true, "defined": []}]});
+        assert!(Driver::host(&mut d, serde_json::from_value(stale).unwrap()).is_empty());
+        let mut out = Driver::host(&mut d, serde_json::from_value(answers).unwrap());
+        out.extend(settle(d.as_mut().unwrap()));
+        assert_eq!(messages(&out), ["\\nope is not defined here"], "{out:#?}");
+        assert!(of(&out, "papers/probe").is_empty());
     }
 
     /// `initialize` comes once, and after `shutdown` requests are refused (review 2026-12-11,

@@ -1169,7 +1169,7 @@ impl<'a> Analyzer<'a> {
         a
     }
 
-    #[cfg(test)]
+    /// The whole analysis of the document of `main`, at once.
     pub fn run(mut self, main: usize) -> Analysis {
         self.start(main);
         while self.step() {}

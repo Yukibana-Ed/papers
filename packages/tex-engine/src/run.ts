@@ -107,6 +107,9 @@ export interface RunOptions {
     readonly from?: Snapshot;
     /** The clock that engine time is measured with, in milliseconds. */
     readonly now?: () => number;
+    /** An absolute path: once the engine opens the file, the run pauses at its next chance, as when the time is up. The
+     *  engine gives one every 256 turns of its main loop: a file meant to be paused in holds that many commands. */
+    readonly pauseAfter?: string;
 }
 
 class Exit extends Error {
@@ -147,6 +150,9 @@ export class Run {
     #until = Infinity;
     #deadline = Infinity;
     #stop = false;
+    readonly #pauseAfter: string | null;
+    /** The engine opened `#pauseAfter`, and the run has not paused since. */
+    #pausing = false;
     readonly #host: HostImports;
 
     constructor(options: RunOptions) {
@@ -155,6 +161,7 @@ export class Run {
         this.project = options.project;
         this.#every = options.snapshotEvery ?? Infinity;
         this.#now = options.now ?? ((): number => performance.now());
+        this.#pauseAfter = options.pauseAfter ?? null;
         const from = options.from ?? null;
         this.#from = from;
         if (from === null) {
@@ -214,8 +221,8 @@ export class Run {
         return new Map([...this.#outputs].map(([path, o]) => [path, o.bytes.subarray(0, o.length)]));
     }
 
-    /** Runs the engine until the job ends ('done'), page `untilPage` is out ('held'), or the clock passes `deadline`
-     *  ('paused'). Every return but 'done' leaves a snapshot of where the run stands (`last`), and the run goes on
+    /** Runs the engine until the job ends ('done'), page `untilPage` is out ('held'), or the clock passes `deadline` or
+     *  the engine opened the file of `pauseAfter` ('paused'). Every return but 'done' leaves a snapshot of where the run stands (`last`), and the run goes on
      *  with another `go`, whatever used the machine in between. Precondition: not `done`. */
     go(limits: { readonly untilPage?: number; readonly deadline?: number } = {}): Stop {
         if (this.done) throw new Error('the job has ended');
@@ -248,7 +255,10 @@ export class Run {
                 if (paused !== 1) throw new Error('the engine returned without pausing or ending');
                 this.#snapshot();
                 if (this.#stop) return 'held';
-                if (this.#now() >= this.#deadline) return 'paused';
+                if (this.#pausing || this.#now() >= this.#deadline) {
+                    this.#pausing = false;
+                    return 'paused';
+                }
             }
         } catch (e) {
             if (!(e instanceof Exit)) throw e;
@@ -401,7 +411,7 @@ export class Run {
         const inc = {
             tick: (): number => {
                 this.#tock();
-                return this.#stop || this.#cpu - this.#lastSnapshot >= this.#every || this.#clock >= this.#deadline ? 1 : 0;
+                return this.#stop || this.#pausing || this.#cpu - this.#lastSnapshot >= this.#every || this.#clock >= this.#deadline ? 1 : 0;
             },
             page: (n: number): void => {
                 this.#tock();
@@ -410,6 +420,7 @@ export class Run {
             },
             open: (pPath: number, flags: number): number => {
                 const p = path(pPath);
+                if (p === this.#pauseAfter) this.#pausing = true;
                 if ((flags & O_ACCMODE) !== 0) {
                     // Written files live in the host, one set per run.
                     const o = output(p);

@@ -108,6 +108,10 @@ pub struct Server<H: Host> {
     /// Where the last edit of a TeX file ended (file, byte offset): a citation key there is being
     /// typed, and is not reported missing.
     typing: Option<(String, usize)>,
+    /// What `papers/checking` last said; none before the first keyed snapshot.
+    checking: Option<bool>,
+    /// The key of the snapshot whose document probes were asked for (`papers/probe`).
+    asked: Option<String>,
 }
 
 /// Byte offset of an LSP position in `text` (a column past the line's end is the line's end).
@@ -210,7 +214,7 @@ impl<H: Host> Server<H> {
     /// A server on the project files `host` holds, documented by `docs`; no project is open until
     /// `open`, and requests about files answer nothing until then.
     pub fn new(host: H, docs: Docs) -> Server<H> {
-        Server { host, core: None, docs, root: String::new(), snippets: false, markdown: true, out: vec![], published: HashMap::new(), papers: false, watch: false, lengths: None, shutdown: false, initialized: false, document_changes: false, annotations: false, versions: HashMap::new(), oracle: Default::default(), index: None, typing: None }
+        Server { host, core: None, docs, root: String::new(), snippets: false, markdown: true, out: vec![], published: HashMap::new(), papers: false, watch: false, lengths: None, shutdown: false, initialized: false, document_changes: false, annotations: false, versions: HashMap::new(), oracle: Default::default(), index: None, typing: None, checking: None, asked: None }
     }
 
     /// Opens the project the host holds (see `Core::open`).
@@ -250,17 +254,32 @@ impl<H: Host> Server<H> {
         std::mem::take(&mut self.out)
     }
 
-    /// A build made new measurements (`Core::set_snapshot`). Returns the messages this causes.
+    /// A build made new measurements (`Core::set_snapshot`). Returns the messages this causes: with a keyed snapshot,
+    /// once its key holds and the analysis is through, `papers/probe` asks the host for the document probes
+    /// (`probes::wanted`) as `{key, probes: [{name, variant, call}]}`, to be answered with `probed`.
     pub fn set_snapshot(&mut self, snapshot: Snapshot) -> Vec<Value> {
         if let Some(c) = self.core.as_mut() {
             c.set_snapshot(snapshot);
         }
+        self.asked = None;
         self.lengths = None;
         self.changed();
         std::mem::take(&mut self.out)
     }
 
+    /// The document probes that `papers/probe` asked for answered, in the state of the snapshot whose key is `key`
+    /// (`probes::purity`, `Core::set_doc_purity`); answers for another snapshot than the core's are dropped. Returns
+    /// the messages this causes.
+    pub fn probed(&mut self, key: &str, answers: &[crate::probes::Answer]) -> Vec<Value> {
+        if let Some(c) = self.core.as_mut().filter(|c| c.key().is_some_and(|k| k.id == key)) {
+            c.set_doc_purity(crate::probes::purity(answers));
+            self.changed();
+        }
+        std::mem::take(&mut self.out)
+    }
+
     /// The document probes answered (`Core::set_doc_purity`). Returns the messages this causes.
+    #[cfg(test)]
     pub fn set_doc_purity(&mut self, doc_purity: HashMap<String, crate::contract::Purity>) -> Vec<Value> {
         if let Some(c) = self.core.as_mut() {
             c.set_doc_purity(doc_purity);
@@ -964,17 +983,33 @@ impl<H: Host> Server<H> {
     /// structural problems, hints for names defined on some paths only.
     /// A client that asked for the Papers extension also gets the lines whose every use was checked.
     ///
-    /// Promise: without an engine snapshot (`Core::has_snapshot`) every list is empty. The analysis then reads the
-    /// preamble from package data alone, which is not what the document's engine defines: it would report names the
-    /// document defines as undefined, and miss what it lacks.
+    /// Promise: unless the engine's snapshot is of the text as it is now (`Core::checking`: there is one, and its key
+    /// holds), every list is empty, and is sent at once, before the analysis is through. Without a snapshot the
+    /// analysis reads the preamble from package data alone, and with one of another text it reads what that text
+    /// defined: either way it would report names the document defines as undefined, and miss what it lacks. With a
+    /// keyed snapshot, `papers/checking` (`{on}`) says whenever that changes.
     fn publish(&mut self) {
-        if self.core.as_ref().is_none_or(|s| s.pending()) {
+        let Some(s) = self.core.as_ref() else { return };
+        let reporting = s.checking();
+        let keyed = s.key().map(|k| k.id.clone());
+        if (keyed.is_some() || self.checking.is_some()) && self.checking != Some(reporting) {
+            self.checking = Some(reporting);
+            self.out.push(json!({"jsonrpc": "2.0", "method": "papers/checking", "params": {"on": reporting}}));
+        }
+        if !reporting {
+            return self.publish_nothing();
+        }
+        if s.pending() {
             // Part of the text is not analysed again yet: the editor keeps the marks it has (they move
             // with its text) until the analysis is through.
             return;
         }
-        let reporting = self.core.as_ref().is_some_and(Core::has_snapshot);
-        let (mut label_diags, (cite_diags, bib_diags)) = if reporting { (self.label_diagnostics(), self.cite_diagnostics()) } else { Default::default() };
+        if let Some(key) = keyed.filter(|k| self.asked.as_ref() != Some(k)) {
+            let probes = s.probes_wanted().unwrap_or_default();
+            self.out.push(json!({"jsonrpc": "2.0", "method": "papers/probe", "params": {"key": key, "probes": probes}}));
+            self.asked = Some(key);
+        }
+        let (mut label_diags, (cite_diags, bib_diags)) = (self.label_diagnostics(), self.cite_diagnostics());
         for (f, list) in cite_diags {
             label_diags.entry(f).or_default().extend(list);
         }
@@ -997,7 +1032,6 @@ impl<H: Host> Server<H> {
             out.push(self.diagnostics_message(&f, diagnostics));
         }
         for (f, (uses, diags)) in names.iter().zip(marks) {
-            let (uses, diags) = if reporting { (uses, diags) } else { Default::default() };
             let text = s.file_text(f).unwrap_or("");
             // What would be sent (range in bytes, severity, message), messages formatted: compared
             // with what was last published before any line and column is computed.
@@ -1043,6 +1077,34 @@ impl<H: Host> Server<H> {
                 }
                 let lines: Vec<usize> = by_line.into_iter().filter(|(_, ok)| *ok).map(|(l, _)| l).collect();
                 out.push(json!({"jsonrpc": "2.0", "method": "papers/checkedLines", "params": {"uri": self.uri_of(f), "lines": lines}}));
+            }
+        }
+        self.out.extend(out);
+    }
+
+    /// Empty lists for every file whose last published list was not empty or that was never published.
+    fn publish_nothing(&mut self) {
+        let Some(s) = self.core.as_ref() else { return };
+        let mut files: Vec<String> = s.file_names().into_iter().map(str::to_string).collect();
+        let tex = files.len();
+        files.extend(s.bibs().iter().map(|b| b.name.clone()));
+        let mut out = vec![];
+        for (i, f) in files.iter().enumerate() {
+            use std::hash::{Hash, Hasher};
+            let mut fp = std::collections::hash_map::DefaultHasher::new();
+            let none: Vec<(usize, usize, u8, String)> = vec![];
+            none.hash(&mut fp);
+            if self.papers && i < tex {
+                Vec::<(usize, bool)>::new().hash(&mut fp);
+            }
+            let fp = fp.finish();
+            if self.published.get(f) == Some(&fp) {
+                continue;
+            }
+            self.published.insert(f.clone(), fp);
+            out.push(self.diagnostics_message(f, vec![]));
+            if self.papers && i < tex {
+                out.push(json!({"jsonrpc": "2.0", "method": "papers/checkedLines", "params": {"uri": self.uri_of(f), "lines": []}}));
             }
         }
         self.out.extend(out);
