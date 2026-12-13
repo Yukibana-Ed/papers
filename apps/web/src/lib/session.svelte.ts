@@ -5,7 +5,7 @@ import { committedText, revertedText, reviewFile, textRuns, type FileReview } fr
 import type { ReviewSource } from '#lib/review/source.svelte.ts';
 import type { MergePlan, Upstream } from '#lib/merge/model.svelte.ts';
 import { countProblems, mergeProblems, type Problem, type ProblemSource, type Reported } from '#lib/problems/model.ts';
-import { MAX_SCALE, MIN_SCALE, isMarkdownPath, type LanguageServer, type Zoom } from '@yukibana/papers-frame-protocol';
+import { MAX_SCALE, MIN_SCALE, isMarkdownPath, type CheckingPause, type LanguageServer, type Zoom } from '@yukibana/papers-frame-protocol';
 import { markdownOutline } from '#lib/model/markdown.ts';
 import { emptiedBy, parentOf, sortPaths, within } from '#lib/model/filetree.ts';
 import type { RoomTree } from '#lib/room/tree.svelte.ts';
@@ -281,6 +281,8 @@ export class Session {
     /** Who builds the preview: this tab (BusyTeX in the content frame) or this computer (`papers serve`, paired
      *  explicitly; never detected). */
     builder = $state<'browser' | 'computer'>('browser');
+    /** Why the LaTeX server holds back its problems (the frame's `checking`), or null while it reports them. */
+    checking = $state<CheckingPause | null>(null);
     /** Each language server's state, for the editor's status; none until it is started. */
     languageServers = $state<Partial<Record<LanguageServer, { status: 'starting' | 'ready' | 'failed'; detail: string }>>>({});
     /** What `papers serve` builds with, once paired. */

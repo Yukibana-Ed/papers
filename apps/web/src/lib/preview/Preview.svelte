@@ -137,6 +137,9 @@
             case 'lsp-status':
                 lspStatusListeners.get(m.server)?.(m.status, m.detail ?? '');
                 break;
+            case 'checking':
+                session.checking = m.paused;
+                break;
         }
     }
 

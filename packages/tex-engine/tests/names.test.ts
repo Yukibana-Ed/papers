@@ -64,6 +64,10 @@ describe.runIf(engine !== null)('the names of pdfTeX', { timeout: ENGINE_TIMEOUT
         expect(names.get('hbox')?.c).toBe('make_box');
         expect(names.get('expandafter')?.c).toBe('expand_after');
         expect(names.has('later')).toBe(false);
+        const reader = new PdftexNames(machine.bytes(), layout);
+        expect([reader.defines('greet'), reader.defines('@firstoftwo'), reader.defines('later'), reader.defines('nothere')]).toEqual([true, true, false, false]);
+        // \later is not met yet; \undefined is, once the stretch after the pause looked it up.
+        expect([reader.entry('greet') > 0, reader.entry('later'), reader.entry('undefined')]).toEqual([true, -1, -1]);
         expect(names.has('undefined')).toBe(false);
         const cats = (names.get(' catcodes')?.m ?? '').split(' ').map(Number);
         expect([cats[92], cats[123], cats[125], cats[35], cats[64], cats[126], cats[65], cats[48], cats[37]]).toEqual([0, 1, 2, 6, 11, 13, 11, 12, 14]);
@@ -78,6 +82,7 @@ describe.runIf(engine !== null)('the names of pdfTeX', { timeout: ENGINE_TIMEOUT
         if (from === null) throw new Error('no snapshot');
         const stretch = new Run({ machine, job: run.job, project: run.project, from, pauseAfter: '/project/again.tex' });
         expect(stretch.go()).toBe('paused');
+        expect(new PdftexNames(machine.bytes(), layout).entry('undefined')).toBeGreaterThan(0);
         const changed = changedNames(before, machine.capture(), new PdftexNames(machine.bytes(), layout), machine.bytes(), layout);
         expect(changed.toSorted((a, b) => a.name.localeCompare(b.name))).toEqual([
             { name: 'greet', defined: false },

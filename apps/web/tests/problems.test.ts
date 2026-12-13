@@ -64,6 +64,26 @@ describe('mergeProblems', () => {
         expect(list[0]).toMatchObject({ sources: ['build', 'tinymist'], column: 7 });
     });
 
+    it('shows the build’s unknown command and the LaTeX server’s report of it on the same line once', () => {
+        const list = mergeProblems([
+            { source: 'build', items: [{ file: 'a.tex', line: 4, severity: 'error', message: 'Undefined control sequence.', excerpt: 'l.4 Feedback \\foo' }] },
+            {
+                source: 'latex',
+                items: [
+                    { file: 'a.tex', line: 4, column: 10, severity: 'error', message: '\\foo is not defined here' },
+                    { file: 'a.tex', line: 4, column: 20, severity: 'error', message: '\\bar is not defined here' },
+                    { file: 'a.tex', line: 9, column: 1, severity: 'error', message: 'environment proof is undefined' },
+                ],
+            },
+            { source: 'build', items: [{ file: 'a.tex', line: 9, severity: 'error', message: 'LaTeX Error: Environment proof undefined.' }] },
+        ]);
+        expect(list.map(p => [p.line, p.message, p.sources])).toEqual([
+            [4, 'Unknown command \\foo', ['build', 'latex']],
+            [4, 'Unknown command \\bar', ['latex']],
+            [9, 'Unknown environment proof', ['latex', 'build']],
+        ]);
+    });
+
     it('keeps different problems on one line apart', () => {
         const list = mergeProblems([
             { source: 'build', items: [{ file: 'a.tex', line: 4, severity: 'error', message: 'Missing $ inserted.' }] },

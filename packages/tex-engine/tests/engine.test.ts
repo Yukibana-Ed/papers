@@ -209,6 +209,24 @@ describe.runIf(ready)('a snapshot', { timeout: ENGINE_TIMEOUT }, () => {
         expect(gone?.pages).toBe(10);
     });
 
+    it('says what the run had observed before it: the bytes read of each file, and the paths it asked about', () => {
+        const asks = project({
+            'main.tex': `${PREAMBLE}\\openin1=extra \\pages{2}\n\\total=\\pdffilesize{data.txt}\n\\input one\n\\end\n`,
+            'data.txt': '12345',
+            'one.tex': '\\pages{1}\n\\pages{1}\n',
+        });
+        const at = snapshots(asks).find(s => s.pages === 3);
+        if (at === undefined) throw new Error('no snapshot after the third page');
+        const { files, paths } = Run.observed(at);
+        expect([...files.keys()].toSorted()).toEqual(['main.tex', 'one.tex']);
+        expect(text(files.get('one.tex')?.bytes)).toBe('\\pages{1}\n');
+        expect(files.get('one.tex')?.whole).toBe(false);
+        expect(text(asks.get('main.tex')).startsWith(text(files.get('main.tex')?.bytes))).toBe(true);
+        expect(paths).toContainEqual(['kind', 'extra.tex', 0]);
+        expect(paths).toContainEqual(['stat', 'data.txt', 1, 5]);
+        expect(paths.every(o => !o[1].startsWith('/'))).toBe(true);
+    });
+
     it('depends on the length of a file whose size the document asked for', () => {
         const sized = project({ 'main.tex': `${PREAMBLE}\\pages{2}\n\\total=\\pdffilesize{data.txt}\n\\pages{2}\n\\end\n`, 'data.txt': '12345' });
         const base = snapshots(sized);

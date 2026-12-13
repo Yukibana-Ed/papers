@@ -125,6 +125,32 @@ export function dumpFormat(engine: WebAssembly.Module, tree: Tree, program: stri
     return format.slice();
 }
 
+/** The job of a pass of the document whose main file is `root` (a path of the project), as `Latex` runs it: the
+ *  project at `/project`, the run in the main file's directory, the command line of the flavor's command. Anything
+ *  else that runs the document's own job (to read its state where a pass would be) takes it from here. */
+export function latexJob(settings: Pick<LatexSettings, 'flavor' | 'tree' | 'program' | 'format' | 'fontIndex' | 'time' | 'zone'>, root: string): JobSettings {
+    const slash = root.lastIndexOf('/');
+    const flavor = settings.flavor ?? 'pdflatex';
+    return {
+        tree: settings.tree,
+        root: ROOT,
+        cwd: slash < 0 ? ROOT : `${ROOT}/${root.slice(0, slash)}`,
+        args: [
+            settings.program,
+            `-fmt=${settings.format}`,
+            `-progname=${flavor}`,
+            '-interaction=nonstopmode',
+            '-synctex=-1',
+            '-no-shell-escape',
+            ...(flavor === 'xelatex' ? ['-no-pdf'] : []),
+            root.slice(slash + 1),
+        ],
+        env: environment(flavor, settings.program, settings.fontIndex),
+        time: settings.time,
+        zone: settings.zone,
+    };
+}
+
 export class Latex {
     readonly #settings: LatexSettings;
     readonly #now: () => number;
@@ -185,24 +211,7 @@ export class Latex {
             const slash = root.lastIndexOf('/');
             const name = root.slice(slash + 1);
             const flavor = this.#settings.flavor ?? 'pdflatex';
-            const job: JobSettings = {
-                tree: this.#settings.tree,
-                root: ROOT,
-                cwd: slash < 0 ? ROOT : `${ROOT}/${root.slice(0, slash)}`,
-                args: [
-                    this.#settings.program,
-                    `-fmt=${this.#settings.format}`,
-                    `-progname=${flavor}`,
-                    '-interaction=nonstopmode',
-                    '-synctex=-1',
-                    '-no-shell-escape',
-                    ...(flavor === 'xelatex' ? ['-no-pdf'] : []),
-                    name,
-                ],
-                env: environment(flavor, this.#settings.program, this.#settings.fontIndex),
-                time: this.#settings.time,
-                zone: this.#settings.zone,
-            };
+            const job = latexJob(this.#settings, root);
             this.#session = new Session({
                 module: this.#settings.engine,
                 job,

@@ -68,6 +68,11 @@ export function readable(message: string, excerpt?: string, unread: Readonly<Rec
     if (/^Missing } inserted\.?$/.test(m)) return { message: 'A } is missing' };
     if (/^Extra }, or forgotten \$\.?$/.test(m) || /^Too many }'s\.?$/.test(m)) return { message: 'An extra }' };
     if (/^LaTeX Error: Environment (\S+) undefined\.?$/.test(m)) return { message: m.replace(/^LaTeX Error: Environment (\S+) undefined\.?$/, 'Unknown environment $1') };
+    // The LaTeX server's words for the same two.
+    const command = /^(\\\S+) is (?:not defined here|undefined)$/.exec(m);
+    if (command) return { message: `Unknown command ${command[1] ?? ''}` };
+    const environment = /^environment (\S+) is undefined$/.exec(m);
+    if (environment) return { message: `Unknown environment ${environment[1] ?? ''}` };
     if (/^LaTeX Error: \\begin\{(\S+)\} on input line \d+ ended by \\end\{(\S+)\}\.?$/.test(m))
         return { message: m.replace(/^LaTeX Error: \\begin\{(\S+)\} on input line \d+ ended by \\end\{(\S+)\}\.?$/, '\\begin{$1} is closed by \\end{$2}') };
     const ref = /^Reference `([^']+)' on page \d+ undefined$/.exec(m);
@@ -89,8 +94,10 @@ function key(message: string): string {
 }
 
 /** One problem per (file, line, message): a build and a language server that report the same thing are shown once,
- *  with both as sources and the more precise range. Two reports also count as the same when they are errors on the same
- *  line and one message contains the other (a language server often words TeX's message slightly differently).
+ *  with both as sources and the more precise range. Two reports also count as the same when they read the same
+ *  (`readable`: the build's "Undefined control sequence" at `\x` and the LaTeX server's "\x is not defined here" are
+ *  both "Unknown command \x"), or when they are errors on the same line and one message contains the other (a language
+ *  server often words TeX's message slightly differently).
  *  Promises: ordered errors first, then warnings, then notes; within a severity by `order` of files, then line. */
 export function mergeProblems(
     reports: readonly { readonly source: ProblemSource; readonly items: readonly Reported[] }[],
@@ -108,7 +115,7 @@ export function mergeProblems(
             const same = out.find(p => {
                 if (p.file !== d.file || p.line !== d.line || p.severity !== severity) return false;
                 const pk = key(p.raw ?? p.message);
-                return pk === k || (severity === 'error' && (pk.includes(k) || k.includes(pk)));
+                return pk === k || p.message === message || (severity === 'error' && (pk.includes(k) || k.includes(pk)));
             });
             if (same) {
                 const i = out.indexOf(same);

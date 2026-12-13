@@ -34,13 +34,41 @@ export interface Rpc {
  *  text (an image), or a file gone. */
 export type FileChange = { readonly text: readonly [string, string] } | { readonly other: string } | { readonly gone: string };
 
-/** What the frame tells the worker. `project` starts the server (and starts it again for a new project); `main` is the
- *  file the engine compiles (null: the server's own choice); `rpc` is a message from the editor. */
+/** The key of a snapshot, as the server takes it (`core::SnapshotKey`): every file of the project the gate read, with
+ *  the text it read from the file's start and whether that is the whole file; the paths it was told are not there, and
+ *  those it was told are there without reading them. `id` names the snapshot. */
+export interface SnapshotKey {
+    readonly id: string;
+    readonly main: string;
+    readonly files: readonly (readonly [path: string, text: string, whole: boolean])[];
+    readonly absent: readonly string[];
+    readonly present: readonly string[];
+}
+
+/** A call the server asks for (`probes::Probe`), and what it did (`probes::Answer`). */
+export interface Probe {
+    readonly name: string;
+    readonly variant: string;
+    readonly call: string;
+}
+export interface Answer {
+    readonly name: string;
+    readonly variant: string;
+    readonly ok: boolean;
+    readonly defined: readonly string[];
+}
+
+/** What the worker is told. `project` starts the server (and starts it again for a new project); `main` is the file
+ *  the engine compiles (null: the server's own choice); `rpc` is a message from the editor; `snapshot` is the engine's
+ *  names at `\begin{document}` with their key (null: none, for another engine); `probed` answers the document probes
+ *  the server asked for in the snapshot of key `key` (`papers/probe`). */
 export type WorkerInput =
     | { readonly kind: 'project'; readonly texts: readonly (readonly [string, string])[]; readonly paths: readonly string[]; readonly main: string | null }
     | { readonly kind: 'files'; readonly changes: readonly FileChange[] }
     | { readonly kind: 'main'; readonly main: string | null }
-    | { readonly kind: 'rpc'; readonly message: Rpc };
+    | { readonly kind: 'rpc'; readonly message: Rpc }
+    | { readonly kind: 'snapshot'; readonly snapshot: { readonly dump: string; readonly key: SnapshotKey } | null }
+    | { readonly kind: 'probed'; readonly key: string; readonly answers: readonly Answer[] };
 
 /** Restarts after traps, at most, in the life of one `LatexServer`. */
 export const MAX_RESTARTS = 10;
@@ -97,6 +125,9 @@ export class LatexServer {
     readonly #texts = new Map<string, string>();
     readonly #paths = new Set<string>();
     #main: string | null = null;
+    /** The engine's snapshot and the answers of its probes, as the host last said: a new instance is told them too. */
+    #snapshot: { readonly dump: string; readonly key: SnapshotKey } | null = null;
+    #probed: { readonly key: string; readonly answers: readonly Answer[] } | null = null;
     #started = false;
     /** The editor's `initialize` parameters, once sent, and its open documents by URI. */
     #initialize: unknown = undefined;
@@ -174,6 +205,15 @@ export class LatexServer {
             case 'rpc':
                 this.#track(m.message);
                 this.#queue.push(m.message);
+                return;
+            case 'snapshot':
+                this.#snapshot = m.snapshot;
+                this.#probed = null;
+                if (this.#wasm !== null) this.#call('lsp_host', snapshotMessage(m.snapshot), []);
+                return;
+            case 'probed':
+                this.#probed = { key: m.key, answers: m.answers };
+                if (this.#wasm !== null) this.#call('lsp_host', { kind: 'Probed', key: m.key, answers: m.answers }, []);
                 return;
         }
     }
@@ -265,6 +305,9 @@ export class LatexServer {
         const failed = opened.find(m => m.method === 'window/logMessage' && field(m.params, 'type') === 1);
         if (failed !== undefined) return this.#stop(said(failed));
         this.#started = true;
+        if (this.#snapshot !== null) this.#call('lsp_host', snapshotMessage(this.#snapshot), []);
+        if (this.#probed !== null) this.#call('lsp_host', { kind: 'Probed', key: this.#probed.key, answers: this.#probed.answers }, []);
+        if (this.#wasm !== wasm) return;
         // The editor's state as one batch: its initialize (the editor's own while it waits in the queue, else again
         // with an id whose answer is not passed on), initialized, every open document as it is now, then the rest of
         // the queue. The queue's document notifications are in that state already.
@@ -341,6 +384,11 @@ export class LatexServer {
         for (const m of this.#queue.splice(0)) if (m.id !== undefined && m.method !== undefined) this.#post(failure(m.id, detail));
         this.#onStopped(detail);
     }
+}
+
+/** The host message of a snapshot (`HostMessage::Snapshot`); none is an empty one, which reports nothing. */
+function snapshotMessage(snapshot: { readonly dump: string; readonly key: SnapshotKey } | null): unknown {
+    return { kind: 'Snapshot', snapshot: snapshot?.dump ?? '', key: snapshot?.key ?? { id: '', main: '' } };
 }
 
 /** lsp.wasm's exports, from an instance of it. Throws when `instance` is not of lsp.wasm. */

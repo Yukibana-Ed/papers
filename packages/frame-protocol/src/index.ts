@@ -138,6 +138,12 @@ export type AppMessage =
  *  content, so they run on the content origin; the editor, on the app's, talks to them through the frame. */
 export type LanguageServer = 'tinymist' | 'latex';
 
+/** Why the LaTeX server holds back its problems: the preamble changed since the engine last read it, and it is being
+ *  read again (or the document never got to `\begin{document}`); the document is not built by our pdfTeX in this tab
+ *  (another engine, builds that start again each time, builds on the user's computer); or this device has too little
+ *  memory to run the engine beside the server. */
+export type CheckingPause = 'preamble' | 'engine' | 'device';
+
 /** A box in a window's viewport, in CSS pixels. */
 export interface ViewportRect {
     readonly left: number;
@@ -202,6 +208,9 @@ export type FrameMessage =
     /** A JSON-RPC message from `server`: a response, a notification, or a request of its own for the editor. */
     | { readonly type: 'lsp'; readonly server: LanguageServer; readonly message: unknown }
     | { readonly type: 'lsp-status'; readonly server: LanguageServer; readonly status: 'starting' | 'ready' | 'failed'; readonly detail?: string }
+    /** Whether the LaTeX server's problems are held back (`paused`, and why), or reported (null); sent when that
+     *  changes, and null while the LaTeX server is not running. */
+    | { readonly type: 'checking'; readonly paused: CheckingPause | null }
     /** The answer to `view`: what the file was shown as, or null when it is neither a PDF nor an image the browser
      *  reads (nothing is shown then). */
     | { readonly type: 'viewed'; readonly kind: 'pdf' | 'image' | null };
@@ -442,6 +451,8 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
             return oneOf(x['server'], 'tinymist', 'latex') && 'message' in x;
         case 'lsp-status':
             return oneOf(x['server'], 'tinymist', 'latex') && oneOf(x['status'], 'starting', 'ready', 'failed') && (x['detail'] === undefined || isString(x['detail']));
+        case 'checking':
+            return x['paused'] === null || oneOf(x['paused'], 'preamble', 'engine', 'device');
         default:
             return false;
     }

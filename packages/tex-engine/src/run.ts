@@ -42,8 +42,9 @@ interface FileSeen {
     readonly whole: boolean;
 }
 
-/** What a run was told about a path of the project, other than a file's bytes. */
-type Observation =
+/** What a run was told about a path of the project, other than a file's bytes: that nothing is there, what is there,
+ *  what is there and its length, a directory's entries (each `name\tkind`, a line each, sorted). */
+export type Observation =
     | readonly ['absent', path: string]
     | readonly ['kind', path: string, kind: Kind]
     | readonly ['stat', path: string, kind: Kind, size: number]
@@ -711,6 +712,25 @@ export class Run {
         return Run.fits({ run: this, files: this.#files, observations: this.#observations.length }, project);
     }
 
+    /** What the run of `snapshot` had observed of its project before it: a project fits the snapshot (`fits`) exactly
+     *  when it holds these files with these bytes (from the start, or whole) and answers these observations alike. */
+    static observed(snapshot: Snapshot): Observed {
+        const run = snapshot.run;
+        const rel = (path: string): string => relative(run.job, path) ?? path;
+        const files = new Map<string, { bytes: Uint8Array; whole: boolean }>();
+        for (const [path, seen] of snapshot.files) {
+            const whole = seen.whole || seen.end || seen.length;
+            files.set(rel(path), { bytes: whole ? seen.data : seen.data.subarray(0, seen.read), whole });
+        }
+        const paths = run.#observations.slice(0, snapshot.observations).map((o): Observation => {
+            if (o[0] === 'absent') return ['absent', rel(o[1])];
+            if (o[0] === 'kind') return ['kind', rel(o[1]), o[2]];
+            if (o[0] === 'stat') return ['stat', rel(o[1]), o[2], o[3]];
+            return ['list', rel(o[1]), o[2]];
+        });
+        return { files, paths };
+    }
+
     /** Whether everything this run had observed of the project before `snapshot` is the same in `project`. */
     static fits(snapshot: Pick<Snapshot, 'run' | 'files' | 'observations'>, project: Project, memo: FitMemo = new FitMemo()): boolean {
         const run = snapshot.run;
@@ -735,6 +755,15 @@ export class Run {
         }
         return true;
     }
+}
+
+/** What a run had observed of its project before one of its snapshots (`Run.observed`), by path in the project. */
+export interface Observed {
+    /** Each file the run opened: the bytes it read from the file's start, and whether every byte of the file counts
+     *  (`whole`: the run saw the file end, asked for its length, or read it out of order). */
+    readonly files: ReadonlyMap<string, { readonly bytes: Uint8Array; readonly whole: boolean }>;
+    /** What the run was told of the other paths it asked about, in order. */
+    readonly paths: readonly Observation[];
 }
 
 /** What `Run.fits` has worked out for one project, to be shared between the snapshots asked about. */

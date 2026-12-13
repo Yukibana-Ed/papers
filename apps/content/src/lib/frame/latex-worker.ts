@@ -1,12 +1,13 @@
 /// <reference lib="webworker" />
 import { Latex, RemoteTree, treeWith, type Flavor, type Project, type Tree } from '@yukibana/papers-tex-engine';
 import type { FileContents } from '@yukibana/papers-frame-protocol';
-import { FORMAT_FILE, FORMAT_PATH, pdftexUrl, TL_FILE_PATH, TL_FILE_TIME } from '#lib/pdftex-assets.ts';
+import { FORMAT_FILE, pdftexUrl, TL_FILE_PATH } from '#lib/pdftex-assets.ts';
 import { FONT_INDEX_FILE, FONT_INDEX_PATH, XE_FORMAT_FILE, XE_FORMAT_PATH, xetexUrl } from '#lib/xetex-assets.ts';
 import { FONT_NAMES_FILE, FONT_NAMES_PATH, LUA_FORMAT_FILE, LUA_FORMAT_PATH, LUAOTFLOAD_CONF, LUAOTFLOAD_CONF_PATH, luatexUrl } from '#lib/luatex-assets.ts';
 import recorded from '#lib/tl-follows.json' with { type: 'json' };
 import type { FromLatexWorker, ToLatexWorker } from './latex-messages.ts';
 import { aheadFor, type Follows } from './tl-ahead.ts';
+import { compile, download, fetchTexLive, PDFLATEX_FORMAT, program, ROOT, texLive } from './tex-live.ts';
 
 /** Our pdfTeX, LuaTeX and XeTeX in a worker of the content frame, keeping the project's LaTeX document built: after
  *  each change, the passes go on from the last snapshot the change did not reach (packages/tex-engine), and each
@@ -21,8 +22,6 @@ import { aheadFor, type Follows } from './tl-ahead.ts';
 
 declare const self: DedicatedWorkerGlobalScope;
 
-/** Where the engine has TeX Live. */
-const ROOT = '/texlive';
 /** Milliseconds the engine works before the worker looks for a newer message. */
 const SLICE_MS = 40;
 
@@ -32,41 +31,21 @@ function post(message: FromLatexWorker, transfer: Transferable[] = []): void {
     self.postMessage(message, transfer);
 }
 
-async function download(url: string): Promise<Uint8Array> {
-    const r = await fetch(url);
-    if (!r.ok) throw new Error(`${url.slice(url.lastIndexOf('/') + 1)}: HTTP ${r.status}`);
-    return new Uint8Array(await r.arrayBuffer());
-}
-
-async function compile(url: string): Promise<WebAssembly.Module> {
-    const r = await fetch(url);
-    const file = url.slice(url.lastIndexOf('/') + 1, url.indexOf('?') < 0 ? url.length : url.indexOf('?'));
-    if (!r.ok) throw new Error(`${file}: HTTP ${r.status}`);
-    return WebAssembly.compileStreaming(r);
-}
-
-/** The file TeX Live has at `path`, fetched now. Throws when the store does not answer with it. */
+/** The file TeX Live has at `path`, fetched now: what came ahead, else a request of its own. */
 function fetchNow(path: string): Uint8Array {
     const rel = path.slice(ROOT.length + 1);
     const early = came.get(rel);
     if (early !== undefined) return early;
-    const request = new XMLHttpRequest();
-    request.open('GET', `${TL_FILE_PATH}${rel.split('/').map(encodeURIComponent).join('/')}`, false);
-    request.responseType = 'arraybuffer';
-    request.send();
-    const body: unknown = request.response;
-    if (request.status !== 200 || !(body instanceof ArrayBuffer)) throw new Error(`TeX Live's ${rel}: HTTP ${request.status}`);
+    const bytes = fetchTexLive(rel);
     // Only a file that came is worth fetching ahead next time.
     fetchedNow.add(rel);
-    return new Uint8Array(body);
+    return bytes;
 }
 
 const FOLLOWS: Follows = recorded;
 /** The TeX Live files fetched one at a time (`fetchNow`), from TeX Live's root: the app keeps them for a first build
  *  elsewhere to fetch ahead. */
 const fetchedNow = new Set<string>();
-/** pdfTeX's map of fonts to their files, from TeX Live's root. */
-const FONT_MAP = 'texmf-var/fonts/map/pdftex/updmap/pdftex.map';
 /** How many requests for files ahead are in flight at most. */
 const AHEAD_AT_ONCE = 32;
 
@@ -142,30 +121,7 @@ interface Engine {
 }
 
 async function load(): Promise<Engine> {
-    const [bibtex, dist, variable, cnf, map] = await Promise.all([
-        compile(pdftexUrl('bibtex8.wasm')),
-        download(`${TL_FILE_PATH}texmf-dist/ls-R`),
-        download(`${TL_FILE_PATH}texmf-var/ls-R`),
-        download(`${TL_FILE_PATH}texmf-dist/web2c/texmf.cnf`),
-        // Every document with a page of text reads the fonts' map.
-        download(`${TL_FILE_PATH}${FONT_MAP}`),
-    ]);
-    const tree = new RemoteTree(
-        new Map([
-            // Where an installation has its programs: kpathsea finds TeX Live from there.
-            [`${ROOT}/bin/x86_64-linux/pdftex`, new Uint8Array(0)],
-            [`${ROOT}/bin/x86_64-linux/bibtex8`, new Uint8Array(0)],
-            [`${ROOT}/bin/x86_64-linux/luahbtex`, new Uint8Array(0)],
-            [`${ROOT}/bin/x86_64-linux/xetex`, new Uint8Array(0)],
-            [`${ROOT}/bin/x86_64-linux/xdvipdfmx`, new Uint8Array(0)],
-            [`${ROOT}/texmf-dist/ls-R`, dist],
-            [`${ROOT}/texmf-var/ls-R`, variable],
-            [`${ROOT}/texmf-dist/web2c/texmf.cnf`, cnf],
-            [`${ROOT}/${FONT_MAP}`, map],
-        ]),
-        fetchNow,
-        { time: TL_FILE_TIME },
-    );
+    const [bibtex, tree] = await Promise.all([compile(pdftexUrl('bibtex8.wasm')), texLive(fetchNow)]);
     return { bibtex, tree };
 }
 
@@ -185,13 +141,7 @@ interface Flavored {
 async function fetchFlavor(flavor: Flavor, tree: RemoteTree): Promise<Flavored> {
     if (flavor === 'pdflatex') {
         const [engine, format] = await Promise.all([compile(pdftexUrl('pdftex.wasm')), download(pdftexUrl(FORMAT_FILE))]);
-        return {
-            engine,
-            tree: treeWith(tree, new Map([[`${ROOT}/${FORMAT_PATH}`, format]])),
-            program: `${ROOT}/bin/x86_64-linux/pdftex`,
-            format: `${ROOT}/${FORMAT_PATH}`,
-            cache: new Map(),
-        };
+        return { engine, tree: treeWith(tree, new Map([[PDFLATEX_FORMAT, format]])), program: program('pdftex'), format: PDFLATEX_FORMAT, cache: new Map() };
     }
     if (flavor === 'xelatex') {
         const [engine, xdvipdfmx, format, index] = await Promise.all([
@@ -210,7 +160,7 @@ async function fetchFlavor(flavor: Flavor, tree: RemoteTree): Promise<Flavored> 
                     [`${ROOT}/${FONT_INDEX_PATH}`, index],
                 ]),
             ),
-            program: `${ROOT}/bin/x86_64-linux/xetex`,
+            program: program('xetex'),
             format: `${ROOT}/${XE_FORMAT_PATH}`,
             fontIndex: `${ROOT}/${FONT_INDEX_PATH}`,
             cache: new Map(),
@@ -220,7 +170,7 @@ async function fetchFlavor(flavor: Flavor, tree: RemoteTree): Promise<Flavored> 
     return {
         engine,
         tree: treeWith(tree, new Map([[`${ROOT}/${LUA_FORMAT_PATH}`, format]])),
-        program: `${ROOT}/bin/x86_64-linux/luahbtex`,
+        program: program('luahbtex'),
         format: `${ROOT}/${LUA_FORMAT_PATH}`,
         cache: new Map([
             [FONT_NAMES_PATH, names],

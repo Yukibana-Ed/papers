@@ -46,6 +46,8 @@ describe('guards', () => {
         expect(isAppMessage({ type: 'lsp-start', server: 'latex' })).toBe(true);
         expect(isAppMessage({ type: 'lsp', server: 'latex', message: { id: 1 } })).toBe(true);
         expect(isFrameMessage({ type: 'lsp-status', server: 'latex', status: 'ready' })).toBe(true);
+        expect(isFrameMessage({ type: 'checking', paused: 'preamble' })).toBe(true);
+        expect(isFrameMessage({ type: 'checking', paused: null })).toBe(true);
         for (const mode of ['follow', 'jump', 'stay']) expect(isAppMessage({ type: 'reveal', at: { file: 'a.tex', line: 1 }, mode })).toBe(true);
         expect(isAppMessage({ type: 'reveal', at: { file: 'a.tex', line: 1 }, mode: 'leap' })).toBe(false);
         expect(isAppMessage({ type: 'lsp-stop', server: 'tinymist' })).toBe(true);
@@ -75,6 +77,8 @@ describe('guards', () => {
         expect(isFrameMessage({ type: 'zoomed', zoom: Number.NaN })).toBe(false);
         expect(isFrameMessage({ type: 'key', key: 'k', code: 'KeyK', ctrl: 'yes', shift: false, alt: false })).toBe(false);
         expect(isFrameMessage({ type: 'lsp-status', server: 'texlab', status: 'ready' })).toBe(false);
+        expect(isFrameMessage({ type: 'checking', paused: 'later' })).toBe(false);
+        expect(isFrameMessage({ type: 'checking' })).toBe(false);
         expect(isAppMessage({ type: 'built' })).toBe(false);
         expect(isAppMessage({ type: 'lsp-stop', server: 'texlab' })).toBe(false);
         expect(isAppMessage({ type: 'root', root: 'a.tex', engine: 'troff' })).toBe(false);

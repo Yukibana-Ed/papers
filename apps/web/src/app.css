@@ -1664,6 +1664,15 @@ input.picker {
 .pv-count:hover {
     background: var(--yk-sunken);
 }
+.pv-checking {
+    display: inline-flex;
+    align-items: center;
+    margin: 5px 2px;
+    padding: 0 7px;
+    color: var(--yk-soft);
+    font-size: var(--yk-font-size-xs);
+    white-space: nowrap;
+}
 .sev-error {
     color: var(--yk-danger);
 }

@@ -3,7 +3,7 @@
     import { commandFor } from './commands.ts';
     import { keepInView, under } from '#lib/ui/place.ts';
     import { chooseTheme, readTheme } from '@yukibana/design/theme';
-    import type { FrameMessage, LanguageServer, SourceLines, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
+    import type { CheckingPause, FrameMessage, LanguageServer, SourceLines, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
     import { anchorOf } from '#lib/comments/lines-anchor.ts';
     import { onDestroy, onMount, untrack } from 'svelte';
     import type * as Y from 'yjs';
@@ -197,6 +197,12 @@
         ['tinymist', 'Typst language server'],
     ];
     let lspStarts = $state(0);
+    /** Why the paper's commands are not checked now, in a writer's words. */
+    const CHECKING_PAUSED: Readonly<Record<CheckingPause, string>> = {
+        preamble: 'resumes once the preamble is read',
+        engine: 'only for pdfLaTeX with Incremental builds',
+        device: 'this device has too little memory',
+    };
 
     /** Starts `server` in the frame and its client here. The status shown is the client's, told by the frame when the
      *  server fails (missing files, a crash), and "the preview frame cannot be reached" when the frame never said a word. */
@@ -701,6 +707,9 @@
                 <button type="button" class="pv-count sev-warning" onclick={() => (s.panel = 'problems')} {...tip('Problems', 'Ctrl+Shift+Y', `${s.problemCounts.warning} ${s.problemCounts.warning === 1 ? 'warning' : 'warnings'}`)}>
                     <Icon name="warning" size={13} />{s.problemCounts.warning}
                 </button>
+            {/if}
+            {#if s.checking !== null}
+                <span class="pv-checking" role="status" data-checking={s.checking} {...tip('Checking paused', null, CHECKING_PAUSED[s.checking])}>Checking paused</span>
             {/if}
     {/if}
 {/snippet}

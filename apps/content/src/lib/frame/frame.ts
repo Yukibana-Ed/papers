@@ -1,4 +1,4 @@
-import type { AppMessage, ServiceFailure, Engine, FileContents, LanguageServer } from '@yukibana/papers-frame-protocol';
+import type { AppMessage, CheckingPause, ServiceFailure, Engine, FileContents, LanguageServer } from '@yukibana/papers-frame-protocol';
 import { syncTexMap, textMap } from '#lib/sourcemap.ts';
 import { parseSynctex } from '@yukibana/papers-tex';
 import { parseTexLog } from '#lib/texlog.ts';
@@ -13,7 +13,12 @@ import { TypstEngine } from './typst-engine.ts';
 import { spansMap } from '#lib/typst-spans.ts';
 import { Viewer } from './viewer.ts';
 import { MarkdownView } from '#lib/markdown/view.ts';
-import { isServerText, type FileChange, type WorkerInput } from '#lib/lsp/latex-lsp.ts';
+import { field, isServerText, type FileChange, type WorkerInput } from '#lib/lsp/latex-lsp.ts';
+import type { Probes } from '#lib/lsp/latex-lsp-worker.ts';
+import type { FromProbeWorker, ToProbeWorker } from '#lib/lsp/probe-messages.ts';
+
+/** How often the frame looks whether the probe worker's engine is late (`beat`), in milliseconds. */
+const WATCH_MS = 100;
 
 /** How long the frame waits after the last change before building. */
 const DEBOUNCE_MS = 300;
@@ -50,6 +55,16 @@ export class Frame {
     #again = false;
     #started = false;
     #builder: 'browser' | 'external' = 'browser';
+    /** The LaTeX server's engine side (latex-probe-worker.ts), while the document is built by our pdfTeX here and the
+     *  tab is seen: the worker, the word its engine says when it must be back by, and whether it has sent a snapshot. */
+    #probe: { readonly worker: Worker; readonly beat: Float64Array; readonly watch: number; gated: boolean } | null = null;
+    /** The probe worker was ended before it sent a snapshot: none is started again until the project changes. */
+    #probeHung = false;
+    /** The probe worker cannot run in this browser (its files, or our pdfTeX's layout, are missing). */
+    #probeUnavailable = false;
+    /** Whether the LaTeX server reports (`papers/checking`), and what the app was told last. */
+    #serverChecking = false;
+    #checking: CheckingPause | null | undefined = undefined;
 
     /** Precondition: `scroller` and `markdown` are empty elements that scroll vertically, `markdown` hidden; `appOrigin`
      *  is the app's origin. */
@@ -79,6 +94,7 @@ export class Frame {
             },
         );
         window.addEventListener('keydown', this.#onKey, true);
+        document.addEventListener('visibilitychange', this.#onVisibility);
     }
 
     #handle(m: AppMessage): void {
@@ -93,6 +109,10 @@ export class Frame {
                 this.#toLatexServer(this.#latexProject());
                 this.#schedule(0);
                 void this.#showKept(m.key, m.root);
+                // Another project: another probe worker.
+                this.#probeHung = false;
+                this.#stopProbe();
+                this.#checkingChanged();
                 return;
             case 'files':
                 for (const c of m.changes) {
@@ -105,12 +125,17 @@ export class Frame {
                 );
                 this.#toLatexServer({ kind: 'files', changes: m.changes.map(c => latexChange(c.path, c.contents)) });
                 this.#schedule(this.#incrementally() ? INCREMENTAL_DEBOUNCE_MS : DEBOUNCE_MS);
+                this.#probeHung = false;
+                this.#toProbe({ type: 'files', changes: m.changes.map(c => [c.path, c.contents]), root: this.#root ?? '' });
+                this.#checkingChanged();
                 return;
             case 'root':
                 this.#root = m.root;
                 this.#engineName = m.engine;
                 this.#toLatexServer({ kind: 'main', main: latexMain(m.root) });
                 this.#schedule(0);
+                this.#toProbe({ type: 'files', changes: [], root: m.root });
+                this.#checkingChanged();
                 return;
             case 'reveal':
                 if (this.#markdown.file !== null) this.#markdown.reveal(m.at, m.mode);
@@ -145,6 +170,7 @@ export class Frame {
                 this.#builder = m.builder;
                 if (m.builder === 'browser') this.#schedule(0);
                 else clearTimeout(this.#timer);
+                this.#checkingChanged();
                 return;
             case 'incremental':
                 if (m.on === this.#incrementalOn) return;
@@ -152,6 +178,7 @@ export class Frame {
                 // What the engine held is given back at once.
                 if (!m.on) this.#incremental.close();
                 this.#schedule(0);
+                this.#checkingChanged();
                 return;
             case 'output':
                 void this.#showOutput(m);
@@ -169,6 +196,8 @@ export class Frame {
                 this.#incremental = new IncrementalTex();
                 this.#typst = new TypstEngine();
                 this.#schedule(0);
+                this.#probeUnavailable = false;
+                this.#checkingChanged();
                 return;
             case 'print':
                 void this.#viewer.print();
@@ -184,6 +213,8 @@ export class Frame {
             case 'lsp-stop':
                 this.#servers.get(m.server)?.terminate();
                 this.#servers.delete(m.server);
+                if (m.server === 'latex') this.#stopProbe();
+                this.#checkingChanged();
                 return;
         }
     }
@@ -348,13 +379,109 @@ export class Frame {
             }
             if (typeof data === 'object' && data !== null && 'failed' in data)
                 return this.#bridge.send({ type: 'lsp-status', server, status: 'failed', detail: String(data.failed) });
+            if (field(data, 'method') === 'papers/checking') {
+                this.#serverChecking = field(field(data, 'params'), 'on') === true;
+                return this.#checkingChanged();
+            }
             this.#bridge.send({ type: 'lsp', server, message: data });
         });
         // A worker that cannot load or throws: the server crashed, and says so instead of leaving the editor waiting.
         worker.addEventListener('error', e => this.#bridge.send({ type: 'lsp-status', server, status: 'failed', detail: `crashed: ${e.message || 'the worker failed'}` }));
         worker.addEventListener('messageerror', () => this.#bridge.send({ type: 'lsp-status', server, status: 'failed', detail: 'crashed: a message could not be read' }));
         this.#servers.set(server, worker);
-        if (server === 'latex') this.#toLatexServer(this.#latexProject());
+        if (server === 'latex') {
+            this.#toLatexServer(this.#latexProject());
+            // The probe worker's port was to the worker before.
+            this.#stopProbe();
+            this.#serverChecking = false;
+            this.#checkingChanged();
+        }
+    }
+
+    /** Why the LaTeX server's problems are held back, or null when they are not (or no LaTeX server runs). They are
+     *  reported only for a document built by our pdfTeX in this tab, on a device that can run it beside the server, and
+     *  only while the server's snapshot is of the document's preamble as it is. */
+    #checkingPause(): CheckingPause | null {
+        if (!this.#servers.has('latex')) return null;
+        if (this.#builder !== 'browser' || this.#engineName !== 'pdflatex' || !this.#incrementally() || this.#probeUnavailable) return 'engine';
+        // Chromium says how much memory the device has, rounded down to 0.25, 0.5, 1, 2, 4 or 8 GiB.
+        const memory = (navigator as Navigator & { readonly deviceMemory?: number }).deviceMemory;
+        if ((memory !== undefined && memory < 4) || typeof SharedArrayBuffer === 'undefined') return 'device';
+        return this.#serverChecking ? null : 'preamble';
+    }
+
+    /** Tells the app why checking is paused when that changed, and starts or stops the probe worker to match: it runs
+     *  while the document can be checked and the tab is seen. A snapshot of our pdfTeX is dropped for another engine. */
+    #checkingChanged(): void {
+        const pause = this.#checkingPause();
+        if (pause === 'engine' && this.#checking !== 'engine' && this.#servers.has('latex')) this.#toLatexServer({ kind: 'snapshot', snapshot: null });
+        if (pause !== this.#checking) {
+            this.#checking = pause;
+            this.#bridge.send({ type: 'checking', paused: pause });
+        }
+        const wanted = this.#servers.has('latex') && pause !== 'engine' && pause !== 'device' && document.visibilityState === 'visible' && !this.#probeHung;
+        if (wanted && this.#probe === null) this.#startProbe(false);
+        else if (!wanted) this.#stopProbe();
+    }
+
+    #onVisibility = (): void => this.#checkingChanged();
+
+    /** Starts a probe worker, connected to the LaTeX server's worker; `hung`: the one before was ended in a probe. */
+    #startProbe(hung: boolean): void {
+        const server = this.#servers.get('latex');
+        if (server === undefined || this.#root === null) return;
+        const worker = new Worker(new URL('../lsp/latex-probe-worker.ts', import.meta.url), { type: 'module', name: 'latex-probe' });
+        const channel = new MessageChannel();
+        const probes: Probes = { kind: 'probes', port: channel.port1, hung };
+        server.postMessage(probes, [channel.port1]);
+        const shared = new SharedArrayBuffer(8);
+        const start: ToProbeWorker = { type: 'start', port: channel.port2, beat: shared };
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker takes no target origin
+        worker.postMessage(start, [channel.port2]);
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker takes no target origin
+        worker.postMessage(this.#probeFiles());
+        const beat = new Float64Array(shared);
+        const probe = { worker, beat, watch: window.setInterval(() => this.#watchProbe(), WATCH_MS), gated: false };
+        worker.addEventListener('message', (e: MessageEvent<FromProbeWorker>) => {
+            if (e.data.type === 'gated') probe.gated = true;
+            else {
+                this.#probeUnavailable = true;
+                this.#checkingChanged();
+            }
+        });
+        this.#probe = probe;
+    }
+
+    /** Ends a probe worker whose engine is late: one stuck in a probe is followed by another, which goes on with the
+     *  probes after that one; one stuck before its first snapshot is not, until the project changes. */
+    #watchProbe(): void {
+        const probe = this.#probe;
+        if (probe === null) return;
+        const by = probe.beat[0] ?? 0;
+        if (by === 0 || Date.now() <= by) return;
+        this.#stopProbe();
+        if (!probe.gated) {
+            this.#probeHung = true;
+            return;
+        }
+        this.#startProbe(true);
+    }
+
+    #stopProbe(): void {
+        if (this.#probe === null) return;
+        clearInterval(this.#probe.watch);
+        this.#probe.worker.terminate();
+        this.#probe = null;
+    }
+
+    /** The whole project and its main file, for a probe worker that starts. */
+    #probeFiles(): ToProbeWorker {
+        return { type: 'files', changes: [...this.#files], root: this.#root ?? '' };
+    }
+
+    #toProbe(m: ToProbeWorker): void {
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- a worker takes no target origin
+        this.#probe?.worker.postMessage(m);
     }
 
     /** The project as the LaTeX server takes it: the texts it reads, every other path, and the file the engine compiles
@@ -426,6 +553,8 @@ export class Frame {
 
     dispose(): void {
         for (const w of this.#servers.values()) w.terminate();
+        this.#stopProbe();
+        document.removeEventListener('visibilitychange', this.#onVisibility);
         this.#incremental.close();
         window.removeEventListener('keydown', this.#onKey, true);
         this.#bridge.dispose();

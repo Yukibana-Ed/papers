@@ -247,6 +247,26 @@ export class PdftexNames {
         return this.type(p) === this.#layout.maxCommand + 1;
     }
 
+    /** The hash entry of the control sequence `name` (with letters only, or any name made with `\csname`), or -1 when
+     *  the engine never met it: an entry stays once made, whatever the name means later. */
+    entry(name: string): number {
+        const bytes = new TextEncoder().encode(name);
+        if (bytes.length === 0) return -1;
+        let h = bytes[0] ?? 0;
+        for (let k = 1; k < bytes.length; k++) h = (h + h + (bytes[k] ?? 0)) % this.#layout.hashPrime;
+        for (let p = HASH_BASE + h, steps = 0; p > 0 && steps < 1_000_000; p = this.#next(p), steps++) {
+            const t = this.#text(p);
+            if (t > 0 && equal(this.#string(t), bytes)) return p;
+        }
+        return -1;
+    }
+
+    /** Whether the control sequence `name` is defined now. */
+    defines(name: string): boolean {
+        const p = this.entry(name);
+        return p >= 0 && !this.undefined(p);
+    }
+
     /** The name of hash entry `p` when it is one, that is when its name's chain leads to it; else null. */
     nameAt(p: number): string | null {
         const t = this.#text(p);
@@ -336,6 +356,12 @@ export class PdftexNames {
         const bytes = Uint8Array.from(s, c => c.charCodeAt(0) & 255);
         return { meaning: utf8.decode(bytes.subarray(0, MEANING_CUT)), isProtected };
     }
+}
+
+function equal(a: Uint8Array, b: Uint8Array): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
 }
 
 function latin1(bytes: Uint8Array): string {
