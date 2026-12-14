@@ -382,6 +382,16 @@ pub fn parse_toml(text: &str) -> Result<Contract, String> {
     Ok(c)
 }
 
+/// `c` with the kernel's conditionals as the package data has them: `\iffalse` and `\iftrue` open
+/// one, `\fi` closes it (a TOML contract cannot say so).
+#[cfg(test)]
+pub fn with_conditionals(mut c: Contract) -> Contract {
+    for (name, cond) in [("iffalse", 1), ("iftrue", 1), ("else", 0), ("fi", -1)] {
+        c.cmds.insert(name.to_string(), Cmd { sig: Some(crate::sig::Signature::mandatory(0)), more: false, purity: Purity::Pure, only_in: vec![], cond });
+    }
+    c
+}
+
 #[cfg(test)]
 mod tests {
     /// Every hand contract reads: eval and adv only print one that does not, and drop it.

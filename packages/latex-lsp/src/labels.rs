@@ -21,7 +21,6 @@ pub struct Label {
     pub title: String,
     /// The name is built by macros (`eq:\thesection`): its value is not known from the source.
     pub built: bool,
-    pub sure: bool,
 }
 
 /// Environments that number nothing themselves: a label in them belongs to an outer one.
@@ -171,7 +170,7 @@ pub fn labels(files: &[(String, String)], marks: &[Mark]) -> Vec<Label> {
                     }
                     None => heading.clone().unwrap_or_default(),
                 };
-                out.push(Label { name: m.name.clone(), file: m.file, span: m.span.clone(), order: i, kind, title, built: crate::names::built(&m.name), sure: m.sure });
+                out.push(Label { name: m.name.clone(), file: m.file, span: m.span.clone(), order: i, kind, title, built: crate::names::built(&m.name) });
             }
             _ => {}
         }

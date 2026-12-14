@@ -38,8 +38,6 @@ args = "o"
 args = "o"
 [env.equation]
 args = ""
-[env.document]
-args = ""
 "#;
 
 pub(super) fn contracts() -> Value {
@@ -53,7 +51,7 @@ pub(super) fn contracts() -> Value {
             _ => unreachable!(),
         }
     };
-    let cs: Vec<crate::contract::Contract> = ["latex", "amsmath", "hyperref", "cleveref", "varioref"].iter().map(|n| crate::contract::parse_toml(&read(n)).unwrap()).collect();
+    let cs: Vec<crate::contract::Contract> = ["latex", "amsmath", "hyperref", "cleveref", "varioref"].iter().map(|n| crate::contract::parse_toml(&read(n)).unwrap()).map(|c| if c.name == "latex" { crate::contract::with_conditionals(c) } else { c }).collect();
     serde_json::to_value(cs).unwrap()
 }
 
@@ -92,39 +90,13 @@ pub(super) fn files_with(main: &str, setup: &str) -> Value {
     json!([["main.tex", main], ["sections/setup.tex", setup], ["chapters/results.tex", RESULTS], ["old/setup.tex", "\\label{fig:a}\\ref{sec:intro}\n"]])
 }
 
-/// The engine's names at `\\begin{document}`: every contract's, the document's own, and a few of
-/// packages without contracts (tcolorbox, xr).
-pub(super) fn snapshot(files: &Value) -> String {
-    let mut names: Vec<String> = ["tcbset", "tcolorbox", "endtcolorbox", "externaldocument", "relax", "par", "centering", "endfigure", "endtable", "endequation", "enddocument"].iter().map(|s| s.to_string()).collect();
-    for c in contracts().as_array().unwrap() {
-        names.extend(c["cmds"].as_object().unwrap().keys().cloned());
-        for e in c["envs"].as_object().unwrap().keys() {
-            names.push(e.clone());
-            names.push(format!("end{e}"));
-        }
-    }
-    for f in files.as_array().unwrap() {
-        let t = f[1].as_str().unwrap();
-        for part in t.split("\\newcommand{\\").skip(1).chain(t.split("\\def\\").skip(1)) {
-            names.push(part.chars().take_while(|c| c.is_ascii_alphabetic()).collect());
-        }
-        for part in t.split("\\newtheorem{").skip(1) {
-            let n: String = part.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
-            names.push(format!("end{n}"));
-            names.push(n);
-        }
-    }
-    names.iter().map(|n| json!({"n": n, "c": if n == "relax" || n == "par" { "relax" } else { "call" }, "p": false, "m": "macro:->x"}).to_string()).collect::<Vec<_>>().join("\n")
-}
-
 pub(super) fn server_with(files: Value) -> Server {
     server_at(files, "file:///w")
 }
 
 /// A server for `files` whose workspace folder is `root`.
 pub(super) fn server_at(files: Value, root: &str) -> Server {
-    let snap = snapshot(&files);
-    let mut srv = test_server(json!({"files": files, "main": "main.tex", "contracts": contracts(), "snapshot": snap}));
+    let mut srv = test_server(json!({"files": files, "main": "main.tex", "contracts": contracts()}));
     srv.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": root, "capabilities": {
         "workspace": {"workspaceEdit": {"documentChanges": true, "changeAnnotationSupport": {}}},
         "textDocument": {"completion": {"completionItem": {"snippetSupport": true}}}}}}));
@@ -168,23 +140,6 @@ fn labels_of(items: &[Value]) -> Vec<String> {
 /// (file, start line, start character) of each location.
 pub(super) fn places(r: &Value) -> Vec<(String, u64, u64)> {
     let mut v: Vec<_> = r.as_array().into_iter().flatten().map(|l| (l["uri"].as_str().unwrap().trim_start_matches("file:///w/").to_string(), l["range"]["start"]["line"].as_u64().unwrap(), l["range"]["start"]["character"].as_u64().unwrap())).collect();
-    v.sort();
-    v
-}
-
-pub(super) fn diagnostics(srv: &mut Server) -> Vec<(String, String)> {
-    srv.published.clear();
-    srv.publish();
-    let out = std::mem::take(&mut srv.out);
-    let mut v = vec![];
-    for m in out.iter().filter(|m| m["method"] == "textDocument/publishDiagnostics") {
-        let f = m["params"]["uri"].as_str().unwrap().trim_start_matches("file:///w/").to_string();
-        for d in m["params"]["diagnostics"].as_array().unwrap() {
-            if d["severity"] == 2 && d["message"].as_str().unwrap().contains('`') {
-                v.push((f.clone(), d["message"].as_str().unwrap().to_string()));
-            }
-        }
-    }
     v.sort();
     v
 }
@@ -253,69 +208,6 @@ fn hovers_with_the_caption() {
     let v = h["contents"]["value"].as_str().unwrap();
     assert!(v.contains("Main results") && v.contains("Table"), "{v}");
     assert!(!v.contains("Table 1"), "no number from the source alone: {v}");
-}
-
-#[test]
-fn reports_duplicates_on_both_sites_and_not_macro_bodies() {
-    let main = MAIN.replace("\\begin{equation}", "\\label{fig:b}\\begin{equation}").replace("\\newcommand{\\method}", "\\newcommand{\\mklabel}[1]{\\label{#1}}\\newcommand{\\method}");
-    let mut srv = server_with(files_with(&main, SETUP));
-    let d = diagnostics(&mut srv);
-    assert!(d.contains(&("main.tex".into(), "Label `fig:b' multiply defined".into())), "{d:?}");
-    assert!(d.contains(&("sections/setup.tex".into(), "Label `fig:b' multiply defined".into())), "{d:?}");
-    assert_eq!(d.iter().filter(|x| x.1.contains("multiply")).count(), 2);
-}
-
-#[test]
-fn reports_duplicates_only_where_each_label_runs_once() {
-    let dups = |pre: &str, body: &str| {
-        let main = MAIN.replace("\\begin{document}", &format!("{pre}\\begin{{document}}")).replace("\nX\n", &format!("\n{body}\n"));
-        let mut srv = server_with(files_with(&main, SETUP));
-        diagnostics(&mut srv).iter().filter(|d| d.1.contains("`d1' multiply")).count()
-    };
-    // Bodies that may be dropped or stored: unsure.
-    assert_eq!(dups("\\newenvironment{hide}{\\setbox0\\vbox\\bgroup}{\\egroup}", "\\begin{hide}\\label{d1}\\end{hide}\\label{d1}"), 0);
-    assert_eq!(dups("", "\\begin{sol}\\label{d1}\\end{sol}\\label{d1}"), 0);
-    assert_eq!(dups("", "\\begin{lrbox}{\\x}\\label{d1}\\end{lrbox}\\label{d1}"), 0);
-    // Run once: the engine's, a contract's, a \newtheorem's environments and the closed commands.
-    assert_eq!(dups("", "\\begin{figure}\\label{d1}\\end{figure}\\begin{figure}\\label{d1}\\end{figure}"), 2);
-    assert_eq!(dups("\\newtheorem{thm}{Theorem}", "\\begin{thm}\\label{d1}\\end{thm}\\label{d1}"), 2);
-    assert_eq!(dups("", "\\textit{\\label{d1}}\\label{d1}"), 2);
-    assert_eq!(dups("", "\\mbox{\\label{d1}}\\mbox{\\label{d1}}"), 2);
-    // Loading a package without a contract changes nothing; running a command no contract gives
-    // (it may redefine \textit or figure), or a hook command in the body, makes them unsure.
-    let figs = "\\begin{figure}\\label{d1}\\end{figure}\\begin{figure}\\label{d1}\\end{figure}";
-    assert_eq!(dups("\\usepackage{xspace}", figs), 2);
-    assert_eq!(dups("\\usepackage{environ}\\RenewEnviron{figure}{}", figs), 0);
-    assert_eq!(dups("\\usepackage{etoolbox}\\csdef{textit}#1{}", "\\textit{\\label{d1}}\\label{d1}"), 0);
-    assert_eq!(dups("", &format!("\\AddToHook{{env/figure/begin}}{{\\setbox0\\vbox\\bgroup}}{figs}")), 0);
-    // The top level of the body still runs once.
-    assert_eq!(dups("\\usepackage{environ}\\RenewEnviron{figure}{}", "\\label{d1}\\label{d1}"), 2);
-}
-
-/// Hostile redefinitions, each confirmed with pdfLaTeX: a name read before its environment
-/// exists, in the preamble or the body, or a declarator's environment redefined through its command.
-#[test]
-fn a_name_read_before_its_environment_exists_is_unsure() {
-    let dups = |pre: &str, body: &str| {
-        let main = MAIN.replace("\\begin{document}", &format!("\\usepackage{{environ}}{pre}\\begin{{document}}")).replace("\nX\n", &format!("\n{body}\n"));
-        let mut srv = server_with(files_with(&main, SETUP));
-        diagnostics(&mut srv).iter().filter(|d| d.1.contains("`d1' multiply")).count()
-    };
-    let thms = "\\begin{thm}x\\label{d1}\\end{thm}\\begin{thm}y\\label{d1}\\end{thm}";
-    for pre in [
-        "\\AtBeginDocument{\\RenewEnviron{thm}{}}\\newtheorem{thm}{T}",
-        "\\newcommand\\hide[1]{\\AtBeginDocument{\\RenewEnviron{#1}{}}}\\hide{thm}\\newtheorem{thm}{T}",
-        "\\newtheorem{thm}{T}\\newenvironment{hide}{\\setbox0\\vbox\\bgroup}{\\egroup}\\let\\thm\\hide\\let\\endthm\\endhide",
-        "\\newtheorem{thm}{T}\\def\\thm{\\setbox0\\vbox\\bgroup}\\def\\endthm{\\egroup}",
-    ] {
-        assert_eq!(dups(pre, thms), 0, "{pre}");
-    }
-    let figs = "\\begin{figure}\\label{d1}\\end{figure}\\begin{figure}\\label{d1}\\end{figure}";
-    assert_eq!(dups("\\expandafter\\newcommand\\csname hideenv\\endcsname[2]{\\RenewEnviron{#2}{}}\\hideenv{x\n\ny}{figure}", figs), 0);
-    assert_eq!(dups("", &format!("\\newcommand\\hidethm{{\\RenewEnviron{{thm}}{{}}}}\\newtheorem{{thm}}{{T}}\\hidethm\n{thms}")), 0);
-    // Controls: the same environments, nothing redefining them.
-    assert_eq!(dups("\\newtheorem{thm}{T}", thms), 2);
-    assert_eq!(dups("", figs), 2);
 }
 
 #[test]
@@ -485,8 +377,4 @@ fn sees_names_written_in_macro_bodies() {
     let n: usize = r["documentChanges"].as_array().unwrap().iter().map(|d| d["edits"].as_array().unwrap().iter().filter(|e| e["annotationId"].is_null()).count()).sum();
     // The label, the two in the body, the one in main.tex's text and the one in results.tex.
     assert_eq!(n, 5, "{r}");
-    // Never reported, even when undefined: the macro may never run.
-    let main = MAIN.replace("\\newcommand{\\method}{M}", "\\newcommand{\\seenope}{\\ref{sec:nope}}\\newcommand{\\method}{M}");
-    let mut srv = server_with(files_with(&main, SETUP));
-    assert!(diagnostics(&mut srv).iter().all(|d| !d.1.contains("nope")));
 }

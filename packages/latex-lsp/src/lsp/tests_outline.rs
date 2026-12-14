@@ -1,6 +1,5 @@
 //! Acceptance tests of the outline, folding and workspace symbols through LSP messages, on a
-//! project of ten `\input` files whose engine names are real meanings dumped from pdfTeX (report,
-//! amsthm, thmtools, tcolorbox: `testdata/outline-snap.jsonl`).
+//! project of ten `\input` files (report, amsthm, thmtools, tcolorbox).
 
 use super::*;
 
@@ -29,7 +28,7 @@ fn files() -> Vec<(String, String)> {
 }
 
 fn server_with(files: Vec<(String, String)>, placement: Value) -> Server {
-    let init = json!({"files": files, "main": "paper/main.tex", "contracts": super::tests_refs::contracts(), "snapshot": include_str!("../testdata/outline-snap.jsonl"), "placement": placement});
+    let init = json!({"files": files, "main": "paper/main.tex", "contracts": super::tests_refs::contracts(), "placement": placement});
     let mut srv = test_server(init);
     srv.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": "file:///w", "capabilities": {"experimental": {"papers": true}}}}));
     srv
@@ -93,11 +92,8 @@ fn t1_document_symbols_of_one_file() {
         "Orphan",
         "  A plot of the evaluation results over many runs, long enoug… [figure · fig:plot]",
         "Evaluation [sec:eval]",
-        "  Lemma · Flat base change [lem:x]",
         "  More",
         "    Numbers [table]",
-        "    Deep",
-        "      Claim",
     ]);
     // Ranges: a section ends before the next of its level, without the blank line.
     let r = doc_symbols(&mut srv, "sections/03.tex");
@@ -110,32 +106,22 @@ fn t1_document_symbols_of_one_file() {
 fn t2_starred_appendix_short_titles() {
     let mut srv = server();
     let got = outline(&mut srv);
-    for want in ["Acknowledgements [unnumbered]", "Long $x$ y [Short]", "Para", "alpha decay", "EvalSys", "Details [appendix]"] {
+    for want in ["Acknowledgements [unnumbered]", "Long $x$ y [Short]", "Para", "alpha decay", "\\evalsys", "Details [appendix]"] {
         assert!(got.iter().any(|l| l.trim() == want), "{want} missing in {got:#?}");
     }
     assert!(got.iter().any(|l| l == "Appendix"));
 }
 
+/// Floats are listed by caption; theorem-like environments and a class's or the document's own
+/// sectioning commands are not (they need the engine's meanings).
 #[test]
-fn t3_floats_and_theorems() {
+fn t3_floats() {
     let mut srv = server();
     let got = outline(&mut srv);
-    for want in ["Lemma · Flat base change [lem:x]", "Definition · Graph", "Proposition · Bound [prop:b]", "Numbers [table]", "Claim"] {
-        assert!(got.iter().any(|l| l.trim() == want), "{want} missing in {got:#?}");
+    for want in ["Numbers [table]", "Introduction [chap:intro]", "Lemma · Flat base change [lem:x]", "Deep", "Experiment: Speed"] {
+        assert_eq!(got.iter().any(|l| l.trim() == want), want == "Numbers [table]", "{want} in {got:#?}");
     }
     assert!(!got.iter().any(|l| l.contains("equation")));
-}
-
-#[test]
-fn t4_user_and_class_sectioning() {
-    let mut srv = server();
-    let got = outline(&mut srv);
-    assert!(got.contains(&"Introduction [chap:intro]".to_string()), "{got:#?}");
-    assert!(got.contains(&"  Long $x$ y [Short]".to_string()));
-    assert!(got.iter().any(|l| l.trim() == "Experiment: Speed"));
-    assert!(got.iter().any(|l| l.trim() == "Acknowledgments [unnumbered]"));
-    assert!(got.iter().any(|l| l.trim() == "Deep"));
-    assert!(got.contains(&"Proofs [appendix]".to_string()));
 }
 
 #[test]
@@ -177,16 +163,16 @@ fn t5_stale_marks_while_pending() {
         assert!(srv.pending());
         let n = files()[3].1.lines().count();
         if text.is_empty() {
-            edit(&mut srv, "sections/03.tex", (0, 0), (n - 2, 0), "");
+            edit(&mut srv, "sections/03.tex", (0, 0), (n - 4, 0), "");
         } else {
             edit(&mut srv, "sections/03.tex", (0, 0), (0, 0), text);
         }
         let r = doc_symbols(&mut srv, "sections/03.tex");
         let names: Vec<&str> = r.as_array().unwrap().iter().map(|s| s["name"].as_str().unwrap()).collect();
         if text.is_empty() {
-            assert_eq!(names, ["Deep"]);
+            assert_eq!(names, ["More"]);
             assert_eq!(r[0]["selectionRange"]["start"], json!({"line": 0, "character": 0}));
-            assert_eq!(r[0]["children"][0]["name"], "Claim");
+            assert_eq!(r[0]["children"][0]["name"], "Numbers");
         } else {
             assert_eq!(names.first(), Some(&"Orphan"));
             assert_eq!(r[0]["selectionRange"]["start"]["line"], 2);
@@ -217,7 +203,7 @@ fn t7_workspace_symbols() {
     let all = wsym(&mut srv, "");
     assert!(all.len() > 25, "{all:?}");
     let eval: Vec<(String, u64)> = wsym(&mut srv, "eval").into_iter().map(|x| (x.0, x.1)).collect();
-    assert_eq!(eval, [("EvalSys", 3), ("Evaluation", 3), ("\\evalsys", 12), ("evalbox", 5), ("knuth84", 8), ("sec:eval", 14)].map(|(n, k)| (n.to_string(), k)));
+    assert_eq!(eval, [("Evaluation", 3), ("\\evalsys", 3), ("\\evalsys", 12), ("evalbox", 5), ("knuth84", 8), ("sec:eval", 14)].map(|(n, k)| (n.to_string(), k)));
     // The database the document names, from the main file's folder; not old/.
     assert!(wsym(&mut srv, "knuth").iter().all(|x| x.2 == "file:///w/paper/refs.bib"));
     assert!(wsym(&mut srv, "wrong1").is_empty());
@@ -277,7 +263,7 @@ fn t10_section_range_stops_at_next_section_of_its_file() {
 #[test]
 fn t10_fingerprint_sees_iffalse_around_a_section() {
     let print = |main: &str| {
-        let init = json!({"files": [["paper/main.tex", main]], "main": "paper/main.tex", "contracts": super::tests_refs::contracts(), "snapshot": include_str!("../testdata/outline-snap.jsonl")});
+        let init = json!({"files": [["paper/main.tex", main]], "main": "paper/main.tex", "contracts": super::tests_refs::contracts()});
         let mut srv = test_server(init);
         let (a, f) = srv.core_mut().unwrap().analysis();
         crate::labels::fingerprint(f, a)

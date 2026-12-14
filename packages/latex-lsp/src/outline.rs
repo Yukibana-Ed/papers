@@ -401,39 +401,18 @@ fn label_after(text: &str, pos: usize) -> Option<String> {
     read_args(text, text.len() - rest.len(), false, "m").get(0).map(|m| text[m].trim().to_string())
 }
 
-/// What a section call reads after the command: `*`, `[short]`, `{long}`; or, for a wrapper whose
-/// body runs the sectioning command on a title of its own (`\section*{Acknowledgments}`,
-/// `\section{Experiment: #2}`), the wrapper's arguments (`shape`) put into that title.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Template {
-    pub shape: String,
-    pub star: bool,
-    pub title: String,
-}
-
-/// A section head for the command at `sel` of `text`. `add`: unnumbered whatever is typed (KOMA's
-/// `\addsec`) but in the table of contents. A title that is not closed yet is read to the line end.
-pub fn section_head(text: &str, file: usize, sel: Range<usize>, level: i8, add: bool, appendix: bool, tmpl: Option<&Template>) -> Head {
-    let (star, short, long, end) = match tmpl {
-        None => {
-            let a = read_args(text, sel.end, true, "om");
-            let long = a.get(1).map(|m| text[m].to_string()).or_else(|| {
-                // Being typed: `\section{Intro` with no `}` yet.
-                let k = skip_space(text.as_bytes(), a.end);
-                let line = &text[k..text[k..].find('\n').map_or(text.len(), |i| k + i)];
-                line.strip_prefix('{').map(str::to_string)
-            });
-            (a.star, a.get(0), long, a.end)
-        }
-        Some(t) => {
-            let a = read_args(text, sel.end, false, &t.shape);
-            let mut title = t.title.clone();
-            for (i, arg) in a.all.iter().enumerate().rev() {
-                title = title.replace(&format!("#{}", i + 1), arg.as_ref().map_or("", |r| &text[r.clone()]));
-            }
-            (t.star, None, Some(title), a.end)
-        }
-    };
+/// A section head for the command at `sel` of `text`, which reads `*`, `[short]`, `{long}` after
+/// it. `add`: unnumbered whatever is typed (KOMA's `\addsec`) but in the table of contents. A
+/// title that is not closed yet is read to the line end.
+pub fn section_head(text: &str, file: usize, sel: Range<usize>, level: i8, add: bool, appendix: bool) -> Head {
+    let a = read_args(text, sel.end, true, "om");
+    let long = a.get(1).map(|m| text[m].to_string()).or_else(|| {
+        // Being typed: `\section{Intro` with no `}` yet.
+        let k = skip_space(text.as_bytes(), a.end);
+        let line = &text[k..text[k..].find('\n').map_or(text.len(), |i| k + i)];
+        line.strip_prefix('{').map(str::to_string)
+    });
+    let (star, short, end) = (a.star, a.get(0), a.end);
     let label = label_after(text, end);
     let (name, detail) = section_text(text, short, long.as_deref(), star || add, appendix, label);
     let name = if name.is_empty() { text[sel.clone()].to_string() } else { name };

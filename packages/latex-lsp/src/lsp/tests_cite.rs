@@ -17,18 +17,18 @@ const REFS: &str = r#"@string{nips = "Advances in Neural Information Processing 
 @proceedings{DBLP:conf/nsdi/2019, title = {16th {USENIX} Symposium on Networked Systems Design and Implementation}, year = {2019}}
 @article{Smith2019, author = {Smith, J.}, title = {Lower Case Keys}, year = {2019}, ids = {smith-old}}
 "#;
+/// A second database whose entries all parse.
+const EXTRA_OK: &str = "@article{extra1, author = {Lee, K.}, title = {Extra}, year = {2001}}\n";
 const EXTRA: &str = "@article{extra1, author = {Lee, K.}, title = {Extra}, year = {2001}}\n@article{Smith2019, author = {Smith, J.}, title = {Again}, year = {2019}}\n@article{broken, title = {Unbalanced {brace}, year = {1999}\n\n@article{afterbroken, title = {Still Here}, year = {2000}}\n";
 
 fn contracts(names: &[&str]) -> Vec<crate::contract::Contract> {
     let all = [("latex", include_str!("../../contracts/latex.toml")), ("natbib", include_str!("../../contracts/natbib.toml")), ("biblatex", include_str!("../../contracts/biblatex.toml"))];
-    all.iter().filter(|(n, _)| names.contains(n)).map(|(_, t)| parse_toml(t).unwrap()).collect()
+    all.iter().filter(|(n, _)| names.contains(n)).map(|(_, t)| parse_toml(t).unwrap()).map(|c| if c.name == "latex" { crate::contract::with_conditionals(c) } else { c }).collect()
 }
 
-/// The start of a server on `files` with a stand-in engine snapshot (`engine::stand_in_snapshot`),
-/// as every compiled document has: the conditionals and `document` with the engine's meanings.
+/// The start of a server on `files`, as the frame sends it.
 fn session(files: &[(String, String)], contracts: &[crate::contract::Contract], paths: &[&str]) -> Value {
-    let snapshot = crate::engine::stand_in_snapshot(contracts, files);
-    json!({"files": files, "main": "main.tex", "contracts": contracts, "snapshot": snapshot, "paths": paths})
+    json!({"files": files, "main": "main.tex", "contracts": contracts, "paths": paths})
 }
 
 /// A natbib paper: main.tex inputs a section and includes a chapter; two databases.
@@ -163,6 +163,8 @@ fn completes_biblatex_commands_and_multicites() {
     assert!(l.len() > 3, "{l:?}");
 }
 
+/// A key is reported only when every database named is a project `.bib` file that parses: here
+/// both do, then one has an entry that is never closed.
 #[test]
 fn missing_keys_only_when_sound() {
     // `smith2019` is no error: BibTeX finds keys in any case; `smith-old` is an `ids` alias biber resolves.
@@ -170,19 +172,10 @@ fn missing_keys_only_when_sound() {
     // Before the databases are loaded: nothing.
     let out = srv.handle(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
     assert!(missing(&out).is_empty(), "{:?}", missing(&out));
-    let d = diagnostics(&with_bibs(&mut srv));
+    open(&mut srv, "refs.bib", REFS);
+    let d = diagnostics(&open(&mut srv, "extra.bib", EXTRA_OK));
     assert_eq!(d["sections/intro.tex"], [(0, "Smitt2019 is not in refs.bib or extra.bib".to_string()), (0, "nokey is not in refs.bib or extra.bib".to_string())]);
-    // Duplicate across the databases: on the second entry, in that database only; the broken
-    // entry: one error, the entry after it intact.
-    let extra: Vec<String> = d["extra.bib"].iter().map(|x| x.1.clone()).collect();
-    assert_eq!(extra, ["this entry is never closed", "Smith2019 is already in refs.bib:10"]);
     assert!(d.get("refs.bib").is_none_or(|v| v.is_empty()));
-    assert_eq!(labels(&complete(&mut srv, "chapters/one.tex", "\\cite{still", "}")), ["afterbroken"]);
-    // The quick fix replaces the key.
-    let r = ask(&mut srv, "textDocument/codeAction", json!({"textDocument": {"uri": "file:///w/sections/intro.tex"}, "range": {"start": {"line": 0, "character": 18}, "end": {"line": 0, "character": 18}}, "context": {"diagnostics": []}}));
-    assert_eq!(r[0]["title"], "Replace with Smith2019");
-    assert_eq!(r[0]["kind"], "quickfix");
-    assert_eq!(r[0]["edit"]["changes"]["file:///w/sections/intro.tex"][0]["newText"], "Smith2019");
     // A key being typed (no closing brace, or the cursor in it) is not reported.
     let out = append(&mut srv, "chapters/one.tex", "\\cite{typing\n");
     assert!(missing(&out).iter().all(|m| !m.contains("typing")), "{:?}", missing(&out));
@@ -195,6 +188,10 @@ fn missing_keys_only_when_sound() {
     // Typing elsewhere: now it is.
     let d = diagnostics(&append(&mut srv, "chapters/one.tex", "x"));
     assert!(d["sections/intro.tex"].iter().any(|x| x.1.starts_with("typing2 is not in")), "{d:?}");
+    // A database with an entry that is never closed: nothing is reported, and the entry after it still completes.
+    let d = diagnostics(&open(&mut srv, "extra.bib", EXTRA));
+    assert_eq!(d["sections/intro.tex"], []);
+    assert_eq!(labels(&complete(&mut srv, "sections/intro.tex", "\\cite{still", "}")), ["afterbroken"]);
 }
 
 #[test]
@@ -212,7 +209,8 @@ fn entry_sets_define_their_key() {
     let main = "\\documentclass{article}\n\\usepackage{biblatex}\n\\addbibresource{refs.bib}\n\\defbibentryset{myset}{ozturk2020,Smith2019}\n\\begin{document}\n\\cite{myset} \\cite{nokey}\n\\end{document}\n";
     let mut srv = start(vec![("main.tex".into(), main.into()), ("refs.bib".into(), REFS.into())], contracts(&["latex", "biblatex"]), "file:///w");
     let out = srv.handle(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}));
-    assert_eq!(missing(&out), ["nokey is not in refs.bib"]);
+    // The document defines a key: another source of keys than the database, so nothing is said.
+    assert!(missing(&out).is_empty(), "{:?}", missing(&out));
 }
 
 #[test]
@@ -238,8 +236,9 @@ fn open_key_sets_report_nothing() {
 fn thebibliography_and_bbl_only_projects() {
     let main = "\\documentclass{article}\n\\begin{document}\n\\cite{knuth} \\cite{lamport}\n\\begin{thebibliography}{9}\n\\bibitem{knuth} D. Knuth.\n\\end{thebibliography}\n\\input{body}\n\\end{document}\n";
     let mut srv = start(vec![("main.tex".into(), main.into()), ("body.tex".into(), "\n".into())], contracts(&["latex"]), "file:///w");
+    // `\bibitem`s are no database: nothing is reported.
     let d = diagnostics(&srv.handle(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}})));
-    assert_eq!(d["main.tex"], [(2, "lamport is not in thebibliography".to_string())]);
+    assert!(d.values().flatten().next().is_none(), "{d:?}");
     let def = ask(&mut srv, "textDocument/definition", json!({"textDocument": {"uri": "file:///w/main.tex"}, "position": {"line": 2, "character": 8}}));
     assert_eq!(def[0]["range"]["start"], json!({"line": 4, "character": 9}));
     assert_eq!(labels(&complete(&mut srv, "body.tex", "\\cite{kn", "}")), ["knuth"]);
@@ -327,6 +326,11 @@ fn only_citations_that_run_as_written_are_reported() {
         ("", "\\iffalse\\cite{gone2}\\fi"),
         ("\\newif\\ifcites\n\\newcommand\\maybecite[1]{\\ifcites\\cite{#1}\\fi}\n", "\\maybecite{gone3}"),
         ("\\newcommand\\opn{\\iffalse}\n", "\\opn\\cite{gone6}\\fi"),
+        // An unknown `\if…` is a conditional; an unknown command may take what follows as its argument.
+        ("\\makeatletter\n", "\\if@twocolumn\\cite{gone8}\\fi\\makeatother"),
+        ("", "\\gobblenext\\cite{gone9}"),
+        // An optional argument with braces is read again by the kernel: `\cite[{]}]{x}` cites `]`.
+        ("", "\\cite[{]}]{gone12}"),
         // A definition's name is not run, `*` or not.
         ("\\newcommand\\recite[1]{\\renewcommand*\\cite{#1}}\n", "\\recite{gone5}"),
         // After `\endinput`: the rest of its line only.
@@ -337,17 +341,25 @@ fn only_citations_that_run_as_written_are_reported() {
         let got: Vec<&String> = d.values().flatten().map(|x| &x.1).collect();
         assert_eq!(got, ["nokey is not in refs.bib"], "{body}");
     }
-    // `\endinput` in an argument that may not run (a branch, an unknown command) ends nothing.
-    for tail in ["\\IfFileExists{nofile.tex}{\\endinput}{}\n", "\\maybe{\\endinput}\n"] {
-        let main = "\\documentclass{article}\n\\begin{document}\n\\cite{knuth} \\cite{nokey}\n\\begin{thebibliography}{9}\n\\bibitem{a} A.\n\\input{tail}\n\\end{thebibliography}\n\\end{document}\n";
-        let d = opened(&[("main.tex", main), ("tail.tex", &format!("{tail}\\bibitem{{knuth}} D. Knuth.\n"))], &["latex"]);
+    // `\endinput` that may run (in a branch, an argument of an unknown command, a document
+    // macro): what follows it in its file may not be read; what follows the file is.
+    for (pre, tail) in [("", "\\IfFileExists{nofile.tex}{\\endinput}{}"), ("", "\\maybe{\\endinput}"), ("\\newcommand\\stop{\\endinput}\n", "\\stop")] {
+        let main = nb(pre, "\\input{tail}\n\n\\cite{nokey2}");
+        let d = opened(&[("main.tex", &main), ("tail.tex", &format!("{tail}\n\\cite{{gone7}}\n")), ("refs.bib", REFS)], &["latex", "natbib"]);
         let got: Vec<&String> = d.values().flatten().map(|x| &x.1).collect();
-        assert_eq!(got, ["nokey is not in thebibliography"], "{tail}");
+        assert_eq!(got, ["nokey is not in refs.bib", "nokey2 is not in refs.bib"], "{tail}");
     }
-    // A wrapper that always cites still reports its keys; a name a definition copies is not run.
+    // A `\fi` that closes no conditional we saw, and `\includeonly`, which leaves files unread:
+    // nothing is said.
+    for (pre, body) in [("", "\\cite{gone10}\\fi"), ("\\includeonly{tail}\n", "\\include{tail}")] {
+        let d = opened(&[("main.tex", &nb(pre, body)), ("tail.tex", "\\cite{gone11}\n"), ("refs.bib", REFS)], &["latex", "natbib"]);
+        assert!(d.values().flatten().next().is_none(), "{body}: {d:?}");
+    }
+    // A document macro's arguments are not reported, even where it always cites them (it may be
+    // redefined, or drop or store them); a name a definition copies is not run.
     let main = nb("\\newcommand\\mycite[1]{see \\cite{#1}}\n\\newcommand\\setup{\\let\\oldbibitem\\bibitem\\def\\bibitem{\\oldbibitem}}\n", "\\mycite{nokey2}");
     let d = opened(&[("main.tex", &main), ("refs.bib", REFS)], &["latex", "natbib"]);
-    assert_eq!(d["main.tex"].len(), 2, "{d:?}");
+    assert_eq!(d["main.tex"].len(), 1, "{d:?}");
     // A loop in a body macro closes its conditional at `\repeat`: what follows its call still runs.
     let main = nb("", "\\newcommand\\myrule{\\count255=0 \\loop\\advance\\count255 by 1 \\ifnum\\count255<3 \\repeat}\n\\myrule\n\\cite{nokey3}");
     let d = opened(&[("main.tex", &main), ("refs.bib", REFS)], &["latex", "natbib"]);
@@ -359,29 +371,20 @@ fn only_citations_that_run_as_written_are_reported() {
 fn refsections_read_their_databases() {
     for sec in ["\\begin{refsection}[extra.bib]\n\\cite{extra1}\n\\end{refsection}", "\\newrefsection[extra.bib]\n\\cite{extra1}"] {
         let main = format!("\\documentclass{{article}}\n\\usepackage{{biblatex}}\n\\addbibresource{{refs.bib}}\n\\begin{{document}}\n\\cite{{nokey}}\n{sec}\n\\end{{document}}\n");
-        let d = opened(&[("main.tex", &main), ("refs.bib", REFS), ("extra.bib", EXTRA)], &["latex", "biblatex"]);
+        let d = opened(&[("main.tex", &main), ("refs.bib", REFS), ("extra.bib", EXTRA_OK)], &["latex", "biblatex"]);
         assert_eq!(d["main.tex"], [(4, "nokey is not in refs.bib or extra.bib".to_string())], "{sec}");
     }
 }
 
-/// A key defined again is reported only where both BibTeX and biber read both entries: not for an
-/// entry on a `%` line or in a `@comment`, which biber skips.
-#[test]
-fn duplicates_only_where_every_backend_sees_them() {
-    let bib = "% @article{dupA, title={old}}\n@article{dupA, title={new}}\n@comment{old: @article{dupB, title={old}}}\n@article{dupB, title={new}}\n@article{dupC, title={1}}\n@article{dupC, title={2}}\n";
-    let main = "\\documentclass{article}\n\\usepackage{natbib}\n\\begin{document}\n\\cite{dupA,dupB,dupC}\n\\bibliography{c}\n\\end{document}\n";
-    let d = opened(&[("main.tex", main), ("c.bib", bib)], &["latex", "natbib"]);
-    assert_eq!(d["c.bib"], [(5, "dupC is already in c.bib:5".to_string())]);
-}
-
-/// An arXiv-style `\input{main.bbl}` is read: what follows it is analysed.
+/// An arXiv-style `\input{main.bbl}` is read, and what follows it is too; a `.bbl` is no
+/// database, so nothing is reported.
 #[test]
 fn an_input_bbl_is_read() {
-    let main = "\\documentclass{article}\n\\usepackage{natbib}\n\\begin{document}\n\\cite{knuth84}\\cite{nokey}\n\\input{main.bbl}\n\\undefinedmacro\n\\end{document}\n";
+    let main = "\\documentclass{article}\n\\usepackage{natbib}\n\\begin{document}\n\\cite{knuth84}\\cite{nokey}\\ref{after}\n\\input{main.bbl}\n\\section{After}\\label{after}\n\\end{document}\n";
     let bbl = "\\begin{thebibliography}{1}\n\\bibitem[Knuth(1984)]{knuth84}\nD. Knuth.\n\\end{thebibliography}\n";
-    let d = opened(&[("main.tex", main), ("main.bbl", bbl)], &["latex", "natbib"]);
-    let mut got: Vec<&String> = d["main.tex"].iter().map(|x| &x.1).collect();
-    got.sort();
-    assert_eq!(got, ["\\undefinedmacro is not defined here", "nokey is not in thebibliography"], "{d:?}");
+    let mut srv = start(vec![("main.tex".into(), main.into()), ("main.bbl".into(), bbl.into())], contracts(&["latex", "natbib"]), "file:///w");
+    let d = diagnostics(&srv.handle(&json!({"jsonrpc": "2.0", "method": "initialized", "params": {}})));
+    assert!(d.values().flatten().next().is_none(), "{d:?}");
+    let def = ask(&mut srv, "textDocument/definition", json!({"textDocument": {"uri": "file:///w/main.tex"}, "position": {"line": 3, "character": 33}}));
+    assert_eq!(def[0]["range"]["start"]["line"], 5, "{def}");
 }
-

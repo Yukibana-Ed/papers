@@ -11,8 +11,6 @@
   `package-data.py`, which keeps public names and the private commands whose effects are known; the names each
   environment defines are then sorted). No macro meaning,
   documentation or code of any package is in it.
-- **`src/testdata/outline-snap.jsonl`** (tests only, not built into the module): an engine snapshot of a test document,
-  with the meanings of LaTeX kernel and package macros (LPPL 1.3c, The LaTeX Project and the packages' authors).
 
 Nothing here comes from texlab (GPL-3.0), LaTeX Workshop's package data or TeXstudio's cwl files (GPL-2.0-or-later).
 Hover documentation from the LaTeX2e reference manual and from package documentation is not shipped: it would be a

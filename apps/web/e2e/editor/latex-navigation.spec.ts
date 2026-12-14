@@ -88,12 +88,47 @@ test.describe('LaTeX navigation', () => {
         await expect(peek.locator('.ref-tree')).toContainText('results.tex');
     });
 
-    test('nothing is reported without the engine’s measure of the paper, not even an undefined command', async ({ page }) => {
+    test('only a citation key in no database is reported, with the nearest key as its quick fix', async ({ page }) => {
         await ready(page);
-        await typeAt(page, 'sections/intro.tex', 18, 1, '\n\\nosuchcommand \\frac{1} \\ref{nolabel} \\cite{nokey}');
-        await expect.poll(async () => Object.keys((await reported(page)) ?? {}).length, { timeout: 20_000 }).toBeGreaterThan(0);
-        await page.waitForTimeout(3000);
-        expect(Object.values((await reported(page)) ?? {}).flat()).toEqual([]);
+        await typeAt(page, 'sections/intro.tex', 18, 1, '\n\\nosuchcommand \\frac{1} \\ref{nolabel} \\cite{nokey} \\cite{hatie2007}');
+        await expect
+            .poll(
+                async () =>
+                    Object.values((await reported(page)) ?? {})
+                        .flat()
+                        .map(d => (d as { message: string }).message),
+                { timeout: 20_000 },
+            )
+            .toEqual(['nokey is not in refs.bib', 'hatie2007 is not in refs.bib']);
+        await caretIn(page, 'sections/intro.tex', 'hatie2007');
+        await page.keyboard.press('Control+Period');
+        await expect(page.locator('.action-widget').first()).toContainText('Replace with hattie2007');
+        await page.keyboard.press('Enter');
+        await expect.poll(() => sessionText(page, 'sections/intro.tex')).toContain('\\cite{hattie2007}');
+    });
+
+    test('a build’s unknown command gets the nearest command as its quick fix', async ({ page }) => {
+        await page.goto('/demo?test-frame');
+        await page.waitForFunction(() => Reflect.get(window, '__papersTest') !== undefined, null, { timeout: 30_000 });
+        await expect.poll(() => languageServer(page, 'latex'), { timeout: 60_000 }).toMatchObject({ status: 'ready' });
+        await typeAt(page, 'sections/intro.tex', 18, 1, '\n\\secton{Aims}');
+        const built = {
+            type: 'built',
+            ok: false,
+            pages: 2,
+            ms: 90,
+            diagnostics: [{ file: 'sections/intro.tex', line: 19, severity: 'error', message: 'Undefined control sequence.', excerpt: 'l.19 \\secton' }],
+            log: '! Undefined control sequence.\nl.19 \\secton',
+        };
+        await page.evaluate(m => (window as unknown as { papersTestFrame: (m: unknown) => void }).papersTestFrame(m), built);
+        await caretAt(page, 'sections/intro.tex', 19, 3);
+        await expect(async () => {
+            await page.keyboard.press('Escape');
+            await page.keyboard.press('Control+Period');
+            await expect(page.locator('.action-widget').first()).toContainText('Replace with \\section', { timeout: 2000 });
+        }).toPass({ timeout: 20_000 });
+        await page.keyboard.press('Enter');
+        await expect.poll(() => sessionText(page, 'sections/intro.tex')).toContain('\n\\section{Aims}');
     });
 
     test('rename changes the key where it is cited and in the bibliography', async ({ page }) => {
