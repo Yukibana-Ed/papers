@@ -43,6 +43,9 @@ describe('guards', () => {
         expect(isFrameMessage({ type: 'open', url: 'file:///etc/passwd' })).toBe(false);
         expect(isFrameMessage({ type: 'open', url: 'not a url' })).toBe(false);
         expect(isAppMessage({ type: 'lsp-start', server: 'tinymist' })).toBe(true);
+        expect(isAppMessage({ type: 'lsp-start', server: 'latex' })).toBe(true);
+        expect(isAppMessage({ type: 'lsp', server: 'latex', message: { id: 1 } })).toBe(true);
+        expect(isFrameMessage({ type: 'lsp-status', server: 'latex', status: 'ready' })).toBe(true);
         for (const mode of ['follow', 'jump', 'stay']) expect(isAppMessage({ type: 'reveal', at: { file: 'a.tex', line: 1 }, mode })).toBe(true);
         expect(isAppMessage({ type: 'reveal', at: { file: 'a.tex', line: 1 }, mode: 'leap' })).toBe(false);
         expect(isAppMessage({ type: 'lsp-stop', server: 'tinymist' })).toBe(true);

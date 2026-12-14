@@ -13,6 +13,7 @@ import { TypstEngine } from './typst-engine.ts';
 import { spansMap } from '#lib/typst-spans.ts';
 import { Viewer } from './viewer.ts';
 import { MarkdownView } from '#lib/markdown/view.ts';
+import { isServerText, type FileChange, type WorkerInput } from '#lib/lsp/latex-lsp.ts';
 
 /** How long the frame waits after the last change before building. */
 const DEBOUNCE_MS = 300;
@@ -89,6 +90,7 @@ export class Frame {
                 this.#engineName = m.engine;
                 this.#key = m.key;
                 this.#markdown.changed(this.#files, Object.keys(m.files));
+                this.#toLatexServer(this.#latexProject());
                 this.#schedule(0);
                 void this.#showKept(m.key, m.root);
                 return;
@@ -101,11 +103,13 @@ export class Frame {
                     this.#files,
                     m.changes.map(c => c.path),
                 );
+                this.#toLatexServer({ kind: 'files', changes: m.changes.map(c => latexChange(c.path, c.contents)) });
                 this.#schedule(this.#incrementally() ? INCREMENTAL_DEBOUNCE_MS : DEBOUNCE_MS);
                 return;
             case 'root':
                 this.#root = m.root;
                 this.#engineName = m.engine;
+                this.#toLatexServer({ kind: 'main', main: latexMain(m.root) });
                 this.#schedule(0);
                 return;
             case 'reveal':
@@ -156,7 +160,7 @@ export class Frame {
                 this.#startServer(m.server);
                 return;
             case 'lsp':
-                this.#servers.get(m.server)?.postMessage(m.message);
+                this.#servers.get(m.server)?.postMessage(m.server === 'latex' ? { kind: 'rpc', message: m.message } : m.message);
                 return;
             case 'retry':
                 // Fresh engines: whatever failed to load is fetched again.
@@ -328,11 +332,14 @@ export class Frame {
     }
 
     /** Starts a language server in a worker, once. Its JSON-RPC goes to the app as it comes; the worker's first message
-     *  says whether it started. */
+     *  says whether it started. The LaTeX server is also given the project, and its changes as they come. */
     #startServer(server: LanguageServer): void {
         if (this.#servers.has(server)) return;
         this.#bridge.send({ type: 'lsp-status', server, status: 'starting' });
-        const worker = new Worker(new URL('../lsp/tinymist-worker.ts', import.meta.url), { type: 'module', name: server });
+        const worker =
+            server === 'latex'
+                ? new Worker(new URL('../lsp/latex-lsp-worker.ts', import.meta.url), { type: 'module', name: server })
+                : new Worker(new URL('../lsp/tinymist-worker.ts', import.meta.url), { type: 'module', name: server });
         worker.addEventListener('message', (e: MessageEvent<unknown>) => {
             const data = e.data;
             if (typeof data === 'object' && data !== null && 'ready' in data) {
@@ -347,6 +354,24 @@ export class Frame {
         worker.addEventListener('error', e => this.#bridge.send({ type: 'lsp-status', server, status: 'failed', detail: `crashed: ${e.message || 'the worker failed'}` }));
         worker.addEventListener('messageerror', () => this.#bridge.send({ type: 'lsp-status', server, status: 'failed', detail: 'crashed: a message could not be read' }));
         this.#servers.set(server, worker);
+        if (server === 'latex') this.#toLatexServer(this.#latexProject());
+    }
+
+    /** The project as the LaTeX server takes it: the texts it reads, every other path, and the file the engine compiles
+     *  when that is a LaTeX file. Null until the app has sent the project. */
+    #latexProject(): WorkerInput | null {
+        if (this.#root === null) return null;
+        const texts: [string, string][] = [];
+        const paths: string[] = [];
+        for (const [path, contents] of this.#files) {
+            if (typeof contents === 'string' && isServerText(path)) texts.push([path, contents]);
+            else paths.push(path);
+        }
+        return { kind: 'project', texts, paths, main: latexMain(this.#root) };
+    }
+
+    #toLatexServer(m: WorkerInput | null): void {
+        if (m !== null) this.#servers.get('latex')?.postMessage(m);
     }
 
     /** A Typst build: typst.ts to PDF, then a source map from the PDF's text and the project's Typst sources (Typst's PDF
@@ -407,6 +432,18 @@ export class Frame {
         this.#markdown.dispose();
         this.#viewer.dispose();
     }
+}
+
+/** The file the LaTeX server is told the engine compiles: the root when it is a LaTeX file, else none (the server
+ *  then takes the file that starts a document). */
+function latexMain(root: string): string | null {
+    return root.endsWith('.tex') ? root : null;
+}
+
+/** A change of the project file `path` (`contents` null: deleted) as the LaTeX server takes it. */
+function latexChange(path: string, contents: FileContents | null): FileChange {
+    if (contents === null) return { gone: path };
+    return typeof contents === 'string' && isServerText(path) ? { text: [path, contents] } : { other: path };
 }
 
 /** Whether a key's `key` is a character it types: one, or one outside the Basic Multilingual Plane (a surrogate pair);

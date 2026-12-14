@@ -1,0 +1,14 @@
+[package]
+name = "longtable"
+[cmd.endfirsthead]
+args = ""
+pure = true
+[cmd.endhead]
+args = ""
+pure = true
+[cmd.endfoot]
+args = ""
+pure = true
+[cmd.endlastfoot]
+args = ""
+pure = true

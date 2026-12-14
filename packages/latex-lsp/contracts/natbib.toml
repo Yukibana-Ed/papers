@@ -1,0 +1,72 @@
+# natbib: the commands that take citation keys. The engine says which names exist; this says which
+# argument holds keys. Probes type the citation commands (below the mark); what they cannot type is
+# written here.
+[package]
+name = "natbib"
+
+[cmd.defcitealias]
+args = "m:cite m:text"
+pure = true
+[cmd.bibliography]
+args = "m:bib"
+pure = true
+
+# Probed by oracle/citeprobe.py (do not edit below; regenerate):
+# 67 commands of natbib probed in 2 pdflatex runs.
+[cmd.Citealp]
+args = "s o o m:cite"
+pure = true
+[cmd.Citealt]
+args = "s o o m:cite"
+pure = true
+[cmd.Citeauthor]
+args = "s o o m:cite"
+pure = true
+[cmd.Citep]
+args = "s o o m:cite"
+pure = true
+[cmd.Citet]
+args = "s o o m:cite"
+pure = true
+[cmd.bibitem]
+args = "o m:cite-def"
+pure = true
+[cmd.cite]
+args = "s o o m:cite"
+pure = true
+[cmd.citealp]
+args = "s o o m:cite"
+pure = true
+[cmd.citealt]
+args = "s o o m:cite"
+pure = true
+[cmd.citeauthor]
+args = "s o o m:cite"
+pure = true
+[cmd.citefullauthor]
+args = "o o m:cite"
+pure = true
+[cmd.citenum]
+args = "m:cite"
+pure = true
+[cmd.citep]
+args = "s o o m:cite"
+pure = true
+[cmd.citepalias]
+args = "o o m:cite"
+pure = true
+[cmd.citet]
+args = "s o o m:cite"
+pure = true
+[cmd.citetalias]
+args = "o o m:cite"
+pure = true
+[cmd.citeyear]
+args = "o o m:cite"
+pure = true
+[cmd.citeyearpar]
+args = "o o m:cite"
+pure = true
+[cmd.nocite]
+args = "m:cite"
+pure = true

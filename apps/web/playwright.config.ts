@@ -51,8 +51,9 @@ export default defineConfig({
                   },
                   {
                       // With E2E_ENGINE, the engine and TeX Live come from the deployed content origin; the Typst compiler
-                      // is this checkout's build, put into the local bucket first with the fonts (scripts/typst.ts seed).
-                      command: `${process.env['E2E_ENGINE'] ? 'node scripts/typst.ts seed && ' : ''}pnpm exec wrangler dev --port 4174 --ip 127.0.0.1 --local --var APP_ORIGIN:${APP}${process.env['E2E_ENGINE'] ? ' --var ASSETS_FALLBACK:https://user-content-papers.yukibana.run' : ''}`,
+                      // is this checkout's build, put into the local bucket first with the fonts (scripts/typst.ts seed),
+                      // and so is the LaTeX language server, built into .engine/latex-lsp (scripts/latex-lsp.ts).
+                      command: `${process.env['E2E_ENGINE'] ? 'node scripts/typst.ts seed && node scripts/latex-lsp.ts seed .engine/latex-lsp && ' : ''}pnpm exec wrangler dev --port 4174 --ip 127.0.0.1 --local --var APP_ORIGIN:${APP}${process.env['E2E_ENGINE'] ? ' --var ASSETS_FALLBACK:https://user-content-papers.yukibana.run' : ''}`,
                       cwd: '../content',
                       url: `${CONTENT}/`,
                       reuseExistingServer: !process.env['CI'],

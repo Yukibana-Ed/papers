@@ -1,0 +1,25 @@
+# What exists only inside each list is the engine's answer (oracle/envprobe.sh article enumitem,
+# variant 10, with an \item): \EnumitemId.
+[package]
+name = "enumitem"
+[env.itemize]
+closed = true
+binds = ["EnumitemId"]
+[env.enumerate]
+closed = true
+binds = ["EnumitemId"]
+[env.description]
+closed = true
+binds = ["EnumitemId"]
+# The list keys are stored and their code (before=, after=, a key \SetEnumitemKey made) runs in
+# each list later: code that may define in them opens the world (`code_args`), at
+# \begin{document} when the snapshot stands for the preamble.
+[cmd.setlist]
+args = "s o m:keys=enumitem"
+pure = true
+[cmd.SetEnumitemKey]
+args = "m m:keys=enumitem"
+pure = true
+[cmd.SetEnumitemValue]
+args = "m m m:keys=enumitem"
+pure = true

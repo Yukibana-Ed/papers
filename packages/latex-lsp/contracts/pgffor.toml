@@ -1,0 +1,7 @@
+[package]
+name = "pgffor"
+complete = true
+# \foreach \x/\y in {list} {body}: the variables are defined in the body.
+[cmd.foreach]
+args = "o u{in}:code"
+effect = ["bind #2"]

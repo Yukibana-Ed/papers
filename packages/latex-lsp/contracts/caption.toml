@@ -1,0 +1,14 @@
+[package]
+name = "caption"
+# Its options are not checked: the legacy ones (small, bf) are removed once read.
+closed_keys = ["caption"]
+[cmd.captionsetup]
+args = "o m:keys=caption"
+pure = true
+# Both run \@nameuse{donemaincaptiontrue} (memoir support): \csname leaves the name defined as \relax.
+[cmd.captionof]
+args = "s m o m:text"
+effect = ["def donemaincaptiontrue"]
+[cmd.caption]
+args = "s o m:text"
+effect = ["def donemaincaptiontrue"]

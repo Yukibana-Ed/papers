@@ -1,0 +1,11 @@
+# geometry: the key lists its commands read, in the family that reads its options too.
+[package]
+name = "geometry"
+closed_keys = ["Gm"]
+options = "Gm"
+[cmd.geometry]
+args = "m:keys=Gm"
+pure = true
+[cmd.newgeometry]
+args = "m:keys=Gm"
+pure = true

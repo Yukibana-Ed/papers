@@ -1,0 +1,20 @@
+[package]
+name = "siunitx"
+[cmd.SI]
+args = "o m:number o m"
+pure = true
+[cmd.si]
+args = "o m"
+pure = true
+[cmd.num]
+args = "o m:number"
+pure = true
+[cmd.qty]
+args = "o m:number m"
+pure = true
+[cmd.unit]
+args = "o m"
+pure = true
+[cmd.SIrange]
+args = "o m:number m:number m"
+pure = true
