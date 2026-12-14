@@ -234,6 +234,9 @@ closed = true
 closed = true
 [env.description]
 closed = true
+# The document environment: its body is what the engine typesets, once.
+[env.document]
+closed = true
 # \@startsection{name}{level}{indent}{beforeskip}{afterskip}{style}, then *[toc]{title}: how a class
 # or a document defines \section and the rest. The style runs in place before the title. Checked by
 # an engine example call (contracts/examples/calls.txt).

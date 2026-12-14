@@ -4,8 +4,8 @@
 //                                            the package data and the build's name; prints their sizes, and fails
 //                                            above the budget (`BUDGET_BR`)
 //   node scripts/latex-lsp.ts smoke <out>    drives <out>'s server as the worker does, on a paper with hostile edits:
-//                                            fails unless it answers, reports nothing (it has no engine snapshot), and
-//                                            keeps within its time and memory
+//                                            fails unless it answers, reports only a citation key that is in no
+//                                            database (once the database parses), and keeps within its time and memory
 //   node scripts/latex-lsp.ts seed <out>     puts <out> into the local bucket of `wrangler dev`, for the browser tests
 //   node scripts/latex-lsp.ts upload <out>   puts <out> into the bucket, brotli-compressed (the deploy, before the
 //                                            content origin that asks for this build), lsp.wasm last: a build whose
@@ -65,7 +65,7 @@ function checked(out: string): string {
 }
 
 /** The paper of the smoke test: packages, the paper's own command, a label, a citation, an included file, an image,
- *  and what a checker would report (an undefined command, a missing argument, an unknown key, a missing label and
+ *  and what the build reports (an undefined command, a missing argument, an unknown key, a missing label and
  *  citation, a broken database entry). */
 const MAIN = String.raw`\documentclass{article}
 \usepackage{amsmath}
@@ -184,13 +184,28 @@ function smoke(out: string): void {
         if (!ask('textDocument/hover', at('main.tex', 13, 2))?.result) failures.push('self-input: no hover');
     });
     if ((ms['self-input'] ?? 0) > 20_000) failures.push(`self-input: ${ms['self-input']} ms`);
+    const reported = (published: Rpc[]): string[] =>
+        published.flatMap(m => {
+            const list = field(m.params, 'diagnostics');
+            return Array.isArray(list) ? list.map(d => String(field(d, 'message'))) : ['a publish without a list'];
+        });
     const published = messages.filter(m => m.method === 'textDocument/publishDiagnostics');
-    const reported = published.flatMap(m => {
-        const list = field(m.params, 'diagnostics');
-        return Array.isArray(list) ? list.map(d => JSON.stringify(field(d, 'message'))) : ['a publish without a list'];
-    });
     if (published.length === 0) failures.push('nothing was published');
-    if (reported.length > 0) failures.push(`reported without a snapshot: ${reported.join('; ')}`);
+    if (reported(published).length > 0) failures.push(`reported with a broken database: ${reported(published).join('; ')}`);
+    // The database repaired and the paper's input of itself gone: the key in none of its entries is reported, and
+    // nothing else.
+    timed('citations', () => {
+        const before = messages.length;
+        edit(13, 0, 24, '');
+        send({
+            jsonrpc: '2.0',
+            method: 'textDocument/didChange',
+            params: { textDocument: { uri: `${root}refs.bib`, version: 2 }, contentChanges: [{ text: '@article{key1, title={T}}\n' }] },
+        });
+        run();
+        const now = reported(messages.slice(before).filter(m => m.method === 'textDocument/publishDiagnostics'));
+        if (JSON.stringify(now) !== JSON.stringify(['nokey is not in refs.bib'])) failures.push(`reported with a database that parses: ${now.join('; ')}`);
+    });
     if (seen.stopped !== null) failures.push(`stopped: ${seen.stopped}`);
     const memMB = Math.round((seen.instance?.memory.buffer.byteLength ?? 0) / 2 ** 20);
     const fresh = lspExports(new WebAssembly.Instance(module, {})).memory;

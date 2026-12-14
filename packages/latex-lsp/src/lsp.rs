@@ -13,17 +13,21 @@
 //! sym: {name: {u, d}}}`. A symbol is shown as its Unicode character in the editor's own font: LSP has
 //! no way to pick a font or draw a picture that every client honours.
 
-use crate::core::{self, Core, DefOrigin, Described, Effects, KeySource, MarkClass, OpenError, PackageData, PlaceConfig, Severity, Snapshot};
+use crate::core::{self, Core, DefOrigin, Described, Effects, OpenError, PackageData, PlaceConfig};
 use crate::host::Host;
 use crate::paths;
 use crate::sig::Arg;
 
 mod cite;
+mod fixes;
 mod oracle;
 mod outline;
 mod refs;
+mod snippets;
 #[cfg(test)]
 mod tests_refs;
+#[cfg(test)]
+mod tests_snippets;
 #[cfg(test)]
 mod tests_cite;
 #[cfg(test)]
@@ -31,10 +35,8 @@ mod tests_outline;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
-/// LSP's `DiagnosticSeverity` values.
-const ERROR: u8 = 1;
+/// LSP's `DiagnosticSeverity` of a warning.
 const WARNING: u8 = 2;
-const HINT: u8 = 4;
 
 /// Requests that only read the analysis: they keep what was built from it (the label index), and
 /// a later edit of their document in the same batch makes them stale (`Driver::step`).
@@ -89,11 +91,10 @@ pub struct Server<H: Host> {
     out: Vec<Value>,
     /// Per file, a fingerprint of what was last published: unchanged files are not sent again.
     published: HashMap<String, u64>,
-    /// The client asked for the Papers extension (`capabilities.experimental.papers`): checked lines.
+    /// The client asked for the Papers extension (`capabilities.experimental.papers`): the outline.
     papers: bool,
     /// The client registers file watchers on request (`workspace.didChangeWatchedFiles.dynamicRegistration`).
     watch: bool,
-    lengths: Option<Vec<String>>,
     pub shutdown: bool,
     initialized: bool,
     /// The client applies `documentChanges` and change annotations (`workspace.workspaceEdit`).
@@ -201,6 +202,14 @@ fn where_from(d: &Described) -> String {
     }
 }
 
+/// Whether completion lists what `d`'s first mandatory argument takes: environments, labels,
+/// citation keys or paths.
+fn opens_list(d: &Described) -> bool {
+    use crate::sig::Ty;
+    matches!(d.name.as_str(), "begin" | "end")
+        || d.args.iter().flatten().find(|a| a.kind.to_string() == "m").is_some_and(|a| matches!(a.ty, Ty::LabelRef | Ty::LabelRefWith(_) | Ty::Cite | Ty::File | Ty::InputFile))
+}
+
 /// How many of `d`'s arguments are of a kind in `kinds` (`"m"`, `"v"`).
 fn args_of_kind(d: &Described, kinds: &[&str]) -> usize {
     d.args.iter().flatten().filter(|a| kinds.contains(&a.kind.to_string().as_str())).count()
@@ -210,15 +219,15 @@ impl<H: Host> Server<H> {
     /// A server on the project files `host` holds, documented by `docs`; no project is open until
     /// `open`, and requests about files answer nothing until then.
     pub fn new(host: H, docs: Docs) -> Server<H> {
-        Server { host, core: None, docs, root: String::new(), snippets: false, markdown: true, out: vec![], published: HashMap::new(), papers: false, watch: false, lengths: None, shutdown: false, initialized: false, document_changes: false, annotations: false, versions: HashMap::new(), oracle: Default::default(), index: None, typing: None }
+        Server { host, core: None, docs, root: String::new(), snippets: false, markdown: true, out: vec![], published: HashMap::new(), papers: false, watch: false, shutdown: false, initialized: false, document_changes: false, annotations: false, versions: HashMap::new(), oracle: Default::default(), index: None, typing: None }
     }
 
     /// Opens the project the host holds (see `Core::open`).
     ///
     /// Precondition: no project is open yet (a driver opens one once, before the editor opens files).
-    pub fn open(&mut self, package: PackageData, snapshot: Snapshot, main: Option<&str>, place: PlaceConfig) -> Result<(), OpenError> {
+    pub fn open(&mut self, package: PackageData, main: Option<&str>, place: PlaceConfig) -> Result<(), OpenError> {
         debug_assert!(self.core.is_none(), "a project is open already");
-        self.core = Some(Core::open(&self.host, package, snapshot, main, place)?);
+        self.core = Some(Core::open(&self.host, package, main, place)?);
         self.changed();
         Ok(())
     }
@@ -245,25 +254,6 @@ impl<H: Host> Server<H> {
     pub fn files_changed(&mut self, paths: &[String]) -> Vec<Value> {
         if let Some(c) = self.core.as_mut() {
             c.files_changed(&self.host, paths);
-        }
-        self.changed();
-        std::mem::take(&mut self.out)
-    }
-
-    /// A build made new measurements (`Core::set_snapshot`). Returns the messages this causes.
-    pub fn set_snapshot(&mut self, snapshot: Snapshot) -> Vec<Value> {
-        if let Some(c) = self.core.as_mut() {
-            c.set_snapshot(snapshot);
-        }
-        self.lengths = None;
-        self.changed();
-        std::mem::take(&mut self.out)
-    }
-
-    /// The document probes answered (`Core::set_doc_purity`). Returns the messages this causes.
-    pub fn set_doc_purity(&mut self, doc_purity: HashMap<String, crate::contract::Purity>) -> Vec<Value> {
-        if let Some(c) = self.core.as_mut() {
-            c.set_doc_purity(doc_purity);
         }
         self.changed();
         std::mem::take(&mut self.out)
@@ -570,7 +560,7 @@ impl<H: Host> Server<H> {
         out.push(format!("From `{}`", where_from(d)));
         out.push(match &d.effects {
             Effects::Nothing => "Running it defines nothing.".to_string(),
-            Effects::Unknown => "What running it defines was not measured.".to_string(),
+            Effects::Unknown => "What running it defines is not known.".to_string(),
             Effects::Defines(e) => format!("Running it defines {}.", e.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")),
         });
         if d.certainty == crate::analyze::Certainty::Possible {
@@ -579,42 +569,23 @@ impl<H: Host> Server<H> {
         if !d.only_in.is_empty() {
             out.push(format!("Exists only inside {}.", d.only_in.iter().map(|x| format!("`{x}`")).collect::<Vec<_>>().join(", ")));
         }
-        if let Some(m) = &d.meaning {
-            let cut: String = m.chars().take(300).collect();
-            out.push(format!("Engine meaning:\n```\n{cut}{}\n```", if cut.len() < m.len() { " …" } else { "" }));
-        }
         out.join("\n\n")
     }
 
-    /// How a command looks, as text the editor draws in its own font, when the tables or its expansion say.
+    /// How a command looks, as text the editor draws in its own font, when the symbol tables say.
     fn looks(&self, d: &Described) -> Option<String> {
-        if d.env {
+        if d.env || d.is_own() {
             return None;
         }
-        let table = if d.is_own() { None } else { self.docs.sym.get(&d.name).and_then(|s| s["u"].as_str()).map(str::to_string) };
-        table.or_else(|| d.meaning.as_deref().and_then(|m| self.looks_of(m)))
-    }
-
-    /// The character a macro's expansion shows, when it is a single symbol: `->\\mathbb {R}` is ℝ,
-    /// `->\\leq ` is ≤. Only what the font tables can say for certain; anything else is `None`.
-    fn looks_of(&self, meaning: &str) -> Option<String> {
-        let body = meaning.split_once("->")?.1.trim();
-        let toks: Vec<&str> = body.split(|c: char| c == ' ' || c == '{' || c == '}').filter(|t| !t.is_empty()).collect();
-        match toks.as_slice() {
-            [cs] => self.docs.sym.get(cs.strip_prefix('\\')?).and_then(|s| s["u"].as_str()).map(str::to_string),
-            [alpha, letter] if letter.chars().count() == 1 => math_alphabet(alpha.strip_prefix('\\')?, letter.chars().next()?).map(String::from),
-            _ => None,
-        }
+        self.docs.sym.get(&d.name).and_then(|s| s["u"].as_str()).map(str::to_string)
     }
 
     fn hover(&mut self, p: &Value) -> Value {
         let Some((file, text, off, line, col)) = self.at(p) else { return Value::Null };
         let Some((name, env, a, z)) = token_at(&line, col) else { return Value::Null };
         let Some(r) = self.core.as_mut().and_then(|c| c.lookup(&file, off - col + a, &name, env)) else { return Value::Null };
-        let value = match &r.def {
-            Some(d) => self.markdown_for(d),
-            None => format!("`{}{name}` is not defined here.{}", if env { "" } else { "\\" }, if r.closed { "" } else { " Not reported: the analysis lost track before this point." }),
-        };
+        let Some(d) = &r.def else { return Value::Null };
+        let value = self.markdown_for(d);
         let value = if self.markdown { value } else { value.replace('`', "") };
         json!({"contents": {"kind": if self.markdown { "markdown" } else { "plaintext" }, "value": value}, "range": range_of(&text, off - col + a, off - col + z)})
     }
@@ -692,16 +663,19 @@ impl<H: Host> Server<H> {
             let prefix_at = before[i..].find('{').unwrap() + i + 1;
             let prefix = before[prefix_at..].to_string();
             if !prefix.contains('}') {
-                let Some(r) = self.core.as_mut().and_then(|c| c.names(&file, ls + i, &prefix, true, 300, usize::MAX)) else { return list(vec![], false, String::new()) };
-                let closes = after.starts_with('}');
+                let Some(r) = self.core.as_mut().and_then(|c| c.names(&file, ls + i, &prefix, true, 300, &|_| false)) else { return list(vec![], false, String::new()) };
+                // The rest of a name the cursor is in is replaced too.
+                let rest = after.len() - after.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '*').len();
+                let closes = after[rest..].starts_with('}');
                 let whole = is_begin && count_open(&text, "\\begin") > count_open(&text, "\\end");
                 let open = r.at.envs.last().cloned().unwrap_or_default();
-                let to = off + if closes && whole { 1 } else { 0 };
+                let to = off + rest + if closes && whole { 1 } else { 0 };
                 let mut items = vec![];
                 for (k, d) in r.items.iter().enumerate() {
                     let n = d.name.clone();
                     let insert = if whole { self.env_body(&file, ls + i, d) } else if closes { n.clone() } else { format!("{n}}}") };
-                    let first = if !is_begin && n == open { "0" } else { "1" };
+                    // The environment to close first, then the project's own and those papers use.
+                    let first = if !is_begin && n == open { "0" } else if d.is_own() || snippets::is_offered(&n) { "1" } else { "2" };
                     items.push(json!({"label": n, "kind": 22, "sortText": format!("{first}{k:04}"), "insertTextFormat": fmt, "labelDetails": {"description": where_from(d)}, "detail": where_from(d),
                         "textEdit": edit(ls + prefix_at, to, insert), "data": {"file": file, "offset": ls + i, "name": n, "env": true}}));
                 }
@@ -721,7 +695,8 @@ impl<H: Host> Server<H> {
                 return r;
             }
         }
-        // \name: whole environments (by their name or by \beg), then the commands.
+        // \name: whole environments (by their name or by \beg), then the commands. A name the cursor
+        // is in is replaced whole, and given no arguments when some follow it.
         let b = before.as_bytes();
         let mut j = b.len();
         while j > 0 && (b[j - 1].is_ascii_alphabetic() || b[j - 1] == b'@') {
@@ -730,31 +705,52 @@ impl<H: Host> Server<H> {
         if j > 0 && b[j - 1] == b'\\' {
             let prefix = before[j..].to_string();
             let bs = ls + j - 1;
-            let Some(r) = self.core.as_mut().and_then(|c| c.names(&file, bs, &prefix, false, 100, 120)) else { return list(vec![], false, format!("0 names start with \\{prefix} at this point")) };
-            let mut items = vec![];
+            let rest = after.len() - after.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == '@').len();
+            let (to, bare) = (off + rest, after[rest..].starts_with(['{', '[', '*']));
+            let Some(r) = self.core.as_mut().and_then(|c| c.names(&file, bs, &prefix, false, 100, &snippets::is_offered)) else { return list(vec![], false, format!("0 names start with \\{prefix} at this point")) };
+            // Ranked as the core ranks names (the project's first, then shorter ones, by what is typed
+            // against them), an environment just before its own command.
+            let mut ranked: Vec<((bool, usize, String, u8), Value)> = vec![];
             let bodies = self.env_bodies(&file, bs, &r.snippets);
-            for (i, (d, b)) in r.snippets.iter().zip(bodies).enumerate() {
+            for (d, b) in r.snippets.iter().zip(bodies) {
                 let n = d.name.clone();
                 let body = format!("\\begin{{{b}");
-                items.push(json!({"label": format!("\\begin{{{n}}}"), "kind": 15, "filterText": if n.starts_with(&prefix) { format!("\\{n}") } else { format!("\\begin{{{n}}}") }, "sortText": format!("0{i:04}"), "insertTextFormat": fmt,
-                    "labelDetails": {"detail": args_of(d), "description": where_from(d)}, "detail": where_from(d), "textEdit": edit(bs, off, body), "data": {"file": file, "offset": bs, "name": n, "env": true}}));
+                let filter = if n.starts_with(&prefix) { format!("\\{n}") } else { format!("\\begin{{{n}}}") };
+                ranked.push(((!d.is_own() || !n.starts_with(&prefix), filter.len() - 1, n.clone(), 0), json!({"label": format!("\\begin{{{n}}}"), "kind": 15, "filterText": filter, "insertTextFormat": fmt,
+                    "labelDetails": {"detail": args_of(d), "description": where_from(d)}, "detail": where_from(d), "textEdit": edit(bs, to, body), "data": {"file": file, "offset": bs, "name": n, "env": true}})));
             }
-            for (i, d) in r.items.iter().enumerate() {
+            // An environment offered whole hides its own commands (`\itemize`, `\enditemize`).
+            let hidden = |n: &str| r.snippets.iter().any(|e| e.name == n) || n.strip_prefix("end").is_some_and(snippets::is_offered);
+            for d in r.items.iter().filter(|d| !hidden(&d.name)) {
                 let n = d.name.as_str();
                 // A verbatim argument: `\verb` and its kin read any delimiter, papers write `|` (158 of 205
                 // `\verb` uses); a new-style `v` argument also takes braces.
-                let tail: String = if matches!(n, "verb" | "lstinline" | "Verb") {
+                let tail: String = if bare {
+                    String::new()
+                } else if matches!(n, "verb" | "lstinline" | "Verb") {
                     "|${1}|".to_string()
+                } else if let Some(t) = snippets::command_tail(n).filter(|_| !d.is_own()) {
+                    t.to_string()
                 } else {
                     (1..=args_of_kind(d, &["m", "v"])).map(|k| format!("{{${k}}}")).collect()
                 };
                 let symbol = self.looks(d).map(|u| format!("{u}  ")).unwrap_or_default();
-                items.push(json!({"label": format!("\\{n}"), "kind": if d.is_own() { 6 } else { 3 }, "sortText": format!("1{i:04}"), "insertTextFormat": fmt,
+                let mut item = json!({"label": format!("\\{n}"), "kind": if d.is_own() { 6 } else { 3 }, "insertTextFormat": fmt,
                     "labelDetails": {"detail": args_of(d), "description": format!("{symbol}{}", where_from(d))},
                     // Clients before LSP 3.17 show `detail` instead of `labelDetails`.
                     "detail": format!("{symbol}{}", where_from(d)),
-                    "textEdit": edit(bs, off, format!("\\{}{tail}", n.replace('$', "\\$"))), "data": {"file": file, "offset": bs, "name": n, "env": false}}));
+                    "textEdit": edit(bs, to, format!("\\{}{tail}", n.replace('$', "\\$"))), "data": {"file": file, "offset": bs, "name": n, "env": false}});
+                if tail.starts_with('{') && opens_list(d) {
+                    // Into the argument, with what it takes listed at once (VS Code's command id, which Monaco shares).
+                    item["command"] = json!({"title": "", "command": "editor.action.triggerSuggest"});
+                }
+                ranked.push(((!d.is_own(), n.len(), n.to_string(), 1), item));
             }
+            ranked.sort_by(|a, b| a.0.cmp(&b.0));
+            let items: Vec<Value> = ranked.into_iter().enumerate().map(|(i, (_, mut item))| {
+                item["sortText"] = json!(format!("{i:04}"));
+                item
+            }).collect();
             let total = r.total;
             let envs: Vec<&str> = r.at.envs.iter().skip(1).map(String::as_str).collect();
             let note = format!("{total} names start with \\{prefix} at this point{}", if envs.is_empty() { String::new() } else { format!(", inside {}", envs.join(" › ")) });
@@ -769,62 +765,35 @@ impl<H: Host> Server<H> {
                 return list(items, false, format!("what papers write after \\begin{{{env}}}, commonest first"));
             }
         }
-        // In a key list: key=value, the values; otherwise the keys.
+        // In a key list: key=value of a style the project defines, the values; otherwise the styles.
         if let Some((key, value)) = key_value_at(&before) {
             let r = self.core.as_mut().and_then(|c| c.keys(&file, off, &key));
-            if let Some((family, k)) = r.and_then(|r| Some((r.family, r.items.into_iter().find(|k| k.name == key)?))) {
+            if let Some(family) = r.filter(|r| r.items.iter().any(|k| k.name == key)).map(|r| r.family) {
                 let cmd = self.docs.families.get(&family).cloned().unwrap_or_default();
                 let mined: Vec<String> = self.docs.values["keys"][&cmd][&key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
                 let mined = self.known(&file, off, mined);
-                let is_length = mined.iter().any(|v| is_length_value(v));
-                let mut rows: Vec<(String, String, &str)> = mined.iter().map(|v| (v.clone(), as_snippet(v), "common use")).collect();
-                if is_length {
-                    for n in self.lengths() {
-                        if !mined.contains(&format!("\\{n}")) && (n.contains("width") || n.contains("height") || n.ends_with("size")) {
-                            rows.push((format!("\\{n}"), esc(&format!("\\{n}")), "length"));
-                        }
-                    }
-                }
-                if mined.is_empty() && matches!(k.source, KeySource::Engine { has_default: true, .. }) && !family.starts_with('/') {
-                    rows.push(("true".into(), "true".into(), ""));
-                    rows.push(("false".into(), "false".into(), ""));
-                }
-                let items: Vec<Value> = rows.into_iter().enumerate().map(|(i, (v, ins, d))| json!({"label": v.replace('N', "…"), "kind": 12, "labelDetails": {"description": d}, "filterText": format!("{value}{v}"),
-                    "sortText": format!("{i:03}"), "insertTextFormat": fmt, "textEdit": edit(off - value.len(), off, ins)})).collect();
-                return list(items, false, format!("values of {key}: from use, then the engine’s length registers"));
+                let items: Vec<Value> = mined.iter().enumerate().map(|(i, v)| json!({"label": v.replace('N', "…"), "kind": 12, "labelDetails": {"description": "common use"}, "filterText": format!("{value}{v}"),
+                    "sortText": format!("{i:03}"), "insertTextFormat": fmt, "textEdit": edit(off - value.len(), off, as_snippet(v))})).collect();
+                return list(items, false, format!("values of {key}: from use"));
             }
         }
         if let Some(prefix) = key_prefix_at(&before) {
             let Some(r) = self.core.as_mut().and_then(|c| c.keys(&file, off, &prefix)) else { return list(vec![], false, String::new()) };
             let family = r.family;
-            let cmd = self.docs.families.get(&family).cloned().unwrap_or_default();
-            let common: Vec<String> = self.docs.values["keys"][&cmd].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default();
             let items: Vec<Value> = r.items.iter().map(|k| {
                 let n = k.name.as_str();
-                let (project, needs, desc) = match &k.source {
-                    KeySource::Project { file, line } => (true, false, format!("style, {file}:{line}")),
-                    KeySource::Engine { value_required: true, .. } => (false, true, format!("{family} · needs a value")),
-                    KeySource::Engine { .. } => (false, false, family.clone()),
-                };
-                let rank = if project { "0".to_string() } else if let Some(i) = common.iter().position(|c| c == n) { format!("1{i:03}") } else { "2".into() };
-                let mut item = json!({"label": n, "kind": if project { 6 } else { 10 }, "labelDetails": {"description": desc}, "detail": desc, "sortText": format!("{rank}{n}"),
-                    "textEdit": edit(off - prefix.len(), off, format!("{n}{}", if needs { "=" } else { "" }))});
-                if needs {
-                    // A value comes next: ask the editor for completion again (VS Code's command id, which Monaco shares).
-                    item["command"] = json!({"title": "", "command": "editor.action.triggerSuggest"});
-                }
-                item
+                let desc = format!("style, {}:{}", k.file, k.line);
+                json!({"label": n, "kind": 6, "labelDetails": {"description": desc}, "detail": desc, "sortText": n, "textEdit": edit(off - prefix.len(), off, n.to_string())})
             }).collect();
-            return list(items, false, format!("keys of {family}, from the engine’s key tree and this project’s styles"));
+            return list(items, false, format!("keys of {family}: this project’s styles"));
         }
         Value::Null
     }
 
     /// Standard code actions for a range, so any editor offers them (VS Code's light bulb, Neovim's
     /// `vim.lsp.buf.code_action`), of the kinds in `context.only` when the client names some:
-    /// - quick fixes, recomputed here from the current analysis (nothing depends on the client
-    ///   sending a diagnostic back): a missing citation key's near miss, and an unknown key's
-    ///   nearest key in its family;
+    /// - quick fixes for the problems in `context.diagnostics` that name an unknown command,
+    ///   environment or citation key (a build's, `fixes.rs`, and the missing keys this server reports);
     /// - wrapping the selection in `\verb` with a delimiter the text does not contain; not for an
     ///   empty or multi-line selection (`\verb` ends at the line's end) or text that holds every
     ///   candidate delimiter.
@@ -835,8 +804,7 @@ impl<H: Host> Server<H> {
         let a = offset_of(&text, r["start"]["line"].as_u64().unwrap_or(0), r["start"]["character"].as_u64().unwrap_or(0));
         let z = offset_of(&text, r["end"]["line"].as_u64().unwrap_or(0), r["end"]["character"].as_u64().unwrap_or(0));
         let (a, z) = (a.min(z), z.max(a));
-        let mut actions = self.key_fixes(&uri, &text, a, z, p);
-        actions.extend(self.unknown_key_fixes(&uri, &text, a, z, p));
+        let mut actions = self.quick_fixes(&uri, &text, p);
         let sel = &text[a..z];
         if let Some(d) = ['|', '+', '!', '/', '=', '"', '@', ':', ';', '-'].into_iter().find(|c| !sel.contains(*c)).filter(|_| !sel.is_empty() && !sel.contains('\n')) {
             actions.push(json!({"title": format!("Wrap in \\verb{d}…{d}"), "kind": "refactor.rewrite",
@@ -850,33 +818,9 @@ impl<H: Host> Server<H> {
         Value::Array(actions)
     }
 
-    /// Quick fixes for the unknown keys of the current analysis (`Session::unknown_keys`) that
-    /// meet the byte range `a..z` of the file at `uri` (text `text`): each writes the family's
-    /// nearest key instead, and names the diagnostics of `p`'s context at that key.
-    fn unknown_key_fixes(&mut self, uri: &str, text: &str, a: usize, z: usize, p: &Value) -> Vec<Value> {
-        let Some(file) = self.file_of(uri) else { return vec![] };
-        let Some(s) = self.core.as_ref() else { return vec![] };
-        let Some(fi) = s.file_index(&file) else { return vec![] };
-        let given: Vec<Value> = p["context"]["diagnostics"].as_array().cloned().unwrap_or_default();
-        s.unknown_keys().into_iter().filter(|k| k.file == fi && k.span.start <= z && a <= k.span.end).filter_map(|k| {
-            let n = k.nearest?;
-            let range = range_of(text, k.span.start, k.span.end);
-            let diags: Vec<&Value> = given.iter().filter(|d| d["range"] == range).collect();
-            Some(json!({"title": format!("Replace with {n}"), "kind": "quickfix", "isPreferred": true, "diagnostics": diags,
-                "edit": {"changes": {uri: [{"range": range, "newText": n}]}}}))
-        }).collect()
-    }
-
     /// The names among `names` that are commands defined at byte `offset` of `file`.
     fn defined(&mut self, file: &str, offset: usize, names: &[&str]) -> Vec<String> {
         self.core.as_mut().map(|c| c.defined(file, offset, names)).unwrap_or_default()
-    }
-
-    fn lengths(&mut self) -> Vec<String> {
-        if self.lengths.is_none() {
-            self.lengths = self.core.as_ref().map(Core::lengths);
-        }
-        self.lengths.clone().unwrap_or_default()
     }
 
     /// The mined values whose commands are all defined here (`\linewidth`, a length register).
@@ -885,21 +829,21 @@ impl<H: Host> Server<H> {
         if names.is_empty() {
             return vals;
         }
-        let mut ok = self.defined(file, offset, &names.iter().map(String::as_str).collect::<Vec<_>>());
-        ok.extend(self.lengths());
+        let ok = self.defined(file, offset, &names.iter().map(String::as_str).collect::<Vec<_>>());
         vals.into_iter().filter(|v| cs_names(v).iter().all(|n| ok.contains(n))).collect()
     }
 
     /// A whole environment from just after `\begin{`, as a snippet: name, mandatory arguments, a body,
-    /// `\end`. Bodies mined from 449 projects (`mine/snippets.py`); a line whose command is not defined
-    /// here is left out; the placement argument is a choice of what papers write.
+    /// `\end`. Bodies mined from 449 projects (`mine/snippets.py`), or else those of `snippets.rs`; a line
+    /// whose command is not defined here is left out; the placement argument is a choice of what
+    /// papers write.
     fn env_body(&mut self, file: &str, at: usize, d: &Described) -> String {
         self.env_bodies(file, at, std::slice::from_ref(d)).pop().unwrap_or_default()
     }
 
     /// The commands that start the lines of an environment's mined body.
     fn mined_uses(&self, d: &Described) -> Vec<String> {
-        let Some(mined) = self.docs.mined.get(&d.name).and_then(|m| m.as_str()) else { return vec![] };
+        let Some(mined) = self.docs.mined.get(&d.name).and_then(|m| m.as_str()).or_else(|| snippets::env_body(&d.name)) else { return vec![] };
         mined.split('\n').filter_map(|l| l.strip_prefix("\t\\\\")).map(|l| l.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>()).collect()
     }
 
@@ -917,7 +861,7 @@ impl<H: Host> Server<H> {
 
     fn env_body_with(&self, d: &Described, ok: &[String]) -> String {
         let name = d.name.clone();
-        let Some(mined) = self.docs.mined.get(&name).and_then(|m| m.as_str()).map(str::to_string) else {
+        let Some(mined) = self.docs.mined.get(&name).and_then(|m| m.as_str()).or_else(|| snippets::env_body(&name)).map(str::to_string) else {
             let args: String = (1..=args_of_kind(d, &["m"])).map(|k| format!("{{${k}}}")).collect();
             let item = if d.needs_item { "\\\\item " } else { "" };
             return format!("{name}}}{args}\n\t{item}$0\n\\\\end{{{name}}}");
@@ -959,91 +903,30 @@ impl<H: Host> Server<H> {
         item
     }
 
-    /// Reports for every file whose results changed since the last time: errors for names the analysis
-    /// proved undefined, for missing arguments and for unknown keys of closed families, warnings for
-    /// structural problems, hints for names defined on some paths only.
-    /// A client that asked for the Papers extension also gets the lines whose every use was checked.
-    ///
-    /// Promise: without an engine snapshot (`Core::has_snapshot`) every list is empty. The analysis then reads the
-    /// preamble from package data alone, which is not what the document's engine defines: it would report names the
-    /// document defines as undefined, and miss what it lacks.
+    /// Reports, for every TeX file whose reports changed since the last time, the citation keys that
+    /// exist in no database the document reads (`cite::missing`), as warnings (LaTeX warns and still
+    /// typesets). Nothing while part of the text is not analysed again yet: the editor keeps the
+    /// marks it has (they move with its text) until the analysis is through.
     fn publish(&mut self) {
         if self.core.as_ref().is_none_or(|s| s.pending()) {
-            // Part of the text is not analysed again yet: the editor keeps the marks it has (they move
-            // with its text) until the analysis is through.
             return;
         }
-        let reporting = self.core.as_ref().is_some_and(Core::has_snapshot);
-        let (mut label_diags, (cite_diags, bib_diags)) = if reporting { (self.label_diagnostics(), self.cite_diagnostics()) } else { Default::default() };
-        for (f, list) in cite_diags {
-            label_diags.entry(f).or_default().extend(list);
-        }
+        let mut missing = self.cite_diagnostics();
         let Some(s) = self.core.as_ref() else { return };
-        let marks = s.marks_all();
-        let names: Vec<String> = s.file_names().into_iter().map(str::to_string).collect();
         let mut out = vec![];
-        // The databases: syntax errors (BibTeX's errors) and keys defined again.
-        for (f, list) in bib_diags {
+        for (i, f) in s.file_names().into_iter().enumerate() {
+            let list = missing.remove(&i).unwrap_or_default();
             use std::hash::{Hash, Hasher};
             let mut fp = std::collections::hash_map::DefaultHasher::new();
             list.hash(&mut fp);
-            let fp = fp.finish();
-            if self.published.get(&f) == Some(&fp) {
-                continue;
-            }
-            self.published.insert(f.clone(), fp);
-            let idx = LineIndex::new(s.file_text(&f).unwrap_or(""));
-            let diagnostics: Vec<Value> = list.iter().map(|(a, z, sev, m)| json!({"range": idx.range(*a, *z), "severity": sev, "source": "papers-latex", "message": m})).collect();
-            out.push(self.diagnostics_message(&f, diagnostics));
-        }
-        for (f, (uses, diags)) in names.iter().zip(marks) {
-            let (uses, diags) = if reporting { (uses, diags) } else { Default::default() };
-            let text = s.file_text(f).unwrap_or("");
-            // What would be sent (range in bytes, severity, message), messages formatted: compared
-            // with what was last published before any line and column is computed.
-            let mut list: Vec<(usize, usize, u8, String)> = vec![];
-            for &(a, z, class, _) in &uses {
-                match class {
-                    MarkClass::Undefined => list.push((a, z, ERROR, format!("{} is not defined here", &text[a..z]))),
-                    MarkClass::Possible => list.push((a, z, HINT, format!("{} is defined on some paths to here only", &text[a..z]))),
-                    MarkClass::Defined | MarkClass::Unchecked => {}
-                }
-            }
-            let labels = s.file_index(f).and_then(|i| label_diags.remove(&i)).unwrap_or_default();
-            let diags = diags.into_iter().map(|(a, z, sev, m)| (a, z, match sev { Severity::Error => ERROR, Severity::Warning => WARNING }, m));
-            for (a, z, sev, m) in diags.chain(labels.into_iter().map(|(a, z, m)| (a, z, WARNING, m))) {
-                if !list.iter().any(|x| x.0 == a && x.1 == z) {
-                    list.push((a, z, sev, m));
-                }
-            }
-            let mut lines_checked: Vec<(usize, bool)> = vec![];
-            let mut fp = std::collections::hash_map::DefaultHasher::new();
-            use std::hash::{Hash, Hasher};
-            list.hash(&mut fp);
-            if self.papers {
-                for &(a, _, _, checked) in &uses {
-                    lines_checked.push((a, checked));
-                }
-                lines_checked.hash(&mut fp);
-            }
             let fp = fp.finish();
             if self.published.get(f) == Some(&fp) {
                 continue;
             }
-            self.published.insert(f.clone(), fp);
-            let idx = LineIndex::new(text);
-            let diagnostics: Vec<Value> = list.iter().map(|(a, z, sev, m)| json!({"range": idx.range(*a, *z), "severity": sev, "source": "papers-latex", "message": m})).collect();
+            self.published.insert(f.to_string(), fp);
+            let idx = LineIndex::new(s.file_text(f).unwrap_or(""));
+            let diagnostics: Vec<Value> = list.iter().map(|(a, z, m)| json!({"range": idx.range(*a, *z), "severity": WARNING, "source": "papers-latex", "message": m})).collect();
             out.push(self.diagnostics_message(f, diagnostics));
-            if self.papers {
-                let mut by_line: std::collections::BTreeMap<usize, bool> = Default::default();
-                for (a, checked) in lines_checked {
-                    let l = idx.line(a);
-                    let e = by_line.entry(l).or_insert(true);
-                    *e = *e && checked;
-                }
-                let lines: Vec<usize> = by_line.into_iter().filter(|(_, ok)| *ok).map(|(l, _)| l).collect();
-                out.push(json!({"jsonrpc": "2.0", "method": "papers/checkedLines", "params": {"uri": self.uri_of(f), "lines": lines}}));
-            }
         }
         self.out.extend(out);
     }
@@ -1147,12 +1030,6 @@ fn cs_names(v: &str) -> Vec<String> {
     out
 }
 
-fn is_length_value(v: &str) -> bool {
-    let w = v.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let unit = &v[w.len()..];
-    (v.contains('\\') && (unit.ends_with("width") || unit.ends_with("height"))) || ["Ncm", "Nmm", "Nin", "Npt", "Nem"].iter().any(|u| v.ends_with(u))
-}
-
 /// Escapes text for a snippet.
 fn esc(v: &str) -> String {
     v.chars().flat_map(|c| if matches!(c, '\\' | '$' | '}') { vec!['\\', c] } else { vec![c] }).collect()
@@ -1209,41 +1086,6 @@ fn snippet_to_plain(s: &str) -> String {
     out
 }
 
-/// `\\mathbb{R}` and friends as Unicode mathematical alphanumerics (with the letters Unicode keeps elsewhere).
-fn math_alphabet(alpha: &str, c: char) -> Option<char> {
-    let holes: &[(char, char)] = match alpha {
-        "mathbb" => &[('C', 'ℂ'), ('H', 'ℍ'), ('N', 'ℕ'), ('P', 'ℙ'), ('Q', 'ℚ'), ('R', 'ℝ'), ('Z', 'ℤ')],
-        "mathcal" | "mathscr" => &[('B', 'ℬ'), ('E', 'ℰ'), ('F', 'ℱ'), ('H', 'ℋ'), ('I', 'ℐ'), ('L', 'ℒ'), ('M', 'ℳ'), ('R', 'ℛ'), ('e', 'ℯ'), ('g', 'ℊ'), ('o', 'ℴ')],
-        "mathfrak" => &[('C', 'ℭ'), ('H', 'ℌ'), ('I', 'ℑ'), ('R', 'ℜ'), ('Z', 'ℨ')],
-        _ => &[],
-    };
-    if let Some((_, h)) = holes.iter().find(|(a, _)| *a == c) {
-        return Some(*h);
-    }
-    let (upper, lower, digit) = match alpha {
-        "mathbf" => (0x1D400, Some(0x1D41A), Some(0x1D7CE)),
-        "mathit" => (0x1D434, Some(0x1D44E), None),
-        "bm" | "boldsymbol" => (0x1D468, Some(0x1D482), Some(0x1D7CE)),
-        "mathcal" | "mathscr" => (0x1D49C, Some(0x1D4B6), None),
-        "mathfrak" => (0x1D504, Some(0x1D51E), None),
-        "mathbb" => (0x1D538, Some(0x1D552), Some(0x1D7D8)),
-        "mathsf" => (0x1D5A0, Some(0x1D5BA), Some(0x1D7E2)),
-        "mathtt" => (0x1D670, Some(0x1D68A), Some(0x1D7F6)),
-        "mathrm" => return Some(c),
-        _ => return None,
-    };
-    let code = match c {
-        'A'..='Z' => upper + (c as u32 - 'A' as u32),
-        'a'..='z' => lower? + (c as u32 - 'a' as u32),
-        '0'..='9' => digit? + (c as u32 - '0' as u32),
-        _ => return None,
-    };
-    if alpha == "mathit" && c == 'h' {
-        return Some('ℎ');
-    }
-    char::from_u32(code)
-}
-
 /// `path` as a URI path: bytes other than letters, digits and `/-._~` percent-encoded.
 fn percent_encode(path: &str) -> String {
     path.bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
@@ -1289,7 +1131,7 @@ mod path_tests {
         let main = "\\documentclass{article}\n\\graphicspath{{figures/}}\n\\begin{document}\n\\input{sections/intro}\n\\includegraphics{plot}\n\\end{document}\n";
         let mut srv = test_server(json!({
             "files": [["paper/main.tex", main], ["paper/sections/intro.tex", "Intro\n"], ["paper/sections/method.tex", ""]],
-            "main": "paper/main.tex", "contracts": [], "snapshot": "",
+            "main": "paper/main.tex", "contracts": [],
             "paths": ["paper/figures/plot.pdf", "paper/figures/my plot.png", "paper/refs.bib"],
         }));
         srv.handle(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"rootUri": "file:///w", "capabilities": {"workspace": {"didChangeWatchedFiles": {"dynamicRegistration": true}}}}}));

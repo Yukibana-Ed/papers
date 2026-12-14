@@ -1,4 +1,4 @@
-import type { editor as Editor, IDisposable, languages, Position } from 'monaco-editor/editor/editor.api';
+import type { editor as Editor, IDisposable, IRange, languages, Position } from 'monaco-editor/editor/editor.api';
 import { PROJECT_ROOT_URI, monaco } from '#lib/editor/monaco.ts';
 import type { Reported } from '#lib/problems/model.ts';
 
@@ -61,6 +61,13 @@ interface LspFoldingRange {
     startLine: number;
     endLine: number;
     kind?: string;
+}
+interface LspCodeAction {
+    title: string;
+    kind?: string;
+    isPreferred?: boolean;
+    diagnostics?: LspDiagnostic[];
+    edit?: { changes?: Record<string, { range: LspRange; newText: string }[]> };
 }
 interface LspSymbol {
     name: string;
@@ -159,10 +166,13 @@ class RpcError extends Error {
     }
 }
 
+/** No code actions. */
+const NO_ACTIONS: languages.CodeActionList = { actions: [], dispose: () => {} };
+
 const text = (c: string | { value: string } | undefined): string => (c === undefined ? '' : typeof c === 'string' ? c : c.value);
 
 /** What the editor can take from a language server. */
-export type Feature = 'completion' | 'hover' | 'definition' | 'documentSymbol' | 'references' | 'documentHighlight' | 'documentLink' | 'foldingRange';
+export type Feature = 'completion' | 'hover' | 'definition' | 'documentSymbol' | 'references' | 'documentHighlight' | 'documentLink' | 'foldingRange' | 'codeAction';
 
 /** What differs between language servers: what they are started with, the requests of their own they make, the
  *  diagnostics the editor leaves out (ones that are the compiler's business, not the editor's), the features the editor
@@ -179,10 +189,10 @@ export interface ServerProfile {
 const FEATURES: readonly Feature[] = ['completion', 'hover', 'definition', 'documentSymbol'];
 
 /** Our LaTeX server (packages/latex-lsp, in the content frame): everything it answers but rename, which the editor
- *  does itself (it refuses one while suggesting or without write access); it reports nothing until the engine has
- *  measured the document. */
+ *  does itself (it refuses one while suggesting or without write access). It reports only a citation key that is in no
+ *  database, and its quick fixes are for the problems under the cursor, the build's among them. */
 export const LATEX_PROFILE: ServerProfile = {
-    features: ['completion', 'hover', 'definition', 'documentSymbol', 'references', 'documentHighlight', 'documentLink', 'foldingRange'],
+    features: ['completion', 'hover', 'definition', 'documentSymbol', 'references', 'documentHighlight', 'documentLink', 'foldingRange', 'codeAction'],
 };
 
 /** The document link of `links` at `p`, if any. */
@@ -383,6 +393,7 @@ export class LanguageClient {
                     documentHighlight: {},
                     documentLink: { tooltipSupport: false },
                     foldingRange: { lineFoldingOnly: true },
+                    codeAction: { codeActionLiteralSupport: { codeActionKind: { valueSet: ['quickfix'] } }, isPreferredSupport: true },
                     publishDiagnostics: {},
                 },
                 workspace: { configuration: true, workspaceFolders: true },
@@ -531,6 +542,15 @@ export class LanguageClient {
                             }),
                         ),
                 }),
+            codeAction: id =>
+                monaco.languages.registerCodeActionProvider(
+                    id,
+                    {
+                        provideCodeActions: (model, range, context): Promise<languages.CodeActionList> =>
+                            this.answer(NO_ACTIONS, () => this.quickFixes(model, range, context.markers)),
+                    },
+                    { providedCodeActionKinds: ['quickfix'] },
+                ),
         };
         for (const id of this.languages) for (const f of features) this.disposables.push(providers[f]?.(id) ?? { dispose: () => {} });
     }
@@ -568,6 +588,47 @@ export class LanguageClient {
             }),
             incomplete: !Array.isArray(r) && r?.isIncomplete === true,
         };
+    }
+
+    /** The server's quick fixes for `markers`, the problems Monaco shows in `range` of `model` (any owner's: the build's
+     *  too). None without a problem there. Each fix's edits are of the text as it is now: Monaco refuses them once it
+     *  changed. */
+    private async quickFixes(model: Editor.ITextModel, range: IRange, markers: readonly Editor.IMarkerData[]): Promise<languages.CodeActionList> {
+        if (markers.length === 0) return NO_ACTIONS;
+        const versionId = model.getVersionId();
+        const lspRange = (r: IRange): LspRange => ({
+            start: { line: r.startLineNumber - 1, character: r.startColumn - 1 },
+            end: { line: r.endLineNumber - 1, character: r.endColumn - 1 },
+        });
+        const diagnostics: LspDiagnostic[] = markers.map(m => ({
+            range: lspRange(m),
+            severity: m.severity === monaco.MarkerSeverity.Error ? 1 : m.severity === monaco.MarkerSeverity.Warning ? 2 : 3,
+            message: m.message,
+            ...(m.source === undefined ? {} : { source: m.source }),
+        }));
+        const r = await this.request<LspCodeAction[] | null>('textDocument/codeAction', {
+            textDocument: { uri: model.uri.toString() },
+            range: lspRange(range),
+            context: { diagnostics, only: ['quickfix'] },
+        });
+        const actions = (r ?? [])
+            .filter(a => a.kind === 'quickfix' && a.edit?.changes !== undefined)
+            .map((a): languages.CodeAction => ({
+                title: a.title,
+                kind: 'quickfix',
+                isPreferred: a.isPreferred === true,
+                diagnostics: markers.filter(m => a.diagnostics?.some(d => d.message === m.message) === true),
+                edit: {
+                    edits: Object.entries(a.edit?.changes ?? {}).flatMap(([uri, edits]) =>
+                        edits.map(e => ({
+                            resource: monaco.Uri.parse(uri),
+                            textEdit: { range: toRange(e.range), text: e.newText },
+                            versionId: uri === model.uri.toString() ? versionId : undefined,
+                        })),
+                    ),
+                },
+            }));
+        return { actions, dispose: () => {} };
     }
 
     /** Monaco's completion item for the server's `i`; `fallback` is the range replaced when `i` names none. */

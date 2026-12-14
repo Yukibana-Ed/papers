@@ -333,28 +333,6 @@ impl<H: crate::host::Host> Server<H> {
         Some(json!({"contents": {"kind": if self.markdown { "markdown" } else { "plaintext" }, "value": value}, "range": range_of(text, m.span.start, m.span.end)}))
     }
 
-    /// The label reports for every file: undefined references and duplicate labels, as warnings
-    /// (LaTeX warns on both and still typesets). `(start, end, message)` per file index. Worked
-    /// out from the marks alone: no texts, no titles.
-    pub(super) fn label_diagnostics(&mut self) -> HashMap<usize, Vec<(usize, usize, String)>> {
-        let mut out: HashMap<usize, Vec<(usize, usize, String)>> = HashMap::new();
-        let undefined = self.undefined_labels().unwrap_or_default();
-        let Some(s) = self.core.as_mut() else { return out };
-        let marks = &s.analysis().0.marks;
-        for m in names::duplicates(marks, Ns::Label) {
-            out.entry(m.file).or_default().push((m.span.start, m.span.end, format!("Label `{}' multiply defined", m.name)));
-        }
-        if !undefined.is_empty() {
-            let built = names::built_prefixes(marks, Ns::Label);
-            for m in marks.iter().filter(|m| m.kind == MarkKind::Ref(Ns::Label) && m.sure && undefined.contains(&m.name)) {
-                if built.iter().any(|b| m.name.starts_with(b)) {
-                    continue;
-                }
-                out.entry(m.file).or_default().push((m.span.start, m.span.end, format!("Reference `{}' undefined", m.name)));
-            }
-        }
-        out
-    }
 }
 
 // ----- rename -----
@@ -434,8 +412,8 @@ impl<H: crate::host::Host> Server<H> {
             }
             // Exact or refused: the name written where no mark was read (an alias of `\\ref`, a
             // command without a contract), or what a wrapper of the document writes of it in any
-            // group not read with its type (`\\thmref{x}` for `thm:x`, where the snapshot hides the
-            // wrapper's arguments; `{x}` after an alias of the wrapper), would be left behind.
+            // group not read with its type (`\\thmref{x}` for `thm:x`, where the wrapper's arguments
+            // are not typed; `{x}` after an alias of the wrapper), would be left behind.
             // Arguments read as something else than a key-value list (verbatim, a citation, a file)
             // cannot hold a label's name.
             let mut written: Vec<(bool, &str)> = vec![(false, m.name.as_str())];
@@ -483,7 +461,7 @@ impl<H: crate::host::Host> Server<H> {
             return Err(format!("\\{new} is not one control word under the catcodes where \\{name} is used"));
         }
         let s = self.core.as_mut().ok_or("no project")?;
-        let defined = s.outside_name(&new) || s.in_snapshot(&new) || {
+        let defined = s.outside_name(&new) || {
             let (a, _) = s.analysis();
             a.defs.iter().any(|d| d.name == new) || a.uses.iter().any(|u| u.name == new && !u.env)
         };

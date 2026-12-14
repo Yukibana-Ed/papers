@@ -3,8 +3,7 @@
 //! The core never does I/O. A driver gives it a host and tells it which paths changed; the core
 //! reads them again then (`Core::files_changed`). Reads are synchronous: in WebAssembly from what
 //! the page handed over (`MemHost`), in the lab's stdio server from a folder (`DiskHost`). Engine
-//! data is not the host's: package data is a parameter of `Core::open`, a snapshot is given with
-//! `Core::set_snapshot`.
+//! data is not the host's: package data is a parameter of `Core::open`.
 
 use std::collections::BTreeMap;
 

@@ -2,9 +2,8 @@
 //! defined and referred to, which are duplicated, which may be built by macros, and where comments
 //! name them. Everything is a function of the analysis' marks and the texts.
 
-use crate::analyze::{Mark, MarkKind, Ns};
-use std::collections::HashMap;
-use std::hash::{BuildHasherDefault, Hasher};
+use crate::analyze::{Mark, Ns};
+use std::hash::Hasher;
 use std::ops::Range;
 
 /// The name is built by macros (`eq:\\thesection`, `#1`): its value is not known from the source.
@@ -25,24 +24,6 @@ pub fn mark_at(marks: &[Mark], file: usize, offset: usize) -> Option<&Mark> {
 /// changes or makes one.
 pub fn built_prefixes(marks: &[Mark], ns: Ns) -> Vec<&str> {
     marks.iter().filter(|m| m.kind.key().is_some_and(|k| k.0 == ns)).filter_map(|m| m.name.find(['\\', '#']).map(|k| &m.name[..k])).collect()
-}
-
-/// Duplicate definitions in `ns`: every site of a literal name defined more than once, outside
-/// conditionals.
-pub fn duplicates(marks: &[Mark], ns: Ns) -> Vec<&Mark> {
-    // Run after every analysis, over every label: one pass, a hash map with a fast hasher.
-    let defs: Vec<&Mark> = marks.iter().filter(|m| m.kind == MarkKind::Def(ns) && m.sure).collect();
-    let mut count: HashMap<&str, u32, BuildHasherDefault<Fx>> = HashMap::with_capacity_and_hasher(defs.len(), Default::default());
-    let mut any = false;
-    for m in &defs {
-        let n = count.entry(&m.name).or_default();
-        *n += 1;
-        any |= *n == 2;
-    }
-    if !any {
-        return vec![];
-    }
-    defs.into_iter().filter(|m| count[m.name.as_str()] > 1 && !built(&m.name)).collect()
 }
 
 /// A fast non-cryptographic hasher (FNV-1a) for short keys from the document's own text.

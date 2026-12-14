@@ -9,6 +9,22 @@ describe('readable', () => {
         expect(readable('Undefined control sequence.', 'l.7 Feedback \\foo\n bar')).toEqual({ message: 'Unknown command \\foo' });
     });
 
+    it('names the control sequence at the end of the top line of the context, as TeX does', () => {
+        // pdfTeX 1.40.25 logs of papers with injected typos; the l.<n> line names \maketitle and \end.
+        const author = ['\\@author ...hen Mell\\textsuperscriptqq {1}\\quadqq ', `${' '.repeat(50)}Ziwei Zhou\\textsuperscript...`, 'l.60 \\maketitle'].join('\n');
+        expect(readable('Undefined control sequence.', author)).toEqual({ message: 'Unknown command \\quadqq' });
+        const table = ['<recently read> \\smallqq ', ' '.repeat(25), 'l.231     \\end{tabularx}'].join('\n');
+        expect(readable('Undefined control sequence.', table)).toEqual({ message: 'Unknown command \\smallqq' });
+        expect(readable('Undefined control sequence.', '<argument> \\__papers_undefined:n \n{x}\nl.4 \\use:n')).toEqual({ message: 'Unknown command \\__papers_undefined:n' });
+    });
+
+    it('names the last control sequence of the l.<n> line when the top line does not end with one', () => {
+        // The top line is cut at its start, inside the name.
+        const cut = ['\\@IEEEgobbleleadPARNLSP ...EnextgobbleleadPARNLSP ', ' '.repeat(50), 'l.63 \\inputqq', '             {tex/0.abstract}'].join('\n');
+        expect(readable('Undefined control sequence.', cut)).toEqual({ message: 'Unknown command \\inputqq' });
+        expect(readable('Undefined control sequence.', 'l.5 a~')).toEqual({ message: 'Unknown command' });
+    });
+
     it('rewords the common TeX errors and leaves others alone', () => {
         expect(readable("LaTeX Error: File `tikzz.sty' not found.")?.message).toBe('tikzz.sty is not in TeX Live or the project');
         // A file of the repository that was not loaded is named with why, by its path in the project.

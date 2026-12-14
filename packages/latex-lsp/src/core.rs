@@ -1,18 +1,16 @@
 //! The analysis core: one open project kept up to date across edits, and the questions an editor
 //! asks about it, as a typed Rust API. It knows nothing of LSP, JSON-RPC or I/O: files come from a
-//! `Host`, engine data is given to it (`PackageData` at `open`, a `Snapshot` when a build made
-//! one), positions are byte offsets, answers are plain structs. `lsp.rs` is the one place that
+//! `Host`, engine data is given to it (`PackageData` at `open`), positions are byte offsets, answers are plain structs. `lsp.rs` is the one place that
 //! turns them into protocol messages; the drivers (`driver.rs`) move messages and give it idle time.
 
 use crate::{bib, cite};
-use crate::analyze::{self, Certainty, Db, Def, Edit, Options, Origin, Placement, Project, Run, Status};
+use crate::analyze::{self, Certainty, Db, Def, Edit, Origin, Placement, Project, Run};
 use crate::contract::{Contract, Purity};
-use crate::engine::{Dump, Entry};
 use crate::host::{Host, ReadError};
 use crate::keys;
 use crate::lex::line_of;
 use crate::sig::{Arg, Ty};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// The package data an analysis needs: the contracts of the packages a project may load, a
 /// release asset per engine and year. Required to open a project (`Core::open`): without it every
@@ -26,24 +24,6 @@ impl PackageData {
     /// The contracts `contracts`, one per package (the last of a name wins).
     pub fn new(contracts: Vec<Contract>) -> PackageData {
         PackageData { contracts }
-    }
-}
-
-/// What the engine measured on one build of the document: its names at `\begin{document}`, and
-/// what the document's own commands define when run (its document probes).
-#[derive(Clone, Debug, Default)]
-pub struct Snapshot {
-    names: Dump,
-    doc_purity: HashMap<String, Purity>,
-}
-
-impl Snapshot {
-    /// From the engine's dump (`oracle/dump.lua`: one JSON entry per line; lines that are not an
-    /// entry are skipped) and the document probes' answers. An empty dump is a project that never
-    /// compiled: the analysis then runs the preamble from the package contracts.
-    pub fn new(dump: &str, doc_purity: HashMap<String, Purity>) -> Snapshot {
-        let names = dump.lines().filter_map(|l| serde_json::from_str::<Entry>(l).ok()).map(|e| (e.n.clone(), e)).collect();
-        Snapshot { names, doc_purity }
     }
 }
 
@@ -104,20 +84,8 @@ pub struct Core {
     project: Project,
     main: usize,
     db: Db,
-    /// The engine's name table at `\begin{document}`; empty when the project never compiled, and
-    /// then never given to the analysis as the truth (see `opts`).
-    snapshot: Dump,
-    /// Treat commands whose effects nobody measured as defining nothing: unsound, the lab's only.
-    eager: bool,
-    /// What the engine measured for this document's own commands at `\\begin{document}`.
-    doc_purity: HashMap<String, Purity>,
     run: Option<Run>,
-    key_tree: BTreeMap<String, keys::Key>,
-    /// The key families whose code stops with an error on a key it does not define, as the
-    /// contracts say (`Contract::closed_keys`).
-    closed_keys: HashSet<String>,
-    index: analyze::SnapIndex,
-    /// The snapshot's sectioning commands, floats and theorem-like environments.
+    /// The standard sectioning commands, floats and theorem-like environments.
     tables: crate::structure::Tables,
     /// How checkpoints are placed, and where edits and requests happened lately.
     place: PlaceConfig,
@@ -196,36 +164,6 @@ struct Spot {
     time: u64,
 }
 
-/// The class of a use as the editor marks it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MarkClass {
-    /// Defined on every path to the use.
-    Defined,
-    /// Defined on some paths to the use only.
-    Possible,
-    /// Proved undefined where it is checked.
-    Undefined,
-    /// Not checked (open world, preamble, deferred), or undefined where that proves nothing.
-    Unchecked,
-}
-
-/// The mark of `u`: undefined only where it is checked (closed world, in the body, not deferred).
-fn mark_class(u: &analyze::Use) -> MarkClass {
-    match (u.status, u.closed, u.deferred || !u.in_body) {
-        (Status::Undefined, true, false) => MarkClass::Undefined,
-        (Status::Defined(Certainty::Definite), _, _) => MarkClass::Defined,
-        (Status::Defined(Certainty::Possible), _, _) => MarkClass::Possible,
-        _ => MarkClass::Unchecked,
-    }
-}
-
-/// How serious a diagnostic is; the engine decides (an error stops it, a warning does not).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Severity {
-    Error,
-    Warning,
-}
-
 /// Where a definition comes from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DefOrigin {
@@ -260,9 +198,6 @@ pub struct Described {
     pub effects: Effects,
     /// The environments outside which it does not exist.
     pub only_in: Vec<String>,
-    /// The engine's meaning, cut as the query asked; `None` for environments and names the
-    /// snapshot does not have.
-    pub meaning: Option<String>,
     /// An environment whose contract says its body starts with `\item`.
     pub needs_item: bool,
 }
@@ -279,8 +214,6 @@ impl Described {
 pub struct Lookup {
     /// The analysis read up to the position (false: the main file does not read it before its end).
     pub reached: bool,
-    /// The world is closed there: a name not defined is proved undefined.
-    pub closed: bool,
     pub in_body: bool,
     /// The environments open there, outermost first.
     pub envs: Vec<String>,
@@ -301,26 +234,19 @@ pub struct Names {
     pub at: Lookup,
 }
 
-/// Where a key offered for a key list comes from.
-#[derive(Clone, Debug)]
-pub enum KeySource {
-    /// The engine's key tree.
-    Engine { value_required: bool, has_default: bool },
-    /// A style the project defines (`name/.style` in a key list): file, 1-based line.
-    Project { file: String, line: usize },
-}
-
+/// A key offered for a key list: a style the project defines (`name/.style` in a key list), with
+/// its file and 1-based line.
 #[derive(Clone, Debug)]
 pub struct KeyItem {
     pub name: String,
-    pub source: KeySource,
+    pub file: String,
+    pub line: usize,
 }
 
 /// The keys a key list at a position takes.
 #[derive(Clone, Debug)]
 pub struct Keys {
     pub family: String,
-    /// The engine's keys (at most 400), then the project's styles.
     pub items: Vec<KeyItem>,
 }
 
@@ -331,20 +257,15 @@ pub struct Idle {
     pub work: usize,
     /// Work is left: call again.
     pub pending: bool,
-    /// An analysis that had stopped early is through: its diagnostics are new.
+    /// An analysis that had stopped early is through: what it reports is new.
     pub finished: bool,
 }
 
-/// Per file, what an editor marks: the uses (start, end, class, checked) and the other
-/// diagnostics (start, end, severity, message).
-pub type FileMarks = (Vec<(usize, usize, MarkClass, bool)>, Vec<(usize, usize, Severity, String)>);
-
 impl Core {
     /// Opens the project `host` holds, compiled from `main` (or the file `find_main` picks), with
-    /// the package data `package` and the engine's measurements `snapshot` (`Snapshot::default()`
-    /// for a project never compiled), and analyses it (within `place`'s budget; `idle` finishes).
+    /// the package data `package`, and analyses it (within `place`'s budget; `idle` finishes).
     /// Reads every source (`is_source`) and database (`is_bib`) the host has as text.
-    pub fn open(host: &dyn Host, package: PackageData, snapshot: Snapshot, main: Option<&str>, place: PlaceConfig) -> Result<Core, OpenError> {
+    pub fn open(host: &dyn Host, package: PackageData, main: Option<&str>, place: PlaceConfig) -> Result<Core, OpenError> {
         let paths = host.paths();
         let mut files = vec![];
         let mut bibs = vec![];
@@ -367,20 +288,12 @@ impl Core {
                 Ok(_) => OpenError::MainNotSource(main_name),
             });
         };
-        let closed_keys = package.contracts.iter().flat_map(|c| c.closed_keys.iter().cloned()).collect();
-        let Snapshot { names, doc_purity } = snapshot;
         let mut c = Core {
             paths,
             project: Project { files },
             main,
             db: Db { contracts: package.contracts.into_iter().map(|c| (c.name.clone(), c)).collect() },
-            closed_keys,
-            key_tree: keys::tree(&names),
-            index: analyze::SnapIndex::new(&names),
-            tables: crate::structure::classify(&names),
-            snapshot: names,
-            eager: false,
-            doc_purity,
+            tables: crate::structure::Tables::standard(),
             run: None,
             place,
             heat: vec![],
@@ -392,24 +305,6 @@ impl Core {
         };
         c.full();
         Ok(c)
-    }
-
-    /// A build made new measurements: analyses the project again with them.
-    pub fn set_snapshot(&mut self, snapshot: Snapshot) {
-        let Snapshot { names, doc_purity } = snapshot;
-        self.key_tree = keys::tree(&names);
-        self.index = analyze::SnapIndex::new(&names);
-        self.tables = crate::structure::classify(&names);
-        self.snapshot = names;
-        self.doc_purity = doc_purity;
-        self.full();
-    }
-
-    /// The document probes answered (`Snapshot::new`'s `doc_purity`) for the snapshot the core
-    /// holds: analyses the project again with them.
-    pub fn set_doc_purity(&mut self, doc_purity: HashMap<String, Purity>) {
-        self.doc_purity = doc_purity;
-        self.full();
     }
 
     /// The host's copy of the `changed` paths is new (added, changed or deleted): reads them
@@ -503,14 +398,8 @@ impl Core {
         }
     }
 
-    fn opts(&self) -> Options<'_> {
-        // A project that never compiled has no snapshot: the analysis then runs the preamble from the
-        // package contracts instead of taking an empty name table as the truth at \begin{document}.
-        Options { snapshot: (!self.snapshot.is_empty()).then_some(&self.snapshot), assume_pure: self.eager, doc_purity: Some(&self.doc_purity), index: Some(&self.index), ..Default::default() }
-    }
-
     fn full(&mut self) {
-        let run = analyze::run_full_at(&self.project, &self.db, self.opts(), self.main, &self.placement());
+        let run = analyze::run_full_at(&self.project, &self.db, self.main, &self.placement());
         self.run = Some(run);
     }
 
@@ -575,7 +464,7 @@ impl Core {
     /// A probe at a position, taking dense checkpoints on the way when the policy says so.
     fn probe_here(&self, f: usize, offset: usize) -> analyze::Probe<'_> {
         let place = self.placement();
-        analyze::probe_at(self.run(), &self.project, &self.db, self.opts(), self.main, f, offset, self.place.probe_densify.then_some(&place), self.clock)
+        analyze::probe_at(self.run(), &self.project, &self.db, self.main, f, offset, self.place.probe_densify.then_some(&place), self.clock)
     }
 
     /// Takes dense checkpoints around the places worked on lately that have none yet, within about
@@ -594,7 +483,7 @@ impl Core {
             if have > 0 {
                 continue;
             }
-            let p = analyze::probe_at(run, &self.project, &self.db, self.opts(), self.main, f, end, Some(&place), self.clock);
+            let p = analyze::probe_at(run, &self.project, &self.db, self.main, f, end, Some(&place), self.clock);
             done += p.steps;
             let (from, taken) = (p.from, p.taken);
             self.absorb(from, taken);
@@ -610,7 +499,7 @@ impl Core {
         if was {
             let run = self.run.take().unwrap();
             let before = run.steps;
-            let run = analyze::continue_run(run, &self.project, &self.db, self.opts(), self.main, &self.placement(), self.clock, budget);
+            let run = analyze::continue_run(run, &self.project, &self.db, self.main, &self.placement(), self.clock, budget);
             work = run.steps - before;
             self.run = Some(run);
             self.evict();
@@ -622,12 +511,6 @@ impl Core {
     }
 
     fn describe(&self, name: &str, env: bool, d: &Def) -> Described {
-        self.describe_at(name, env, d, usize::MAX)
-    }
-
-    /// `describe` with the engine's meaning cut to about `meaning_max` bytes (a list needs only its
-    /// start: whether it is one symbol).
-    fn describe_at(&self, name: &str, env: bool, d: &Def, meaning_max: usize) -> Described {
         let origin = match &d.origin {
             Origin::Package(p) => DefOrigin::Package(p.clone()),
             Origin::Source { file, span } => DefOrigin::Source { file: self.project.files[*file].0.clone(), line: line_of(&self.project.files[*file].1, span.start) + 1, start: span.start, end: span.end },
@@ -639,23 +522,6 @@ impl Core {
             Purity::Unknown if matches!(d.origin, Origin::Source { .. }) && !d.effectful => Effects::Nothing,
             Purity::Unknown => Effects::Unknown,
         };
-        let meaning = if env {
-            None
-        } else {
-            self.snapshot.get(name).map(|e| {
-                if e.m.is_empty() {
-                    format!("primitive ({})", e.c)
-                } else if e.m.len() > meaning_max {
-                    let mut k = meaning_max;
-                    while !e.m.is_char_boundary(k) {
-                        k -= 1;
-                    }
-                    format!("{}…", &e.m[..k])
-                } else {
-                    e.m.clone()
-                }
-            })
-        };
         Described {
             name: name.to_string(),
             env,
@@ -665,7 +531,6 @@ impl Core {
             origin,
             effects,
             only_in: d.only_in.clone(),
-            meaning,
             needs_item: env && self.db.contracts.values().any(|c| c.envs.get(name).is_some_and(|e| e.needs_item)),
         }
     }
@@ -699,7 +564,7 @@ impl Core {
         }
         self.touch(f, start);
         let prev = self.run.take().unwrap();
-        let run = analyze::run_edit_at(prev, &self.project, &self.db, self.opts(), self.main, edit, &self.placement(), self.clock, self.place.budget);
+        let run = analyze::run_edit_at(prev, &self.project, &self.db, self.main, edit, &self.placement(), self.clock, self.place.budget);
         self.run = Some(run);
         self.evict();
         true
@@ -769,7 +634,7 @@ impl Core {
     pub fn resources(&mut self) -> Vec<cite::Resource> {
         self.settle();
         let a = &self.run().analysis;
-        let loaded = |p: &str| a.loaded.iter().any(|l| l == p) || self.snapshot.contains_key(&format!("ver@{p}.sty"));
+        let loaded = |p: &str| a.loaded.iter().any(|l| l == p);
         cite::resources(&self.project.files, &a.regions, self.main_name(), &self.paths, &loaded)
     }
 
@@ -794,7 +659,6 @@ impl Core {
                 }
             }
         }
-        ks.problems = cite::db_problems(&ks, &dbs);
         let ks = std::rc::Rc::new(ks);
         *self.keyset.borrow_mut() = Some((self.bib_gen, targets, defines, ks.clone()));
         ks
@@ -804,33 +668,6 @@ impl Core {
     /// the analysis of an edit is not finished.
     pub fn keyset_now(&self) -> Option<std::rc::Rc<cite::KeySet>> {
         self.keyset.borrow().as_ref().filter(|k| k.0 == self.bib_gen).map(|k| k.3.clone())
-    }
-
-    /// Everything an editor marks, for every source in one pass over the analysis (`FileMarks`, in
-    /// the order of `file_names`).
-    pub fn marks_all(&self) -> Vec<FileMarks> {
-        let a = &self.run().analysis;
-        let mut out = vec![(vec![], vec![]); self.project.files.len()];
-        for u in &a.uses {
-            out[u.file].0.push((u.span.start, u.span.end, mark_class(u), u.closed && !u.deferred && u.in_body));
-        }
-        for d in &a.diags {
-            out[d.file].1.push((d.span.start, d.span.end, if d.error { Severity::Error } else { Severity::Warning }, d.message.clone()));
-        }
-        for k in self.unknown_keys() {
-            let message = match &k.nearest {
-                Some(n) => format!("{} is not a {} key · {n}", k.name, k.family),
-                None => format!("{} is not a {} key", k.name, k.family),
-            };
-            out[k.file].1.push((k.span.start, k.span.end, Severity::Error, message));
-        }
-        out
-    }
-
-    /// The unknown keys of the current analysis (`keys::unknown`).
-    pub fn unknown_keys(&self) -> Vec<keys::UnknownKey> {
-        let Some(run) = self.run.as_ref() else { return vec![] };
-        keys::unknown(&run.analysis, &self.project.files, &self.snapshot, &self.key_tree, &self.closed_keys)
     }
 
     /// The analysis of the whole text (an analysis that stopped early is finished first), with the
@@ -863,7 +700,7 @@ impl Core {
         self.touch(f, offset);
         let mut p = self.probe_here(f, offset);
         let def = p.lookup(name, env).map(|d| self.describe(name, env, d));
-        let out = Lookup { reached: p.reached(), closed: p.closed(), in_body: p.in_body(), envs: p.envs(), def };
+        let out = Lookup { reached: p.reached(), in_body: p.in_body(), envs: p.envs(), def };
         let (from, taken) = (p.from, std::mem::take(&mut p.taken));
         drop(p);
         self.absorb(from, taken);
@@ -871,10 +708,11 @@ impl Core {
     }
 
     /// The commands (environments when `env`) defined at byte `offset` of `file` that start with
-    /// `prefix`, public ones only unless `prefix` has an `@`: at most `limit`, meanings cut to
-    /// about `meaning_max` bytes; after a backslash also whole environments (`Names::snippets`).
+    /// `prefix`, public ones only unless `prefix` has an `@`: at most `limit`; after a backslash
+    /// also whole environments (`Names::snippets`): those the project defines, and those defined
+    /// there that `offer` accepts.
     /// `None` when the project has no such source.
-    pub fn names(&mut self, file: &str, offset: usize, prefix: &str, env: bool, limit: usize, meaning_max: usize) -> Option<Names> {
+    pub fn names(&mut self, file: &str, offset: usize, prefix: &str, env: bool, limit: usize, offer: &dyn Fn(&str) -> bool) -> Option<Names> {
         let f = self.settle_for(file, offset)?;
         self.touch(f, offset);
         let mut p = self.probe_here(f, offset);
@@ -884,27 +722,25 @@ impl Core {
         // Project definitions first, then shorter names.
         names.sort_by_key(|(n, d)| (!matches!(d.origin, Origin::Source { .. }), n.len(), (*n).clone()));
         let total = names.len();
-        let items: Vec<Described> = names.into_iter().take(limit).map(|(n, d)| self.describe_at(n, env, d, meaning_max)).collect();
+        let items: Vec<Described> = names.into_iter().take(limit).map(|(n, d)| self.describe(n, env, d)).collect();
         // After a backslash: whole environments too, found by their own name (`\\enum`) or by
-        // `\\beg`. An environment is a name whose `\\x` and `\\endx` are both macros (not
-        // `\\input` and `\\endinput`), or one the project defines.
+        // `\\beg`.
         let mut snippets = vec![];
         if !env && !prefix.is_empty() {
             let by_begin = "begin".starts_with(prefix);
-            let is_macro = |n: &str| self.snapshot.get(n).is_some_and(|e| e.c.ends_with("call"));
             let mut envs = p.names(if by_begin { "" } else { prefix }, true);
-            envs.retain(|(n, d)| crate::engine::is_public(n) && (matches!(d.origin, Origin::Source { .. }) || (is_macro(n) && is_macro(&format!("end{n}")))));
-            envs.sort_by_key(|(n, d)| (!n.starts_with(prefix), !matches!(d.origin, Origin::Source { .. }), n.len(), (*n).clone()));
+            envs.retain(|(n, d)| crate::engine::is_public(n) && (matches!(d.origin, Origin::Source { .. }) || offer(n)));
+            envs.sort_by_key(|(n, _)| (!n.starts_with(prefix), n.len(), (*n).clone()));
             snippets = envs.into_iter().take((limit / 3).min(200)).map(|(n, d)| self.describe(n, true, d)).collect();
         }
-        let at = Lookup { reached: p.reached(), closed: p.closed(), in_body: p.in_body(), envs: p.envs(), def: None };
+        let at = Lookup { reached: p.reached(), in_body: p.in_body(), envs: p.envs(), def: None };
         drop(p);
         self.absorb(taken.0, taken.1);
         Some(Names { items, snippets, total, at })
     }
 
-    /// The keys starting with `prefix` for the key list around byte `offset` of `file`: the
-    /// engine's, then the styles the project defines. `None` outside a key list of known family.
+    /// The keys starting with `prefix` for the key list around byte `offset` of `file`: the styles
+    /// the project defines. `None` outside a key list of known family.
     pub fn keys(&mut self, file: &str, offset: usize, prefix: &str) -> Option<Keys> {
         let f = self.settle_for(file, offset)?;
         let run = self.run();
@@ -913,12 +749,7 @@ impl Core {
             Ty::Keys(p) => Some(p.clone()),
             _ => None,
         })?;
-        let mut items: Vec<KeyItem> = keys::completions(&self.key_tree, &family, prefix)
-            .into_iter()
-            .filter(|(k, _)| !k.contains("/.") && !k.contains('@'))
-            .take(400)
-            .map(|(k, v)| KeyItem { name: k.to_string(), source: KeySource::Engine { value_required: v.value_required, has_default: v.has_default } })
-            .collect();
+        let mut items = vec![];
         // Styles the project defines itself: `name/.style` written in a key list.
         let mut own: HashMap<String, (usize, usize)> = HashMap::new();
         for r in run.analysis.regions.iter().filter(|r| matches!(&r.lang, Ty::Keys(p) if *p == family)) {
@@ -930,35 +761,32 @@ impl Core {
             }
         }
         for (n, (rf, ro)) in own {
-            items.push(KeyItem { name: n, source: KeySource::Project { file: self.project.files[rf].0.clone(), line: line_of(&self.project.files[rf].1, ro) + 1 } });
+            items.push(KeyItem { name: n, file: self.project.files[rf].0.clone(), line: line_of(&self.project.files[rf].1, ro) + 1 });
         }
         Some(Keys { family, items })
     }
 
-    /// The length registers the engine holds (`\linewidth`, the project's `\newlength` ones), sorted.
-    pub fn lengths(&self) -> Vec<String> {
-        let mut names: Vec<String> = self.snapshot.iter().filter(|(n, e)| matches!(e.c.as_str(), "assign_dimen" | "assign_glue") && crate::engine::is_public(n)).map(|(n, _)| n.clone()).collect();
-        names.sort();
-        names
+    /// Every public command (environment when `env`) defined at byte `offset` of `file`; `None`
+    /// when the project has no such source.
+    pub fn names_at(&mut self, file: &str, offset: usize, env: bool) -> Option<Vec<String>> {
+        let f = self.settle_for(file, offset)?;
+        let p = self.probe_here(f, offset);
+        let names = p.names("", env).into_iter().map(|(n, _)| n.clone()).filter(|n| crate::engine::is_public(n)).collect();
+        let (from, taken) = (p.from, p.taken);
+        self.absorb(from, taken);
+        Some(names)
     }
 
     /// Which of `names` are commands defined at byte `offset` of `file`, in the order given.
     pub fn defined(&mut self, file: &str, offset: usize, names: &[&str]) -> Vec<String> {
         let Some(f) = self.settle_for(file, offset) else { return vec![] };
-        let p = analyze::probe(self.run(), &self.project, &self.db, self.opts(), self.main, f, offset);
+        let p = analyze::probe(self.run(), &self.project, &self.db, self.main, f, offset);
         names.iter().filter(|n| p.names(n, false).iter().any(|(m, _)| m == *n)).map(|n| n.to_string()).collect()
     }
 
-    /// The sectioning commands, floats and theorem-like environments the engine's names hold (see
-    /// `structure::classify`).
+    /// The standard sectioning commands, floats and theorem-like environments.
     pub fn tables(&self) -> &crate::structure::Tables {
         &self.tables
-    }
-
-    /// The sectioning command the macro `\\name` amounts to by the engine's meaning (see
-    /// `structure::wrapper`).
-    pub fn wrapper(&self, name: &str) -> Option<crate::structure::Sect> {
-        crate::structure::wrapper(&self.snapshot, &self.tables, name)
     }
 
     /// The environments whose body is not TeX, as the loaded contracts say.
@@ -966,38 +794,21 @@ impl Core {
         self.db.contracts.values().flat_map(|c| c.envs.iter().filter(|e| e.1.verbatim).map(|e| e.0.as_str())).collect()
     }
 
-    /// The text `\\name` stands for when the engine's meaning of it is plain text (`EvalSys`), with
-    /// no parameters, commands or groups.
-    pub fn text_macro(&self, name: &str) -> Option<&str> {
-        let e = self.snapshot.get(name).filter(|e| e.c.ends_with("call"))?;
-        e.m.strip_prefix("->").filter(|b| !b.is_empty() && !b.contains(['\\', '#', '{', '}', '$']))
-    }
-
     /// The index of a source by name.
     pub fn file_index(&self, name: &str) -> Option<usize> {
         self.project.files.iter().position(|f| f.0 == name)
     }
 
-    /// Some package's contract, or the engine as a primitive, defines `name`.
+    /// Some package's contract defines `name`.
     pub fn outside_name(&self, name: &str) -> bool {
-        self.db.contracts.values().any(|c| c.cmds.contains_key(name)) || self.snapshot.get(name).is_some_and(|e| !e.c.ends_with("call"))
-    }
-
-    /// Whether the engine measured the document: a snapshot was given (`open`, `set_snapshot`).
-    pub fn has_snapshot(&self) -> bool {
-        !self.snapshot.is_empty()
-    }
-
-    /// The engine's names at `\\begin{document}` hold `name`.
-    pub fn in_snapshot(&self, name: &str) -> bool {
-        self.snapshot.contains_key(name)
+        self.db.contracts.values().any(|c| c.cmds.contains_key(name))
     }
 
     /// Finishes an analysis that stopped early, so that answers about any position hold.
     fn settle(&mut self) {
         if self.pending() {
             let run = self.run.take().unwrap();
-            let run = analyze::continue_run(run, &self.project, &self.db, self.opts(), self.main, &self.placement(), self.clock, usize::MAX);
+            let run = analyze::continue_run(run, &self.project, &self.db, self.main, &self.placement(), self.clock, usize::MAX);
             self.run = Some(run);
             self.evict();
         }
@@ -1033,17 +844,14 @@ mod tests {
     use crate::host::MemHost;
 
     fn kernel() -> Contract {
-        crate::contract::parse_toml(include_str!("../contracts/latex.toml")).unwrap()
+        crate::contract::with_conditionals(crate::contract::parse_toml(include_str!("../contracts/latex.toml")).unwrap())
     }
 
-    /// A core on `files` (path, text), compiled from `main.tex`, with the kernel's contract and a
-    /// stand-in snapshot (`engine::stand_in_snapshot`) when `compiled`; `others` are the project's
-    /// other paths.
-    fn open(files: &[(&str, &str)], others: &[&str], compiled: bool) -> (MemHost, Core) {
-        let texts: Vec<(String, String)> = files.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
-        let snapshot = if compiled { Snapshot::new(&crate::engine::stand_in_snapshot(&[kernel()], &texts), HashMap::new()) } else { Snapshot::default() };
-        let host = MemHost::new(texts.iter().map(|(p, t)| (rel(p), t.clone())).collect(), others.iter().map(|p| rel(p)).collect());
-        let core = Core::open(&host, PackageData::new(vec![kernel()]), snapshot, Some("main.tex"), PlaceConfig::predictive()).unwrap();
+    /// A core on `files` (path, text), compiled from `main.tex`, with the kernel's contract;
+    /// `others` are the project's other paths.
+    fn open(files: &[(&str, &str)], others: &[&str]) -> (MemHost, Core) {
+        let host = MemHost::new(files.iter().map(|(p, t)| (rel(p), t.to_string())).collect(), others.iter().map(|p| rel(p)).collect());
+        let core = Core::open(&host, PackageData::new(vec![kernel()]), Some("main.tex"), PlaceConfig::predictive()).unwrap();
         (host, core)
     }
 
@@ -1051,32 +859,32 @@ mod tests {
         p.to_string().try_into().unwrap()
     }
 
-    fn undefined(c: &Core, file: &str) -> usize {
+    /// The uses in `file` of commands not defined where they are.
+    fn undefined(c: &mut Core, file: &str) -> usize {
         let f = c.file_index(file).unwrap();
-        c.marks_all()[f].0.iter().filter(|u| u.2 == MarkClass::Undefined).count()
+        c.analysis().0.uses.iter().filter(|u| u.file == f && u.status == crate::analyze::Status::Undefined).count()
     }
 
-    /// A project that never compiled (empty snapshot) is analysed from the package contracts: the
-    /// commands its body uses are not all marked undefined.
+    /// A project is analysed from the package contracts: the commands its body uses are defined.
     #[test]
-    fn empty_snapshot_falls_back_to_contracts() {
-        let main = "\\documentclass{article}\n\\begin{document}\n\\textbf{x}\n\\end{document}\n";
-        let (_, c) = open(&[("main.tex", main)], &[], false);
-        assert_eq!(undefined(&c, "main.tex"), 0);
+    fn the_package_contracts_define_the_kernel() {
+        let main = "\\documentclass{article}\n\\begin{document}\n\\label{y}\\ref{y}\n\\end{document}\n";
+        let (_, mut c) = open(&[("main.tex", main)], &[]);
+        assert_eq!(undefined(&mut c, "main.tex"), 0);
     }
 
     #[test]
     fn opens_the_file_that_starts_a_document_and_says_why_it_cannot() {
         let host = MemHost::new(vec![(rel("a.tex"), "x".into()), (rel("doc.tex"), "\\documentclass{article}".into()), (rel("Main.TEX"), "x".into())], vec![rel("fig.pdf")]);
-        let c = Core::open(&host, PackageData::new(vec![kernel()]), Snapshot::default(), None, PlaceConfig::predictive()).unwrap();
+        let c = Core::open(&host, PackageData::new(vec![kernel()]), None, PlaceConfig::predictive()).unwrap();
         assert_eq!(c.main_name(), "doc.tex");
         assert_eq!(c.paths(), ["Main.TEX", "a.tex", "doc.tex", "fig.pdf"]);
-        let e = |m| Core::open(&host, PackageData::new(vec![]), Snapshot::default(), Some(m), PlaceConfig::predictive()).err();
+        let e = |m| Core::open(&host, PackageData::new(vec![]), Some(m), PlaceConfig::predictive()).err();
         assert_eq!(e("fig.pdf"), Some(OpenError::MainNotReadable("fig.pdf".into(), ReadError::NotText)));
         assert_eq!(e("no.tex"), Some(OpenError::MainNotReadable("no.tex".into(), ReadError::Missing)));
         assert_eq!(e("Main.TEX"), Some(OpenError::MainNotSource("Main.TEX".into())));
         let empty = MemHost::new(vec![(rel("a.tex"), "x".into())], vec![]);
-        assert_eq!(Core::open(&empty, PackageData::new(vec![]), Snapshot::default(), None, PlaceConfig::predictive()).err(), Some(OpenError::NoMain));
+        assert_eq!(Core::open(&empty, PackageData::new(vec![]), None, PlaceConfig::predictive()).err(), Some(OpenError::NoMain));
     }
 
     /// The host's changes reach the core, except for a file the editor owns; closing it brings
@@ -1085,12 +893,12 @@ mod tests {
     #[test]
     fn host_changes_leave_files_the_editor_owns_alone() {
         let main = "\\documentclass{article}\n\\begin{document}\n\\input{sec}\n\\end{document}\n";
-        let (mut host, mut c) = open(&[("main.tex", main), ("sec.tex", "\\relax a\n")], &[], true);
+        let (mut host, mut c) = open(&[("main.tex", main), ("sec.tex", "\\relax a\n")], &[]);
         c.idle(usize::MAX);
-        assert_eq!(undefined(&c, "sec.tex"), 0);
+        assert_eq!(undefined(&mut c, "sec.tex"), 0);
         c.open_file("sec.tex", "\\nope\n");
         c.idle(usize::MAX);
-        assert_eq!(undefined(&c, "sec.tex"), 1);
+        assert_eq!(undefined(&mut c, "sec.tex"), 1);
         let changed = host.apply(serde_json::from_str(r#"[{"text": ["sec.tex", "\\relax b\n"]}, {"text": ["new.tex", "x"]}, {"other": "fig.png"}]"#).unwrap());
         c.files_changed(&host, &changed);
         assert_eq!(c.file_text("sec.tex"), Some("\\nope\n"));
@@ -1099,7 +907,7 @@ mod tests {
         c.close_file(&host, "sec.tex");
         c.idle(usize::MAX);
         assert_eq!(c.file_text("sec.tex"), Some("\\relax b\n"));
-        assert_eq!(undefined(&c, "sec.tex"), 0);
+        assert_eq!(undefined(&mut c, "sec.tex"), 0);
         let changed = host.apply(serde_json::from_str(r#"[{"gone": "new.tex"}, {"gone": "main.tex"}]"#).unwrap());
         c.files_changed(&host, &changed);
         assert_eq!(c.file_index("new.tex"), None);

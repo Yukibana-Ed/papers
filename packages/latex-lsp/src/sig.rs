@@ -134,20 +134,12 @@ pub struct Arg {
 #[serde(try_from = "SignatureData")]
 pub struct Signature {
     pub args: Vec<Arg>,
-    /// The engine reads exactly these arguments, each with its `long`, and nothing after them: read
-    /// from the engine's meaning (`engine::Inferred::Exact`), a `\\newcommand`, an ltcmd
-    /// specification or an undelimited `\\def`. A missing mandatory argument is then an error in the
-    /// engine too. False for a contract's or a guessed signature.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub exact: bool,
 }
 
 /// A signature as serialised, before its invariant is checked.
 #[derive(serde::Deserialize)]
 struct SignatureData {
     args: Vec<Arg>,
-    #[serde(default)]
-    exact: bool,
 }
 
 impl TryFrom<SignatureData> for Signature {
@@ -160,13 +152,13 @@ impl TryFrom<SignatureData> for Signature {
                 }
             }
         }
-        Ok(Signature { args: d.args, exact: d.exact })
+        Ok(Signature { args: d.args })
     }
 }
 
 impl Signature {
     pub fn mandatory(n: usize) -> Self {
-        Signature { args: (0..n).map(|_| Arg { kind: Kind::Mandatory, ty: Ty::Unknown, long: false }).collect(), exact: false }
+        Signature { args: (0..n).map(|_| Arg { kind: Kind::Mandatory, ty: Ty::Unknown, long: false }).collect() }
     }
     /// The number of brace arguments, ignoring optional ones: what a `{` completion inserts.
     pub fn mandatory_count(&self) -> usize {
@@ -335,7 +327,7 @@ fn parse_with(spec: &str, contract: bool) -> Option<Signature> {
         }
         args.push(Arg { kind, ty, long: std::mem::take(&mut long) });
     }
-    Some(Signature { args, exact: false })
+    Some(Signature { args })
 }
 
 #[cfg(test)]

@@ -14,26 +14,10 @@ use crate::{fold, structure};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-/// The headings of the document in document order, from `marks` of the project's files and the
-/// names of the project's own commands `defs` (a wrapper counts only where the project defines
-/// it). A title that is one command whose meaning is plain text shows that text.
-fn heads(s: &Core, marks: &[&Mark], defs: &HashSet<&str>) -> Vec<Head> {
-    let (_, files) = s.analysis_now();
-    let mut heads = structure::heads(marks, files, s.tables(), &|n| defs.contains(n).then(|| s.wrapper(n)).flatten());
-    for h in heads.iter_mut().filter(|h| matches!(h.kind, Kind::Section(_))) {
-        let cs = h.name.strip_prefix('\\').filter(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_alphabetic()));
-        if let Some(t) = cs.and_then(|n| s.text_macro(n)) {
-            h.name = outline::title(t, 120);
-        }
-    }
-    heads
-}
-
-/// The headings as they stand now, without finishing the analysis.
+/// The headings as they stand now, in document order, without finishing the analysis.
 fn heads_now(s: &Core) -> Vec<Head> {
-    let (run, _) = s.analysis_now();
-    let defs = run.defs_now().into_iter().filter(|d| !d.env).map(|d| d.name.as_str()).collect();
-    heads(s, &run.marks_now(), &defs)
+    let (run, files) = s.analysis_now();
+    structure::heads(&run.marks_now(), files, s.tables())
 }
 
 /// The query matches when it is empty or a part of `name` or `container`, ASCII case aside.
@@ -118,9 +102,8 @@ impl<H: crate::host::Host> Server<H> {
         let a = &run.analysis;
         // (name, kind, file, span, container); a file index past `files` is a database.
         let mut syms: Vec<(String, u8, usize, std::ops::Range<usize>, Option<String>)> = vec![];
-        let defs: HashSet<&str> = a.defs.iter().filter(|d| !d.env).map(|d| d.name.as_str()).collect();
         let marks: Vec<&Mark> = a.marks.iter().collect();
-        for h in heads(s, &marks, &defs).into_iter().filter(|h| matches!(h.kind, Kind::Section(_))) {
+        for h in structure::heads(&marks, files, s.tables()).into_iter().filter(|h| matches!(h.kind, Kind::Section(_))) {
             syms.push((h.name, 3, h.file, h.sel, None));
         }
         for m in a.marks.iter().filter(|m| m.kind == MarkKind::Def(Ns::Label) && !m.skipped && !m.span.is_empty() && !crate::names::built(&m.name)) {

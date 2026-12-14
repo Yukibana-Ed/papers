@@ -10,8 +10,8 @@
 //!
 //! The WebAssembly module has no imports and these exports, all called on one thread, never nested:
 //! - `lsp_alloc(len) -> ptr`: room for a message, which the call it is passed to frees;
-//! - `lsp_host(ptr, len)`: a `HostMessage` as JSON: `Start` first and once, then `Files`,
-//!   `Snapshot`, `Probed` whenever the page has them;
+//! - `lsp_host(ptr, len)`: a `HostMessage` as JSON: `Start` first and once, then `Files`
+//!   whenever the page has them;
 //! - `lsp_message(ptr, len)`: one JSON-RPC message or an array of them (a batch), after `Start`;
 //! - `lsp_idle(budget) -> more`: idle time, about `budget` work units; 1 when more is wanted;
 //! - `lsp_out_ptr()`, `lsp_out_len()`: what the last call answered, a JSON array of JSON-RPC
@@ -29,12 +29,12 @@
 //! causes comes back when the same text is replayed: a page that starts a new instance replays a
 //! document version at most once, and otherwise says the analysis stopped.
 
-use crate::contract::{Contract, Purity};
-use crate::core::{OpenError, PackageData, PlaceConfig, Snapshot};
+use crate::contract::Contract;
+use crate::core::{OpenError, PackageData, PlaceConfig};
 use crate::host::{FileChange, Host, MemHost, RelPath};
 use crate::lsp::{Docs, Server, READS};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// The page's start message: the project and the engine data, read straight into these types (a
 /// `serde_json::Value` of a 13 MB project costs about 130 MB of WebAssembly memory at its peak,
@@ -52,12 +52,6 @@ pub struct Start {
     pub main: Option<RelPath>,
     /// The package data (`PackageData`): the contracts of the packages the project may load.
     pub contracts: Vec<Contract>,
-    /// The engine's dump at `\begin{document}` (`Snapshot::new`); empty for a project never compiled.
-    #[serde(default)]
-    pub snapshot: String,
-    /// The document probes' answers (`Snapshot::new`).
-    #[serde(default, rename = "docPurity")]
-    pub doc_purity: HashMap<String, Purity>,
     /// Documentation, symbols and mined values for hover and completion (`Docs`).
     #[serde(default)]
     pub docs: Docs,
@@ -72,26 +66,15 @@ pub enum HostMessage {
     Start(Box<Start>),
     /// Files of the project were added, changed or deleted (`FileChange`).
     Files { changes: Vec<FileChange> },
-    /// A build made a new snapshot (`Core::set_snapshot`), with its document probes' answers.
-    Snapshot {
-        snapshot: String,
-        #[serde(default, rename = "docPurity")]
-        doc_purity: HashMap<String, Purity>,
-    },
-    /// The document probes answered for the snapshot the server has (`Core::set_doc_purity`).
-    Probed {
-        #[serde(rename = "docPurity")]
-        doc_purity: HashMap<String, Purity>,
-    },
 }
 
 impl Server<MemHost> {
     /// A server on the project `s` holds, opened (`Server::open`) before `initialize`.
     pub fn start(s: Start) -> Result<Server<MemHost>, OpenError> {
-        let Start { files, paths, main, contracts, snapshot, doc_purity, docs, .. } = s;
+        let Start { files, paths, main, contracts, docs } = s;
         let place = PlaceConfig::predictive();
         let mut server = Server::new(MemHost::new(files, paths), docs);
-        server.open(PackageData::new(contracts), Snapshot::new(&snapshot, doc_purity), main.as_ref().map(RelPath::as_str), place)?;
+        server.open(PackageData::new(contracts), main.as_ref().map(RelPath::as_str), place)?;
         Ok(server)
     }
 }
@@ -166,8 +149,6 @@ impl Driver<MemHost> {
                 let changed = d.server.host_mut().apply(changes);
                 d.server.files_changed(&changed)
             }
-            (HostMessage::Snapshot { snapshot, doc_purity }, Some(d)) => d.server.set_snapshot(Snapshot::new(&snapshot, doc_purity)),
-            (HostMessage::Probed { doc_purity }, Some(d)) => d.server.set_doc_purity(doc_purity),
         }
     }
 }
@@ -327,7 +308,7 @@ mod tests {
     use super::*;
 
     fn kernel() -> Value {
-        let c = crate::contract::parse_toml(include_str!("../contracts/latex.toml")).unwrap();
+        let c = crate::contract::with_conditionals(crate::contract::parse_toml(include_str!("../contracts/latex.toml")).unwrap());
         serde_json::to_value(vec![c]).unwrap()
     }
 
@@ -340,11 +321,25 @@ mod tests {
         d
     }
 
-    /// The snapshot a build of `files` would give, from the kernel's contract (`engine::stand_in_snapshot`).
-    fn stand_in(files: &[(&str, &str)]) -> Snapshot {
-        let files: Vec<(String, String)> = files.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
-        let contracts: Vec<Contract> = serde_json::from_value(kernel()).unwrap();
-        Snapshot::new(&crate::engine::stand_in_snapshot(&contracts, &files), HashMap::new())
+    /// A driver started on `files`, initialized at `file:///w/`.
+    fn driver_with(files: &[(&str, &str)]) -> Driver<MemHost> {
+        let start = json!({"kind": "Start", "files": files, "contracts": kernel()});
+        let mut d = None;
+        assert!(Driver::host(&mut d, serde_json::from_value(start).unwrap()).is_empty());
+        let mut d = d.unwrap();
+        d.step(vec![Ok(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"rootUri": "file:///w/", "capabilities": {}}}))]);
+        d
+    }
+
+    /// Runs `d` until it is idle, collecting what it sends.
+    fn settle(d: &mut Driver<MemHost>, out: &mut Vec<Value>) {
+        loop {
+            let (o, more) = d.idle(30000);
+            out.extend(o);
+            if !more {
+                break;
+            }
+        }
     }
 
     fn hover(id: u64) -> Result<Value, String> {
@@ -395,57 +390,39 @@ mod tests {
     /// Diagnostics carry the version of the editor's text they are of (review 2026-12-11, product 6).
     #[test]
     fn diagnostics_carry_the_version() {
-        let mut d = driver();
-        d.server.set_snapshot(stand_in(&[("main.tex", "\\documentclass{article}\n")]));
-        let open = json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///w/main.tex", "languageId": "latex", "version": 7, "text": "\\nope\n"}}});
+        let main = |key: &str| format!("\\documentclass{{article}}\n\\begin{{document}}\n\\cite{{{key}}}\n\\bibliography{{refs}}\n\\end{{document}}\n");
+        let mut d = driver_with(&[("main.tex", &main("k")), ("refs.bib", "@misc{k, title={T}}\n")]);
+        let open = json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///w/main.tex", "languageId": "latex", "version": 7, "text": main("a")}}});
         let mut out = d.step(vec![Ok(open)]);
-        while d.idle(30000).1 {}
-        let change = json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "file:///w/main.tex", "version": 9}, "contentChanges": [{"text": "\\nix\n"}]}});
+        settle(&mut d, &mut out);
+        let change = json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "file:///w/main.tex", "version": 9}, "contentChanges": [{"text": main("b")}]}});
         out.extend(d.step(vec![Ok(change)]));
-        loop {
-            let (o, more) = d.idle(30000);
-            out.extend(o);
-            if !more {
-                break;
-            }
-        }
-        let versions: Vec<&Value> = out.iter().filter(|m| m["method"] == "textDocument/publishDiagnostics").map(|m| &m["params"]["version"]).collect();
+        settle(&mut d, &mut out);
+        let main_diags: Vec<&Value> = out.iter().filter(|m| m["method"] == "textDocument/publishDiagnostics" && m["params"]["uri"] == "file:///w/main.tex").collect();
+        let versions: Vec<&Value> = main_diags.iter().map(|m| &m["params"]["version"]).collect();
         assert_eq!(versions, [&json!(7), &json!(9)], "{out:#?}");
+        assert_eq!(main_diags[1]["params"]["diagnostics"][0]["message"], "b is not in refs.bib");
     }
 
-    /// Without an engine snapshot nothing is reported (the product's start: no build has measured the
-    /// document): no undefined names, missing arguments, unknown keys, labels, citations or database
-    /// errors. A snapshot brings them.
+    /// Only what is sound by construction is reported: a citation key that no database of the
+    /// project has, when every database named parsed. Undefined commands, missing arguments,
+    /// unknown keys and labels are the build log's.
     #[test]
-    fn nothing_is_reported_without_a_snapshot() {
-        let main = "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\\nope \\frac{1}\n\\includegraphics[widht=1cm]{fig}\n\\ref{nolabel} \\cite{nokey}\n\\bibliography{refs}\n\\end{document}\n";
-        let bib = "@article{k, title={T}\n@misc{k, title={U}}\n";
-        let files = [("main.tex", main), ("refs.bib", bib)];
-        let start = json!({"kind": "Start", "files": files, "contracts": kernel()});
-        let mut d = None;
-        assert!(Driver::host(&mut d, serde_json::from_value(start).unwrap()).is_empty());
-        let d = d.as_mut().unwrap();
-        let mut out = d.step(vec![Ok(json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"rootUri": "file:///w/", "capabilities": {"experimental": {"papers": true}}}}))]);
-        out.extend(d.step(vec![Ok(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}))]));
-        for (f, t) in files {
-            out.extend(d.step(vec![Ok(json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": format!("file:///w/{f}"), "languageId": "latex", "version": 1, "text": t}}}))]));
-        }
-        let edit = json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "file:///w/main.tex", "version": 2}, "contentChanges": [{"range": {"start": {"line": 3, "character": 0}, "end": {"line": 3, "character": 0}}, "text": "\\nix "}]}});
-        out.extend(d.step(vec![Ok(edit)]));
-        loop {
-            let (o, more) = d.idle(30000);
-            out.extend(o);
-            if !more {
-                break;
+    fn only_missing_citation_keys_are_reported() {
+        let main = "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\\nope \\frac{1}\n\\includegraphics[widht=1cm]{fig}\n\\ref{nolabel} \\cite{nokey,k}\n\\bibliography{refs}\n\\end{document}\n";
+        let reported = |bib: &str| {
+            let files = [("main.tex", main), ("refs.bib", bib)];
+            let mut d = driver_with(&files);
+            let mut out = d.step(vec![Ok(json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}))]);
+            for (f, t) in files {
+                out.extend(d.step(vec![Ok(json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": format!("file:///w/{f}"), "languageId": "latex", "version": 1, "text": t}}}))]));
             }
-        }
-        let published: Vec<&Value> = out.iter().filter(|m| m["method"] == "textDocument/publishDiagnostics").collect();
-        assert!(!published.is_empty());
-        assert!(published.iter().all(|m| m["params"]["diagnostics"] == json!([])), "{published:#?}");
-        assert!(out.iter().filter(|m| m["method"] == "papers/checkedLines").all(|m| m["params"]["lines"] == json!([])), "{out:#?}");
-        let out = d.server.set_snapshot(stand_in(&files));
-        let reported: Vec<&str> = out.iter().filter(|m| m["method"] == "textDocument/publishDiagnostics").flat_map(|m| m["params"]["diagnostics"].as_array().unwrap()).map(|x| x["message"].as_str().unwrap()).collect();
-        assert!(reported.iter().any(|m| m.contains("\\nope")), "{reported:?}");
+            settle(&mut d, &mut out);
+            assert!(out.iter().all(|m| m["method"] != "papers/checkedLines"), "{out:#?}");
+            out.iter().filter(|m| m["method"] == "textDocument/publishDiagnostics").flat_map(|m| m["params"]["diagnostics"].as_array().unwrap().clone()).map(|x| x["message"].as_str().unwrap().to_string()).collect::<Vec<String>>()
+        };
+        assert_eq!(reported("@misc{k, title={T}}\n"), ["nokey is not in refs.bib"]);
+        assert_eq!(reported("@article{k, title={T}\n@misc{k, title={U}}\n"), Vec::<String>::new());
     }
 
     /// `initialize` comes once, and after `shutdown` requests are refused (review 2026-12-11,
@@ -516,8 +493,7 @@ mod tests {
         let main = "\\documentclass{article}\n\\begin{document}\n\\input{sections/a}\n\\nope\n\\end{document}\n";
         let a = "\\footnote{A}\n";
         let files = [("main.tex".to_string(), main.to_string()), ("sections/a.tex".into(), a.into()), ("refs.bib".into(), "@misc{k, title={T}}\n".into())];
-        let snapshot = crate::engine::stand_in_snapshot(&serde_json::from_value::<Vec<Contract>>(kernel()).unwrap(), &files);
-        let start = json!({"kind": "Start", "files": files, "paths": ["fig.png"], "contracts": kernel(), "snapshot": snapshot});
+        let start = json!({"kind": "Start", "files": files, "paths": ["fig.png"], "contracts": kernel()});
         let mut d = None;
         assert!(Driver::host(&mut d, serde_json::from_value(start).unwrap()).is_empty());
         let d = d.as_mut().unwrap();
@@ -532,14 +508,12 @@ mod tests {
         while d.idle(30000).1 {}
         let published: Vec<&Value> = out.iter().filter(|m| m["method"] == "textDocument/publishDiagnostics").collect();
         let uris: Vec<&str> = published.iter().map(|m| m["params"]["uri"].as_str().unwrap()).collect();
-        assert_eq!(uris, ["file:///project/refs.bib", "file:///project/main.tex", "file:///project/sections/a.tex"], "{out:#?}");
-        let msgs: Vec<&str> = published[1]["params"]["diagnostics"].as_array().unwrap().iter().map(|x| x["message"].as_str().unwrap()).collect();
-        assert_eq!(msgs, ["\\nope is not defined here"]);
-        assert_eq!(published[2]["params"]["diagnostics"], json!([]), "{out:#?}");
+        assert_eq!(uris, ["file:///project/main.tex", "file:///project/sections/a.tex"], "{out:#?}");
+        assert!(published.iter().all(|m| m["params"]["diagnostics"] == json!([])), "{out:#?}");
         let ask = |d: &mut Driver<MemHost>, id: &str, method: &str, params: Value| d.step(vec![Ok(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))]).into_iter().find(|m| m["id"] == id).unwrap();
         let h = ask(d, "c2", "textDocument/hover", json!({"textDocument": {"uri": "file:///project/sections/a.tex"}, "position": {"line": 0, "character": 3}}));
         let h = h["result"]["contents"]["value"].as_str().unwrap();
-        assert!(h.contains("\\footnote") && !h.contains("not defined"), "{h}");
+        assert!(h.contains("\\footnote"), "{h}");
         let l = ask(d, "c3", "textDocument/documentLink", json!({"textDocument": {"uri": "file:///project/main.tex"}}));
         assert_eq!(l["result"][0]["target"], "file:///project/sections/a.tex");
     }

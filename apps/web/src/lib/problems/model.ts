@@ -38,9 +38,16 @@ export interface Reported {
     readonly excerpt?: string;
 }
 
-/** The command TeX stopped at, from an error's excerpt: the last control sequence on the `l.<n>` line. */
-function lastCommand(excerpt: string | undefined): string | null {
-    const at = excerpt?.split('\n').find(l => /^l\.\d+/.test(l));
+/** The undefined command of an "Undefined control sequence" error, from its excerpt (the log's context lines after the
+ *  message). TeX's own rule: it is the control sequence at the end of the context's top line, the line TeX had read up
+ *  to (a macro's or argument's text, or the `l.<n>` line). When that line does not end with one, the last control
+ *  sequence on the `l.<n>` line. Null when neither names one. */
+function undefinedCommand(excerpt: string | undefined): string | null {
+    const lines = excerpt?.split('\n') ?? [];
+    // Control words end with a letter in the source and with a space in a token list; control symbols are one character.
+    const top = /\\([A-Za-z@]+|[^\s\\]+ |[^\s\\])\s*$/.exec(lines.find(l => l.trim() !== '') ?? '');
+    if (top !== null) return `\\${(top[1] ?? '').trimEnd()}`;
+    const at = lines.find(l => /^l\.\d+/.test(l));
     const all = at?.match(/\\[A-Za-z@]+\*?/g);
     return all?.at(-1) ?? null;
 }
@@ -51,7 +58,7 @@ function lastCommand(excerpt: string | undefined): string | null {
 export function readable(message: string, excerpt?: string, unread: Readonly<Record<string, string>> = {}): { message: string; severity?: Severity } | null {
     const m = message.trim();
     if (/^Undefined control sequence\.?$/.test(m)) {
-        const cmd = lastCommand(excerpt);
+        const cmd = undefinedCommand(excerpt);
         return { message: cmd ? `Unknown command ${cmd}` : 'Unknown command' };
     }
     const file = /^(?:LaTeX Error: )?File `([^']+)' not found\.?$/.exec(m);

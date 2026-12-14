@@ -3,17 +3,27 @@ import type { Diagnostic } from '@yukibana/papers-frame-protocol';
 /** TeX wraps log lines at this many characters (TeX Live's default `max_print_line`). */
 const WRAP = 79;
 
-/** Joins the lines TeX wrapped: a line exactly `WRAP` characters long continues on the next one. */
+/** Joins the lines TeX wrapped: a line exactly `WRAP` characters long continues on the next one, except in an error's
+ *  context. TeX shows each level of that context as two lines, the second indented by the length of the first and cut
+ *  to `error_line` (also 79), so a second line can be 79 characters long without continuing: the next level, the
+ *  `l.<n>` line or the help follows it. The context runs from a `! ` line to the end of its `l.<n>` pair or to the
+ *  first empty line. */
 function unwrap(log: string): string[] {
     const out: string[] = [];
     let carry = '';
+    let prev = '';
+    let context = false;
     for (const line of log.split(/\r?\n/)) {
-        if (line.length === WRAP) {
-            carry += line;
-            continue;
+        const second = context && prev !== '' && line.length - line.trimStart().length === prev.length;
+        if (line.length === WRAP && !second) carry += line;
+        else {
+            const whole = carry + line;
+            out.push(whole);
+            carry = '';
+            if (whole.startsWith('! ')) context = true;
+            else if (whole === '' || (second && /^l\.\d+ /.test(prev))) context = false;
         }
-        out.push(carry + line);
-        carry = '';
+        prev = line;
     }
     if (carry !== '') out.push(carry);
     return out;
