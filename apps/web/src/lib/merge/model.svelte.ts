@@ -33,8 +33,8 @@ export class MergeFile {
     left = $derived(this.changes.filter(c => !resolved(c)).length);
     /** How many of those are conflicts. */
     conflicts = $derived(this.changes.filter(c => c.conflict && !resolved(c)).length);
-    /** Whether the file is only taken whole, not merged by lines: a file that is not text, one a side lacks (added,
-     *  deleted), or one moved with no line changed. */
+    /** Whether the file is only taken whole, not merged by lines: a file that is not text, or one moved with no line
+     *  changed. Every other file is merged by lines, a side that lacks it reading as empty; it may be taken whole too. */
     readonly entire: boolean;
     /** Whether the file is decided: every change, or the whole file. */
     get done(): boolean {
@@ -51,7 +51,7 @@ export class MergeFile {
         this.lines = { base: (f.base ?? '').split('\n'), incoming: (f.incoming ?? '').split('\n'), mine: (f.mine ?? '').split('\n') };
         this.changes = f.binary ? [] : changesOf(this.lines.base, this.lines.incoming, this.lines.mine);
         this.result = f.base ?? '';
-        this.entire = f.binary || f.incoming === null || f.mine === null || this.changes.length === 0;
+        this.entire = f.binary || this.changes.length === 0;
     }
 
     /** How the file changed on a side, as the file list's letter says it: added, deleted or modified there. */
@@ -74,7 +74,10 @@ export class MergeFile {
      *  left empty with a side that lacks it taken. */
     resolvedText(): string | null {
         if (this.whole !== null && this[this.whole] === null) return null;
-        const gone = (side: Side): boolean => this[side] === null && this.changes.some(c => c.sides[side] === 'applied');
+        // A side that lacks the file is taken when its part of a change is, or when the other side's is left out.
+        const gone = (side: Side): boolean =>
+            this[side] === null &&
+            this.changes.some(c => c.sides[side] === 'applied' || (c.sides[side] === 'none' && c.sides[side === 'mine' ? 'incoming' : 'mine'] === 'ignored'));
         if (this.result === '' && (gone('incoming') || gone('mine'))) return null;
         return this.result;
     }

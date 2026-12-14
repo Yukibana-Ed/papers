@@ -13,4 +13,4 @@
 
 <svelte:head><title>{REPO.name} · Yukibana Papers</title></svelte:head>
 
-<Workbench {session} contentOrigin={data.contentOrigin} />
+<Workbench {session} contentOrigin={data.contentOrigin} account={null} />

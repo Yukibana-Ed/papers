@@ -66,6 +66,7 @@ export class ThreeWay {
     private readonly disposables: { dispose(): void }[] = [];
     /** Set while an edit made here is applied: its result is known, so the change listener leaves the changes be. */
     private planned: { changes: Change[]; whole: Side | null } | null = null;
+    /** Whether the result's text changed for `planned`. */
     private syncing = false;
     private frame = 0;
     /** The frame that moves to a newly shown file's first change. */
@@ -309,6 +310,9 @@ export class ThreeWay {
         const v = this.view;
         if (!v) return;
         const m = v.models.result;
+        const f = this.file;
+        const before = f ? { changes: f.changes, whole: f.whole } : null;
+        const version = m.getAlternativeVersionId();
         this.planned = after;
         try {
             m.pushStackElement();
@@ -316,6 +320,13 @@ export class ThreeWay {
             m.pushStackElement();
         } finally {
             this.planned = null;
+        }
+        // Edits that leave the text as it was (taking a side that reads as the result does) still decide, as a step
+        // of its own, as Ignore is.
+        if (m.getAlternativeVersionId() === version && before) {
+            v.done.push({ at: version, before, after });
+            v.undone.length = 0;
+            this.decide(after);
         }
         this.editors.result.focus();
     }

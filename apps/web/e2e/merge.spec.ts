@@ -6,6 +6,12 @@ import { makeRepo, pushTo, repoState, signedInToFake } from './signed-in.ts';
 
 const MAIN = ['\\documentclass{article}', '\\begin{document}', 'Hello from the repository.', '\\end{document}', ''].join('\n');
 
+/** Two 160×120 PNGs, one colour each, as base64. */
+const PNG_RED =
+    'iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAIAAAD6wG44AAAAzklEQVR42u3RAQ0AAAzCMIThX8XF3AdpMgVrrtVwsQCwAAuwAAuwAAswYAEWYAEWYAEWYMACLMACLMACLMACDFiABViABViABRiwAAuwAAuwAAswYAEWYAEWYAEWYAEGLMACLMACLMACDFiABViABViABRiwC4AFWIAFWIAFWIABC7AAC7AAC7AAAxZgARZgARZgARZgwAIswAIswAIswIAFWIAFWIAFWIABC7AAC7AAC7AACzBgARZgARZgARZgwAIswAIswAIswIBdWO4Bc9ChzoQTp3cAAAAASUVORK5CYII=';
+const PNG_BLUE =
+    'iVBORw0KGgoAAAANSUhEUgAAAKAAAAB4CAIAAAD6wG44AAAAzklEQVR42u3RAQ0AAAjDsAtDCdoRg4+nyRSsmT0VFwsAC7AAC7AAC7AAAxZgARZgARZgAQYswAIswAIswAIswIAFWIAFWIAFWIABC7AAC7AAC7AAAxZgARZgARZgARZgwAIswAIswAIswIAFWIAFWIAFWIABuwBYgAVYgAVYgAUYsAALsAALsAALMGABFmABFmABFmABBizAAizAAizAAgxYgAVYgAVYgAUYsAALsAALsAALsAADFmABFmABFmABBizAAizAAizAAgzYheYeGC9sVdQIReoAAAAASUVORK5CYII=';
+
 async function repoFor(title: string): Promise<string> {
     const name = `ada/${title
         .replace(/[^a-z0-9]+/gi, '-')
@@ -76,13 +82,13 @@ test('a push from a clone shows the update button and merges nothing until the m
     await expect(pane(page, 1)).not.toContainText('a4paper');
     await expect(merge(page).getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
 
-    // Both sides' changes to main.tex are apart: one click takes them; notes.tex is taken whole from the branch.
+    // Both sides' changes to main.tex are apart: one click takes them; notes.tex, new, is taken whole from the branch.
     await merge(page).getByRole('button', { name: 'Accept all non-conflicting changes' }).click();
     await expect(pane(page, 1)).toContainText('a4paper');
     await expect(pane(page, 1)).toContainText('Typed');
     await rows.nth(1).hover();
     await rows.nth(1).getByRole('button', { name: 'Accept incoming' }).click();
-    await expect(whole(page)).toContainText('A new file.');
+    await expect(pane(page, 1)).toContainText('A new file.');
 
     await page.screenshot({ path: info.outputPath('merge-window.png') });
     await merge(page).getByRole('button', { name: 'Apply', exact: true }).click();
@@ -225,7 +231,7 @@ test('a commit amended and force-pushed from outside: the session stays on its c
     await expect(page.locator('.pending')).toBeHidden();
 });
 
-test('files only added, deleted or renamed are taken whole, and a renamed file the session changed is merged by lines', async ({ page }, info) => {
+test('a rename without line changes is taken whole; files added, deleted, or renamed and changed are merged by lines', async ({ page }, info) => {
     const repo = await repoFor(info.title);
     await pushTo(repo, { 'old.tex': 'An old file.\nIts second line.\n' }, 'Old file');
     await open(page, repo);
@@ -251,11 +257,20 @@ test('files only added, deleted or renamed are taken whole, and a renamed file t
     await expect(merge(page).locator('.panes')).toBeHidden();
     await page.screenshot({ path: info.outputPath('whole-file.png') });
     await merge(page).getByRole('group', { name: 'Take' }).getByRole('button', { name: 'Accept incoming' }).click();
-    // A deleted file is kept here.
+    // A deleted file is merged by lines too: kept here whole.
     await row('old.tex').locator('.st').click();
-    await expect(whole(page)).toContainText('An old file.');
-    await merge(page).getByRole('group', { name: 'Take' }).getByRole('button', { name: 'Accept mine' }).click();
-    await takeRow(page, 'extra.tex', 'Accept incoming');
+    await expect(merge(page).locator('.panes')).toBeVisible();
+    await expect(pane(page, 2)).toContainText('An old file.');
+    await takeRow(page, 'old.tex', 'Accept mine');
+    // An added file: its lines taken into the result, which is edited before the merge is applied.
+    await row('extra.tex').locator('.st').click();
+    await expect(pane(page, 0)).toContainText('An extra file.');
+    await merge(page).getByRole('button', { name: 'Accept non-conflicting incoming' }).click();
+    await expect(pane(page, 1)).toContainText('An extra file.');
+    await merge(page).locator('.pane').nth(1).locator('.view-line', { hasText: 'An extra file.' }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' Edited in the merge.');
+    await page.screenshot({ path: info.outputPath('added-by-lines.png') });
     // main.tex was changed here: merged by lines, and renamed with what was typed.
     await row('paper/main.tex').locator('.st').click();
     await expect(merge(page).locator('.panes')).toBeVisible();
@@ -278,4 +293,25 @@ test('files only added, deleted or renamed are taken whole, and a renamed file t
     expect(Object.keys(state.files).toSorted()).toEqual(['bib/refs.bib', 'extra.tex', 'old.tex', 'paper/main.tex']);
     expect(state.files['paper/main.tex']).toContain('Typed here.');
     expect(state.files['old.tex']).toBe('An old file.\nIts second line.\n');
+    expect(state.files['extra.tex']).toBe('An extra file. Edited in the merge.\n');
+});
+
+test('an image changed on GitHub shows both sides, and the side taken is the one kept', async ({ page }, info) => {
+    const repo = await repoFor(info.title);
+    await pushTo(repo, { 'fig.png': `base64:${PNG_RED}` }, 'A figure');
+    await open(page, repo);
+    await pushTo(repo, { 'fig.png': `base64:${PNG_BLUE}` }, 'Another figure');
+    await focusWindow(page);
+    await page.getByRole('button', { name: 'Update' }).click();
+    await expect(merge(page)).toBeVisible();
+    await merge(page).getByRole('option').filter({ hasText: 'fig.png' }).locator('.st').click();
+    for (const side of ['incoming', 'mine']) await expect(merge(page).locator(`.whole-side[data-side="${side}"] .bv-frame`)).toHaveClass(/is-shown/, { timeout: 15_000 });
+    await expect(merge(page).frameLocator('.whole-side[data-side="incoming"] .bv-frame').locator('img')).toBeVisible();
+    await page.screenshot({ path: info.outputPath('image-sides.png') });
+    await merge(page).getByRole('group', { name: 'Take' }).getByRole('button', { name: 'Accept incoming' }).click();
+    await expect(merge(page).locator('.whole-side[data-side="incoming"]')).toHaveClass(/taken/);
+    await merge(page).getByRole('button', { name: 'Apply', exact: true }).click();
+    await expect(merge(page)).toBeHidden();
+    // The branch's figure is the session's again: nothing to commit.
+    await expect(page.locator('.pending')).toBeHidden();
 });

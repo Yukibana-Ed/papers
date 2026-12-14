@@ -167,22 +167,24 @@ describe('MergeFile', () => {
         byChange.changes = take(byChange.changes, 0, 'incoming', byChange.lines)?.changes ?? [];
         byChange.result = '';
         expect(byChange.resolvedText()).toBeNull();
+        // A file added on GitHub whose lines are left out: it stays out.
+        const left = new MergeFile({ path: 'n.tex', from: null, binary: false, base: null, incoming: 'n\n', mine: null });
+        left.changes = ignore(left.changes, 0, 'incoming');
+        expect(left.done).toBe(true);
+        expect(left.resolvedText()).toBeNull();
     });
 });
 
 describe('MergeFile taken whole', () => {
-    it('takes a file one side lacks, a file that is not text, and a rename without line changes only whole', async () => {
+    it('takes a file that is not text, and a rename without line changes, only whole', async () => {
         const { MergeFile } = await import('#lib/merge/model.svelte.ts');
-        const added = new MergeFile({ path: 'n.tex', from: null, binary: false, base: null, incoming: 'n\n', mine: null });
         const binary = new MergeFile({ path: 'p.png', from: null, binary: true, base: 'p1', incoming: 'p2', mine: 'p1' });
         const renamed = new MergeFile({ path: 'b/a.tex', from: 'a.tex', binary: false, base: 'a\n', incoming: 'a\n', mine: 'a\n' });
-        for (const f of [added, binary, renamed]) {
+        for (const f of [binary, renamed]) {
             expect(f.entire).toBe(true);
             expect(f.done).toBe(false);
         }
         expect(renamed.kind('incoming')).toBe('moved');
-        added.takeWhole('mine');
-        expect(added.resolve()).toEqual({ texts: [{ path: 'n.tex', from: null, text: null }], blobs: [] });
         binary.takeWhole('incoming');
         expect(binary.resolve()).toEqual({ texts: [], blobs: [{ path: 'p.png', sha: 'p2' }] });
         renamed.takeWhole('incoming');
@@ -195,6 +197,27 @@ describe('MergeFile taken whole', () => {
             ],
             blobs: [],
         });
+    });
+
+    it('merges a text file one side lacks by lines, the missing side read as empty, or takes it whole', async () => {
+        const { MergeFile } = await import('#lib/merge/model.svelte.ts');
+        const added = new MergeFile({ path: 'n.tex', from: null, binary: false, base: null, incoming: 'n\nm\n', mine: null });
+        expect(added.entire).toBe(false);
+        expect(added.kind('incoming')).toBe('added');
+        added.takeWhole('mine');
+        expect(added.resolve()).toEqual({ texts: [{ path: 'n.tex', from: null, text: null }], blobs: [] });
+        // Line by line: the new file's text, edited before it is taken.
+        const edited = new MergeFile({ path: 'n.tex', from: null, binary: false, base: null, incoming: 'n\nm\n', mine: null });
+        edited.changes = take(edited.changes, 0, 'incoming', edited.lines)?.changes ?? [];
+        edited.result = 'n\n';
+        expect(edited.done).toBe(true);
+        expect(edited.resolve().texts).toEqual([{ path: 'n.tex', from: null, text: 'n\n' }]);
+        // Deleted on GitHub, changed in the session: a conflict to settle by lines, or the deletion taken whole.
+        const gone = new MergeFile({ path: 'g.tex', from: null, binary: false, base: 'x\n', incoming: null, mine: 'x\ny\n' });
+        expect(gone.entire).toBe(false);
+        expect(gone.conflicts + gone.left).toBeGreaterThan(0);
+        gone.takeWhole('incoming');
+        expect(gone.resolvedText()).toBeNull();
     });
 
     it('merges a renamed file with changed lines by lines, and moves the result', async () => {

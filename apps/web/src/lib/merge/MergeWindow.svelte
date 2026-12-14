@@ -7,11 +7,13 @@
     import { kindOf, resolveSimple, resolved, simpleLines, type Change, type Side } from './state.ts';
     import type { Pane, Place, ThreeWay } from './three-way.ts';
     import type { WholeView } from './whole-view.ts';
+    import BytesView from '#lib/ui/BytesView.svelte';
 
     /** The merge window: the files the branch's new head changed on the left, each to take from one side or to open,
      *  and the three-way merge editor of the open file on the right (incoming, result, mine). Apply makes the results
-     *  the session's once every file is decided; closing keeps the merge as it is for later. */
-    let { session: s, plan }: { session: Session; plan: MergePlan } = $props();
+     *  the session's once every file is decided; closing keeps the merge as it is for later. A file that is not text shows
+     *  both sides as what they are (an image, a PDF's pages) through the content frame. */
+    let { session: s, plan, contentOrigin }: { session: Session; plan: MergePlan; contentOrigin: string } = $props();
 
     const SIDE = 300;
     const SIDE_MIN = 220;
@@ -88,6 +90,26 @@
             made?.dispose();
             whole = null;
         };
+    });
+
+    /** A side of the open file when it is not text: absent from that side, being read, read, or why it was not. */
+    type Preview = 'absent' | 'loading' | { readonly bytes: Uint8Array; readonly why: undefined } | { readonly bytes: undefined; readonly why: string };
+    let previews = $state.raw<{ readonly path: string; readonly incoming: Preview; readonly mine: Preview } | null>(null);
+    $effect(() => {
+        const f = file;
+        if (!f || !f.binary) return;
+        const path = f.path;
+        const load = (sha: string | null): Promise<Preview> =>
+            sha === null
+                ? Promise.resolve('absent')
+                : s.blobBytes(sha).then(
+                      (bytes) => ({ bytes, why: undefined }),
+                      (e: unknown) => ({ bytes: undefined, why: e instanceof Error && e.message !== '' ? e.message : 'GitHub did not give it' }),
+                  );
+        previews = { path, incoming: f.incoming === null ? 'absent' : 'loading', mine: f.mine === null ? 'absent' : 'loading' };
+        void Promise.all([load(f.incoming), load(f.mine)]).then(([incoming, mine]) => {
+            if (previews?.path === path) previews = { path, incoming, mine };
+        });
     });
 
     /** The side a file taken whole shows: the one taken, else the one that has it, the new head's first. */
@@ -381,9 +403,20 @@
                 </span>
             </div>
             {#if f.binary}
-                <div class="whole-blob">
-                    <Icon name="doc" size={28} />
-                    <span class="mono soft">{short(f[shown(f)] ?? f.base ?? '')}</span>
+                {@const name = f.path.split('/').at(-1) ?? f.path}
+                <div class="whole-sides">
+                    {#each ['incoming', 'mine'] as const as at (at)}
+                        {@const p = previews?.path === f.path ? previews[at] : undefined}
+                        <div class="whole-side" class:taken={f.whole === at} data-side={at}>
+                            {#if p === 'absent'}
+                                <div class="whole-blob"><span class="yk-chip">{at === 'incoming' ? 'deleted' : 'absent'}</span></div>
+                            {:else if p !== undefined}
+                                {#key `${f.path}\0${at}`}
+                                    <BytesView bytes={p === 'loading' ? undefined : p.bytes} {name} why={p === 'loading' ? undefined : p.why} dark={s.dark} {contentOrigin} />
+                                {/key}
+                            {/if}
+                        </div>
+                    {/each}
                 </div>
             {/if}
         {/if}
@@ -611,8 +644,25 @@
         flex: 1;
         min-height: 0;
     }
-    .whole-blob {
+    .whole-sides {
         flex: 1;
+        min-height: 0;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 1px;
+        background: var(--yk-line);
+    }
+    .whole-side {
+        position: relative;
+        min-width: 0;
+        background: var(--yk-surface);
+        box-shadow: inset 0 0 0 2px transparent;
+    }
+    .whole-side.taken {
+        box-shadow: inset 0 0 0 2px var(--yk-accent);
+    }
+    .whole-blob {
+        height: 100%;
         display: flex;
         flex-direction: column;
         align-items: center;

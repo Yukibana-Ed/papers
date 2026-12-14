@@ -90,21 +90,21 @@ test('every file of a repository opens as what it is: text in the editor, images
 
     // An image opens in a view, drawn by the content frame.
     await page.locator('.filelist .row-btn', { hasText: 'scan.png' }).click();
-    const view = page.frameLocator('.fv-frame');
+    const view = page.frameLocator('.bv-frame');
     await expect(view.locator('.fv-image img')).toBeVisible();
-    await expect(page.locator('.fv-frame')).toHaveClass(/is-shown/);
+    await expect(page.locator('.bv-frame')).toHaveClass(/is-shown/);
     await page.screenshot({ path: info.outputPath('2-image.png') });
 
     // A PDF opens as its pages.
     await page.locator('.filelist .row-btn', { hasText: 'week1.pdf' }).click();
-    await expect(page.frameLocator('.fv-frame').locator('.pv-page canvas').first()).toBeVisible();
-    await expect(page.frameLocator('.fv-frame').locator('.textLayer')).toContainText('Week 1 handout');
+    await expect(page.frameLocator('.bv-frame').locator('.pv-page canvas').first()).toBeVisible();
+    await expect(page.frameLocator('.bv-frame').locator('.textLayer')).toContainText('Week 1 handout');
     await page.screenshot({ path: info.outputPath('3-pdf.png') });
 
     // Anything else: its name, size and Download.
     await page.locator('.filelist .row-btn', { hasText: 'blob.bin' }).click();
-    await expect(page.locator('.fv-file')).toContainText('blob.bin');
-    await expect(page.locator('.fv-file').getByRole('button', { name: 'Download' })).toBeVisible();
+    await expect(page.locator('.bv-file')).toContainText('blob.bin');
+    await expect(page.locator('.bv-file').getByRole('button', { name: 'Download' })).toBeVisible();
     await page.screenshot({ path: info.outputPath('4-other.png') });
 
     // Back to text: the view goes.
