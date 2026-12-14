@@ -2,7 +2,8 @@ import type { editor as Editor, IDisposable, IPosition, languages } from 'monaco
 import type { ViewportRect } from '@yukibana/papers-frame-protocol';
 import type { Anchor, Cursor, Lines, PlacedSuggestion, Presence, Suggestion, TextRange, Thread, User } from '#lib/model/types.ts';
 import type * as Y from 'yjs';
-import { PROJECT_ROOT_URI, applyTheme, followPageTheme, languageOf, modelUri, monaco, remeasureWhenFontsLoad } from './monaco.ts';
+import { listEnter } from './markdown.ts';
+import { PROJECT_ROOT_URI, applyTheme, bindKey, followPageTheme, languageOf, modelUri, monaco, remeasureWhenFontsLoad } from './monaco.ts';
 import { nameAt, references, rename, validName, type Place } from '#lib/latex/navigate.ts';
 import { FileSuggestions } from './suggestions.ts';
 import { TextBinding } from './y-binding.ts';
@@ -162,17 +163,58 @@ export class SourceEditor {
                 else if (s) this.on.openThread(s.id, { open: true });
             }),
         );
-        // Undo and redo step through suggestions while suggesting; Monaco's own stack holds only real edits.
         this.suggesting = e.createContextKey('ykSuggesting', false);
         const K = monaco.KeyMod;
         const C = monaco.KeyCode;
         const shown = (): FileSuggestions | undefined => this.suggs.get(this.fileOf(e.getModel()) ?? '');
-        e.addCommand(K.CtrlCmd | C.KeyZ, () => shown()?.undo(), 'ykSuggesting');
-        e.addCommand(K.CtrlCmd | C.KeyY, () => shown()?.redo(), 'ykSuggesting');
-        e.addCommand(K.CtrlCmd | K.Shift | C.KeyZ, () => shown()?.redo(), 'ykSuggesting');
+        this.disposables.push(
+            // Undo and redo step through suggestions while suggesting; Monaco's own stack holds only real edits.
+            bindKey(e, 'yk.suggestUndo', K.CtrlCmd | C.KeyZ, () => shown()?.undo(), 'ykSuggesting'),
+            bindKey(e, 'yk.suggestRedo', K.CtrlCmd | C.KeyY, () => shown()?.redo(), 'ykSuggesting'),
+            bindKey(e, 'yk.suggestRedoShift', K.CtrlCmd | K.Shift | C.KeyZ, () => shown()?.redo(), 'ykSuggesting'),
+            // Markdown: Enter continues a list.
+            bindKey(
+                e,
+                'yk.markdownEnter',
+                C.Enter,
+                () => this.markdownEnter(),
+                'editorTextFocus && editorLangId == markdown && !editorReadonly && !suggestWidgetVisible && !editorHasMultipleSelections',
+            ),
+        );
+        // Headings, lists and code blocks fold in Markdown (only there: elsewhere the gutter stays narrow).
+        const folding = (): void => e.updateOptions({ folding: e.getModel()?.getLanguageId() === 'markdown' });
+        this.disposables.push(e.onDidChangeModel(folding), e.onDidChangeModelLanguage(folding));
         this.stopRemeasure = remeasureWhenFontsLoad();
         this.stopTheme = followPageTheme();
         this.disposables.push(...this.latexNavigation(), this.opener());
+    }
+
+    /** Enter in a Markdown file: on a list item, the next item's marker comes with the new line, or an empty item's
+     *  marker goes (`listEnter`); elsewhere, Enter as typed. */
+    private markdownEnter(): void {
+        const e = this.ed;
+        const m = e.getModel();
+        const at = e.getSelection();
+        const action = m !== null && at !== null && at.isEmpty() ? listEnter(m.getLinesContent(), at.startLineNumber, at.startColumn) : null;
+        if (m === null || at === null || action === null) {
+            e.trigger('keyboard', 'type', { text: '\n' });
+            return;
+        }
+        const line = at.startLineNumber;
+        e.pushUndoStop();
+        if ('end' in action) {
+            const column = action.end.length + 1;
+            e.executeEdits(
+                'markdown-list',
+                [{ range: new monaco.Range(line, 1, line, m.getLineMaxColumn(line)), text: action.end }],
+                [new monaco.Selection(line, column, line, column)],
+            );
+        } else {
+            const column = action.continue.length + 1;
+            e.executeEdits('markdown-list', [{ range: at, text: `\n${action.continue}` }], [new monaco.Selection(line + 1, column, line + 1, column)]);
+        }
+        e.pushUndoStop();
+        e.revealPosition(e.getPosition() ?? { lineNumber: line, column: 1 });
     }
 
     /** Every path of the project, binary files included, for links to files that have no model. */
