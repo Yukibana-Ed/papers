@@ -1,12 +1,18 @@
 /// <reference lib="webworker" />
-import init, { TinymistLanguageServer } from './vendor/tinymist/tinymist.js';
+import init, { ProxyContext, TinymistLanguageServer } from './vendor/tinymist/tinymist.js';
+import { LspPackages, type PackageSpec } from './typst-packages.ts';
 
 /** tinymist, the Typst language server, in a worker of the content frame: its official web build driven the way its
  *  VS Code web worker drives it (editors/vscode/src/web/server.ts at v0.15.12). JSON-RPC messages come and go as plain
  *  objects over `postMessage`; the frame relays them to and from the editor.
  *
  *  The server's own requests (configuration, workspace edits) go out with its ids, and their responses come back to
- *  `on_response`. Events the server queues while handling a message are run after the reply is sent, as upstream does. */
+ *  `on_response`. Events the server queues while handling a message are run after the reply is sent, as upstream does.
+ *
+ *  Typst Universe packages come from the content origin, as the compiler's do (`LspPackages`). The server reads files by
+ *  asking to watch them; its asks for package files are answered here, and only those for the project's files go to the
+ *  app. A package's files are all given to the server once it has resolved the package, rather than one by one as it
+ *  asks for them (each ask comes only after the last answer, and with a check of the paper between). */
 
 declare const self: DedicatedWorkerGlobalScope;
 
@@ -32,10 +38,40 @@ function post(message: unknown): void {
 let server: TinymistLanguageServer | null = null;
 const events: number[] = [];
 const pending: Rpc[] = [];
+const packages = new LspPackages();
 
-/** Runs the events the server queued, until there are none. */
+/** Gives the server `files` as a change, as the app gives it the project's (lib/lsp/tinymist.ts in the app). */
+function change(s: TinymistLanguageServer, files: ReturnType<LspPackages['fresh']>): void {
+    if (files.length > 0) void Promise.resolve(s.on_request('tinymist/fsChange', { inserts: files, removes: [], isSync: false })).catch(() => undefined);
+}
+
+/** Runs the events the server queued, and gives it the files of packages it resolved meanwhile, until there are none. */
 function drain(): void {
-    while (events.length > 0) for (const e of events.splice(0)) server?.on_event(e);
+    const s = server;
+    if (s === null) return;
+    for (;;) {
+        if (events.length > 0) for (const e of events.splice(0)) s.on_event(e);
+        else {
+            const files = packages.fresh();
+            if (files.length === 0) return;
+            change(s, files);
+        }
+    }
+}
+
+/** A request from the server: to the frame, except the package files of a watch request, which are answered here once
+ *  the server's current call has returned (it cannot be called into from inside one). */
+function serverRequest(r: { id: number; method: string; params: unknown }): void {
+    if (r.method !== 'tinymist/fs/watch') return post({ jsonrpc: '2.0', id: r.id, method: r.method, params: r.params });
+    const { local, rest } = packages.watch(r.params);
+    if (rest !== null) post({ jsonrpc: '2.0', id: r.id, method: r.method, params: rest });
+    queueMicrotask(() => {
+        const s = server;
+        if (s === null) return;
+        if (rest === null) s.on_response({ id: r.id, result: null });
+        change(s, local);
+        drain();
+    });
 }
 
 function isErrorShape(x: unknown): x is { code: number; message: string } {
@@ -80,13 +116,16 @@ void (async () => {
         const wasm = await fetch(WASM);
         if (!wasm.ok) throw new Error(`assets missing: ${WASM} answered HTTP ${wasm.status}`);
         await init({ module_or_path: wasm });
+        const untar = new ProxyContext(null);
         server = new TinymistLanguageServer({
             sendEvent: (event: number): void => void events.push(event),
-            sendRequest: (r: { id: number; method: string; params: unknown }): void => post({ jsonrpc: '2.0', id: r.id, method: r.method, params: r.params }),
+            sendRequest: serverRequest,
             sendNotification: (n: { method: string; params: unknown }): void => post({ jsonrpc: '2.0', method: n.method, params: n.params }),
-            // Typst Universe packages are not available to the language server yet: imports of @preview packages show as
-            // unresolved here, while the compiler (typst.ts) resolves them for the preview.
-            resolveFn: (): undefined => undefined,
+            resolveFn: (spec: PackageSpec): string | undefined => {
+                // Its files go to the server once this call into it has returned.
+                queueMicrotask(drain);
+                return packages.resolve(spec, (archive, entry) => untar.untar(archive, entry));
+            },
         });
         post({ ready: true, ms: Math.round(performance.now() - t0), version: TinymistLanguageServer.version() });
         for (const m of pending.splice(0)) await handle(m);
