@@ -1,8 +1,9 @@
 import { expect, test, type FrameLocator, type Page } from '@playwright/test';
 import { openTypstPaper } from '../typst-paper.ts';
 
-/** The preview's page field and zoom readout: the field shows the page in view and goes to a page typed into it; the
- *  readout changes in steps of 1% with the wheel over it or dragged up and down, and a click on it offers the fits.
+/** The preview's page field and zoom readout: the field shows the page in view and goes to a page typed into it or
+ *  the next with the wheel over it; the readout changes in steps of 1% with the wheel over it or dragged up and down,
+ *  and a click on it offers the fits.
  *  Zoomed far in, the part of a page in view is drawn at the screen's density over the page. */
 
 test.skip(!process.env['E2E_ENGINE'], 'needs the Typst compiler');
@@ -40,6 +41,19 @@ test('the page field shows the page in view and goes to the page typed into it',
     await expect(field).toHaveValue('3');
     await field.press('ArrowDown');
     await expect(field).toHaveValue('4');
+
+    // The wheel over the field: a notch up is the page before, down the page after, and the preview does not scroll.
+    const box = await field.boundingBox();
+    if (box === null) throw new Error('no field');
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, -100);
+    await expect(field).toHaveValue('3');
+    await page.mouse.wheel(0, -100);
+    await page.mouse.wheel(0, -100);
+    await expect(field).toHaveValue('1');
+    await expect.poll(() => topOf(1)).toBeLessThan(20);
+    await page.mouse.wheel(0, 100);
+    await expect(field).toHaveValue('2');
 
     // Scrolled back to the top, the field follows; a page past the last goes to the last.
     await frame.locator('.pv-scroll').evaluate(el => el.scrollTo({ top: 0, behavior: 'instant' }));

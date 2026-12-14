@@ -1,6 +1,7 @@
 <script lang="ts">
     import type { Session } from '#lib/session.svelte.ts';
     import { tip } from '#lib/ui/tooltip.ts';
+    import { wheelStepper } from '#lib/ui/wheel.ts';
 
     /** The preview's zoom, in percent: a click opens the fits to choose from (the `zoom` popover); dragging it up or
      *  down, the wheel over it, or Up and Down while it has the keyboard change it in steps of 1%. */
@@ -41,27 +42,6 @@
         e.preventDefault();
         session.zoomStep(e.key === 'ArrowUp' ? 1 : -1, 0.01);
     }
-
-    /** The wheel over the readout: not passive, or the page would scroll too. */
-    function wheel(el: HTMLElement): () => void {
-        let rest = 0;
-        const on = (e: WheelEvent): void => {
-            e.preventDefault();
-            const px = e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? e.deltaY : e.deltaY * 40;
-            let steps: number;
-            if (Math.abs(px) >= 50) {
-                steps = -Math.sign(px);
-                rest = 0;
-            } else {
-                rest -= px;
-                steps = Math.trunc(rest / WHEEL_PX);
-                rest -= steps * WHEEL_PX;
-            }
-            session.zoomStep(steps, 0.01);
-        };
-        el.addEventListener('wheel', on, { passive: false });
-        return () => el.removeEventListener('wheel', on);
-    }
 </script>
 
 <button
@@ -80,6 +60,6 @@
         else session.togglePopover('zoom');
     }}
     {onkeydown}
-    {@attach wheel}
+    {@attach wheelStepper(WHEEL_PX, (steps) => session.zoomStep(steps, 0.01))}
     {...tip('Zoom', null, 'drag or scroll to change')}>{Math.round(session.scale * 100)}%</button
 >
