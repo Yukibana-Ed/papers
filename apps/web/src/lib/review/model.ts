@@ -447,6 +447,22 @@ export function revertedText(r: FileReview, revert: (change: number) => boolean)
     return text;
 }
 
+/** The session's text `now` with the changed lines `rows` (indices into `r.rows`) put back as committed, line by line,
+ *  as git's discarding of single lines does: an added line goes, a deleted one comes back (from `base`, the committed
+ *  text) where the diff shows it, and every other line stays as it is now. Preconditions: `r` is the review of `base`
+ *  against `now`, and `rows` are rows of it that are not context. A line that comes back before others gets the line
+ *  break it had in `base`, or one where it had none (it was the last line). */
+export function revertedLines(r: FileReview, base: string, now: string, rows: ReadonlySet<number>): string {
+    const nowLines = now.split(/(?<=\n)/);
+    const baseLines = base.split(/(?<=\n)/);
+    const out: string[] = [];
+    r.rows.forEach((row, i) => {
+        const line = row.kind === 'del' ? (rows.has(i) ? baseLines[(row.old ?? 0) - 1] : undefined) : row.kind === 'add' && rows.has(i) ? undefined : nowLines[(row.new ?? 0) - 1];
+        if (line !== undefined) out.push(line);
+    });
+    return out.map((l, i) => (i < out.length - 1 && !l.endsWith('\n') ? `${l}\n` : l)).join('');
+}
+
 /** Runs for two texts compared by lines, without the CRDT: unchanged lines, then each block of deleted lines before its
  *  inserted ones. Insertions are `by`'s; deletions have no known author. */
 export function textRuns(base: string, now: string, by: (line: string) => string | null): Run[] {

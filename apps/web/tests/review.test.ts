@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { IdSet } from '@yukibana/papers-room-protocol';
-import { committedText, reviewFile, revertedText, textRuns, type FileReview } from '#lib/review/model.ts';
+import { committedText, reviewFile, revertedLines, revertedText, textRuns, type FileReview } from '#lib/review/model.ts';
 import { RangeMap } from '#lib/review/ranges.ts';
 import { visibleIds, yRuns } from '#lib/review/yruns.ts';
 
@@ -144,6 +144,29 @@ describe('review of uncommitted changes', () => {
         expect(committedText(r, () => true)).toEqual({ text: 'a\nc\n', items: null });
     });
 
+    it('reverts single lines: an added one goes, a deleted one comes back where it was', () => {
+        const base = 'a\nb\nc\n';
+        const now = 'a\nB\nc\nd\n';
+        const r = reviewFile(
+            textRuns(base, now, () => 'ada'),
+            'ada',
+        );
+        const at = (line: string): number => r.rows.findIndex(x => `${x.kind === 'del' ? '-' : x.kind === 'add' ? '+' : ' '}${x.text}` === line);
+        expect(revertedLines(r, base, now, new Set([at('+d')]))).toBe('a\nB\nc\n');
+        expect(revertedLines(r, base, now, new Set([at('-b')]))).toBe('a\nb\nB\nc\nd\n');
+        expect(revertedLines(r, base, now, new Set([at('-b'), at('+B')]))).toBe('a\nb\nc\nd\n');
+    });
+
+    it('gives a line that comes back before others the line break it had not', () => {
+        const base = 'a\nb';
+        const now = 'a\nc\n';
+        const r = reviewFile(
+            textRuns(base, now, () => 'ada'),
+            'ada',
+        );
+        expect(revertedLines(r, base, now, new Set([r.rows.findIndex(x => x.kind === 'del')]))).toBe('a\nb\nc\n');
+    });
+
     it('puts hunks under their section heading with three lines of context', () => {
         const base = ['\\section{Intro}', ...Array.from({ length: 10 }, (_, i) => `l${i}`)].join('\n') + '\n';
         const now = base.replace('l7', 'L7');
@@ -191,6 +214,20 @@ describe('review of uncommitted changes', () => {
             const baseLines = t.base.text.split('\n');
             for (const row of r.rows) if (row.old !== null) expect(row.text).toBe(baseLines[row.old - 1]);
             for (const c of r.changes) expect(revertedText(r, k => k === c.index)).toBe(committedText(r, k => k !== c.index).text);
+            // Line by line: nothing reverted is the session's text, and every line reverted the committed one.
+            const changed = r.rows.flatMap((row, i) => (row.kind === 'ctx' ? [] : [i]));
+            expect(revertedLines(r, t.base.text, now, new Set())).toBe(now);
+            expect(revertedLines(r, t.base.text, now, new Set(changed))).toBe(t.base.text);
+            // Any lines reverted: the text shows the diff's rows with those lines taken back, and no other change.
+            const some = new Set(changed.filter(() => rand(2) === 0));
+            const kept = r.rows.filter((row, i) => (row.kind === 'ctx' ? true : row.kind === 'del' ? some.has(i) : !some.has(i))).map(row => row.text);
+            const lines = revertedLines(r, t.base.text, now, some).split('\n');
+            if (lines.at(-1) === '') lines.pop();
+            expect(lines).toEqual(kept);
+            // All the lines of some changes: as reverting those changes.
+            const whole = new Set(r.changes.filter(() => rand(2) === 0).map(c => c.index));
+            const rowsOf = new Set(changed.filter(i => whole.has(r.rows[i]?.change ?? -1)));
+            expect(revertedLines(r, t.base.text, now, rowsOf)).toBe(revertedText(r, k => whole.has(k)));
         }
     });
 });

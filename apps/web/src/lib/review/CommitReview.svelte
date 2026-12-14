@@ -226,23 +226,52 @@
         return { tip: ['Revert change', 'discard these lines'], ask: 'Revert this change in', btn: 'Revert', danger: true };
     }
     const kindOf = (f: string): FileChange['kind'] => files.find((c) => c.file === f)?.kind ?? 'modified';
+    /** The words for reverting one changed line: an added one goes, a deleted one comes back. */
+    function lineWords(kind: Row['kind']): { tip: [string, string]; ask: string; btn: string; danger: boolean } {
+        if (kind === 'del') return { tip: ['Revert line', 'bring it back'], ask: 'Restore this line of', btn: 'Restore', danger: false };
+        return { tip: ['Revert line', 'take it out'], ask: 'Revert this line in', btn: 'Revert', danger: true };
+    }
 
-    let confirm = $state<{ file: string; which: readonly number[] | null; x: number; y: number; from: HTMLElement } | null>(null);
-    function askRevert(e: MouseEvent, file: string, which: readonly number[] | null): void {
+    /** One changed line asked to be reverted: its index in the file's review's rows, and the row as it was asked. */
+    interface AskedLine {
+        readonly index: number;
+        readonly row: Row;
+    }
+    /** Whether the review of `file` still shows `line` at its index: the rows move as the room edits the file. */
+    function stillShown(file: string, line: AskedLine): boolean {
+        const now = reviewOf(file)?.rows[line.index];
+        return now !== undefined && now.kind === line.row.kind && now.text === line.row.text && now.old === line.row.old && now.new === line.row.new;
+    }
+
+    /** What a revert asked for takes: changes `which` (all the file's with null), or with `line`, that one line. */
+    let confirm = $state<{ file: string; which: readonly number[] | null; line: AskedLine | null; x: number; y: number; from: HTMLElement } | null>(null);
+    function askRevert(e: MouseEvent, file: string, which: readonly number[] | null, line: AskedLine | null = null): void {
         e.stopPropagation();
         const from = e.currentTarget;
         if (!(from instanceof HTMLElement)) return;
         const r = from.getBoundingClientRect();
-        confirm = { file, which, x: r.right, y: r.bottom, from };
+        confirm = { file, which, line, x: r.right, y: r.bottom, from };
     }
     const confirmInfo = $derived.by(() => {
         if (!confirm) return null;
         const r = reviewOf(confirm.file);
+        const asked = confirm.line;
+        if (asked !== null) {
+            // The line is no longer where it was asked for (someone edited the file): nothing to confirm.
+            if (!stillShown(confirm.file, asked)) return null;
+            const line = asked.row;
+            const others = line.authors.filter((p) => p !== s.me);
+            return { ...lineWords(line.kind), add: line.kind === 'add' ? 1 : 0, del: line.kind === 'del' ? 1 : 0, others };
+        }
         const which = confirm.which;
         const list = r?.changes.filter((c) => which === null || which.includes(c.index)) ?? [];
         const w = words(kindOf(confirm.file), which === null);
         const others = [...new Set(list.flatMap((c) => c.authors))].filter((p) => p !== s.me);
         return { ...w, add: list.reduce((n, c) => n + c.add, 0), del: list.reduce((n, c) => n + c.del, 0), others };
+    });
+    // A line asked for that the review no longer shows there is not reverted: the ask goes.
+    $effect(() => {
+        if (confirm?.line && !stillShown(confirm.file, confirm.line)) confirm = null;
     });
     function placeConfirm(el: HTMLElement): void {
         const c = confirm;
@@ -263,7 +292,9 @@
     function doRevert(): void {
         const c = confirm;
         hideConfirm();
-        if (c) s.revert(c.file, c.which);
+        if (c === null) return;
+        if (c.line === null) s.revert(c.file, c.which);
+        else if (stillShown(c.file, c.line)) s.revertLines(c.file, [c.line.index]);
     }
     function onConfirmKey(e: KeyboardEvent): void {
         if (e.key === 'Escape') {
@@ -449,6 +480,14 @@
     />
 {/snippet}
 
+<!-- A deleted file comes back whole (its own revert), never one line of it. -->
+{#snippet lineRevert(f: string, i: number, r: Row)}
+    {#if kindOf(f) !== 'deleted'}
+        {@const lw = lineWords(r.kind)}
+        <button type="button" class="yk-icon-btn lrev" onclick={(e) => askRevert(e, f, [r.change], { index: i, row: r })} {...tip(lw.tip[0], null, lw.tip[1])}><Icon name="undo" size={13} /></button>
+    {/if}
+{/snippet}
+
 {#snippet author(r: Row, cls: string)}
     {#if team}
         <td class="au {cls}">
@@ -491,7 +530,7 @@
                             <td class="no">{row.old ?? ''}</td>
                             <td class="no">{row.new ?? ''}</td>
                             <td class="sg">{row.kind === 'add' ? '+' : row.kind === 'del' ? '−' : ''}</td>
-                            <td class="tx">{@render cell(row, f)}</td>
+                            <td class="tx">{@render cell(row, f)}{#if row.kind !== 'ctx'}{@render lineRevert(f, h.start + k, row)}{/if}</td>
                         </tr>
                     {/each}
                 {:else}
@@ -514,7 +553,7 @@
                                     <td class="cb del {off}">{@render lineCheck(f, d)}</td>
                                     {@render author(d, `del ${off}`)}
                                     <td class="no del {off}">{d.old}</td>
-                                    <td class="tx del {off}">{@render cell(d, f)}</td>
+                                    <td class="tx del {off}">{@render cell(d, f)}{#if pair.del !== null}{@render lineRevert(f, pair.del, d)}{/if}</td>
                                 {:else}
                                     <td class="cb blank"></td>{#if team}<td class="au blank"></td>{/if}<td class="no blank"></td><td class="tx blank"></td>
                                 {/if}
@@ -524,7 +563,7 @@
                                     <td class="cb add {off}">{@render lineCheck(f, a)}</td>
                                     {@render author(a, `add ${off}`)}
                                     <td class="no add {off}">{a.new}</td>
-                                    <td class="tx add {off}">{@render cell(a, f)}</td>
+                                    <td class="tx add {off}">{@render cell(a, f)}{#if pair.add !== null}{@render lineRevert(f, pair.add, a)}{/if}</td>
                                 {:else}
                                     <td class="cb blank"></td>{#if team}<td class="au blank"></td>{/if}<td class="no blank"></td><td class="tx blank"></td>
                                 {/if}
@@ -1004,7 +1043,20 @@
         user-select: none;
     }
     td.tx {
-        padding-right: 12px;
+        padding-right: 24px;
+        position: relative;
+    }
+    /* A changed line's own revert, in the room at its end while the pointer or the keyboard is on it. */
+    .lrev {
+        position: absolute;
+        top: 0;
+        right: 2px;
+        width: 20px;
+        height: 20px;
+        opacity: 0;
+    }
+    td.tx:is(:hover, :focus-within) .lrev {
+        opacity: 1;
     }
     td.mid {
         background: var(--yk-line);

@@ -1,7 +1,7 @@
 import { findRoots, includedFiles, outline, type Heading } from '#lib/model/tex.ts';
 import { addReply, findComment, isShown, setResolved, withDeleted, withEdited, withReaction } from '#lib/model/threads.ts';
 import type { Anchor, Branch, Commit, Cursor, Lines, PlacedSuggestion, Presence, Thread, User } from '#lib/model/types.ts';
-import { committedText, revertedText, reviewFile, textRuns, type FileReview } from '#lib/review/model.ts';
+import { committedText, revertedLines, revertedText, reviewFile, textRuns, type FileReview } from '#lib/review/model.ts';
 import type { ReviewSource } from '#lib/review/source.svelte.ts';
 import type { MergePlan, Upstream } from '#lib/merge/model.svelte.ts';
 import { countProblems, mergeProblems, type Problem, type ProblemSource, type Reported } from '#lib/problems/model.ts';
@@ -489,6 +489,18 @@ export class Session {
         if (!r || this.readOnly) return;
         const before = this.files[file] ?? '';
         const after = revertedText(r, c => which === null || which.includes(c));
+        this.#setText(file, after);
+        this.lastRemoved = null;
+        this.lastRevert = { file, before, after, key: Date.now() };
+    }
+
+    /** Puts the changed lines `rows` of `file` (indices into its review's rows) back as committed, line by line
+     *  (`revertedLines`), for everyone in the room, and offers Undo as `revert` does. */
+    revertLines(file: string, rows: readonly number[]): void {
+        const r = this.reviews.get(file);
+        if (!r || this.readOnly || rows.length === 0) return;
+        const before = this.files[file] ?? '';
+        const after = revertedLines(r, this.base[file] ?? '', before, new Set(rows));
         this.#setText(file, after);
         this.lastRemoved = null;
         this.lastRevert = { file, before, after, key: Date.now() };
