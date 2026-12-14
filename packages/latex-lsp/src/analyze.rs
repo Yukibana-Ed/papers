@@ -296,6 +296,10 @@ thread_local! {
 
 /// The steps one run takes at most: it stops there with the world open (`Analyzer::step`).
 const MAX_STEPS: usize = 5_000_000;
+/// The files one run starts reading at most: it stops at the next with the world open
+/// (`Analyzer::push_file`). Each file read keeps memory that its steps do not bound (a tree of 12
+/// files, each input four times by the one above, filled 700 MB within the step cap).
+const MAX_FILE_READS: usize = 1000;
 /// The groups open at once at most (the engine's limit is 255): a run stops at a deeper one with
 /// the world open (`Analyzer::open_group`).
 const MAX_SCOPES: usize = 1000;
@@ -413,6 +417,8 @@ pub struct Analyzer<'a> {
     /// Catcodes carried across \input.
     cat: Catcodes,
     steps: usize,
+    /// Files this run started reading (`MAX_FILE_READS`).
+    file_reads: usize,
     /// Source depths of project packages being read: @ goes back to other when they end.
     local_pkg_depth: Vec<usize>,
     /// The main file: input and package file names are found from its folder.
@@ -1046,6 +1052,7 @@ const RUN_BY_NAME: &[&str] = &[
     "string", "meaning", "noexpand", "show", "fontname", "detokenize", "makeatletter", "makeatother", "ExplSyntaxOn", "ExplSyntaxOff", "verb", "lstinline", "mintinline",
     "Verb", "csname", "def", "edef", "gdef", "xdef", "global", "let", "futurelet", "chardef", "mathchardef", "Umathchardef", "Umathcharnumdef", "countdef", "dimendef",
     "skipdef", "muskipdef", "toksdef", "attributedef", "luadef", "font", "begin", "end", "expandafter", "long", "outer", "protected", "catcode", "endinput",
+    "@namedef", "NewCommandCopy", "RenewCommandCopy", "DeclareCommandCopy", "NewEnvironmentCopy", "RenewEnvironmentCopy", "DeclareEnvironmentCopy",
 ];
 
 /// Body tokens read in the outermost expansion past which no call is expanded (`will_expand`):
@@ -1112,6 +1119,7 @@ impl<'a> Analyzer<'a> {
             out: Analysis { uses: vec![], defs: vec![], marks: vec![], diags: vec![], regions: vec![], typed: vec![], opened: None, opens: vec![], loaded: vec![], missing_contracts: vec![], unknown_cmds: vec![] },
             cat: Catcodes::latex(),
             steps: 0,
+            file_reads: 0,
             local_pkg_depth: vec![],
             main: 0,
             env_info: Rc::new(HashMap::new()),
@@ -1173,6 +1181,11 @@ impl<'a> Analyzer<'a> {
 
     fn push_file(&mut self, file: usize) {
         if self.sources.len() > 20 {
+            return;
+        }
+        self.file_reads += 1;
+        if self.file_reads > MAX_FILE_READS {
+            self.stop(format!("the analysis stopped after reading {MAX_FILE_READS} files"));
             return;
         }
         let mut lex = Lexer::new(&self.project.files[file].1);
@@ -1920,6 +1933,14 @@ impl<'a> Analyzer<'a> {
                 }
                 self.skip_spaces();
                 let Some((f, t)) = self.next() else { return empty(0) };
+                // No argument begins with `}`: the engine stops with an error there. Where it did
+                // not, the command in force reads fewer arguments than we know of (a definition we
+                // could not follow, `\\csname` code in a hook), and the `}` closes its group.
+                if t.cat() == Some(Cat::EndGroup) && *kind == Kind::Mandatory {
+                    let p = t.span.start;
+                    self.unread((f, t));
+                    return empty(p);
+                }
                 if t.cat() == Some(Cat::BeginGroup) {
                     if (*ty == Ty::Verbatim || *kind == Kind::Verbatim) && self.pushback.is_empty() {
                         if let Some(span) = self.sources.last_mut().filter(|s| s.file == f && s.lex.pos == t.span.end).and_then(|s| s.lex.skip_raw_group()) {
@@ -2031,15 +2052,22 @@ impl<'a> Analyzer<'a> {
     /// Records what an argument of type `ty` at `span` of `file` holds: the keys of a key argument
     /// (marks), or the region of a typed one. A key argument that is never closed (TeX runs away
     /// at the paragraph's end) names no key: what follows its brace is prose being written. Nor does
-    /// a bracketed key list right before another `[`: two optional arguments are the
+    /// a bracketed key list before another `[` (spaces and comments between): two optional arguments are the
     /// coordinates of `\\includegraphics[llx,lly][urx,ury]`, not keys.
     fn note_region(&mut self, file: usize, span: Range<usize>, ty: &Ty) {
         if self.body_reads != self.body_reads_at_arg {
             return;
         }
         let text = &self.project.files[file].1;
-        if matches!(ty, Ty::Keys(_)) && text.as_bytes().get(span.end) == Some(&b']') && text[span.end + 1..].trim_start().starts_with('[') {
-            return;
+        if matches!(ty, Ty::Keys(_)) && text.as_bytes().get(span.end) == Some(&b']') {
+            // What the engine skips looking for the next `[`: spaces, and comments with their line ends.
+            let mut rest = text[span.end + 1..].trim_start();
+            while let Some(r) = rest.strip_prefix('%') {
+                rest = r.split_once('\n').map_or("", |x| x.1).trim_start();
+            }
+            if rest.starts_with('[') {
+                return;
+            }
         }
         match ty {
             _ if ty.key().is_some() => {
@@ -3092,7 +3120,18 @@ impl<'a> Analyzer<'a> {
                 self.global_next = true;
                 return;
             }
+            // `\\expandafter\\def\\csname NAME\\endcsname`: the parameters and body follow.
+            "@namedef" => {
+                let a = self.read_arg(&Kind::Mandatory, &Ty::Code);
+                if !a.present || !a.tokens.iter().all(|t| matches!(t.tok, Tok::Char(..))) {
+                    return self.open_world(file, span.start, "\\@namedef of a computed name".into());
+                }
+                let n = a.tokens.iter().filter_map(|t| match t.tok { Tok::Char(c, _) => Some(c), _ => None }).collect();
+                self.unread((a.file, Token { tok: Tok::Cs(n), span: a.span.clone() }));
+                return self.tex_def(file, span, global, long, false, false);
+            }
             "let" | "futurelet" => return self.tex_let(file, span, global, after_ea, name == "futurelet"),
+            "NewCommandCopy" | "RenewCommandCopy" | "DeclareCommandCopy" | "NewEnvironmentCopy" | "RenewEnvironmentCopy" | "DeclareEnvironmentCopy" => return self.command_copy(file, span, name),
             "chardef" | "mathchardef" | "Umathchardef" | "Umathcharnumdef" | "countdef" | "dimendef" | "skipdef" | "muskipdef" | "toksdef" | "attributedef" | "luadef" | "font" => {
                 return self.tex_shorthand(file, span, global, name == "font", after_ea);
             }
@@ -4088,6 +4127,33 @@ impl<'a> Analyzer<'a> {
             self.out.defs.push(DefRec { name: name.clone(), env: false, file: f, span: t.span.clone(), sig: d.sig.clone() });
         }
         self.define(name, false, d, global);
+    }
+
+    /// `\\NewCommandCopy\\a\\b` and its kin (braces optional): a local `\\let\\a\\b` (`tex_let`),
+    /// which is what the kernel runs. `\\NewEnvironmentCopy{a}{b}` and its kin copy `\\b` and
+    /// `\\endb` so, and environment `a` gets `b`'s definition, its code not known (`tainted`): what
+    /// the engine found inside `a` or `b` is about other code. A name not written out opens the world.
+    fn command_copy(&mut self, file: usize, span: Range<usize>, cmd: &str) {
+        self.use_cs(file, span.clone(), cmd, false);
+        let env = cmd.contains("Environment");
+        let (a, b) = (self.read_arg(&Kind::Mandatory, &Ty::Code), self.read_arg(&Kind::Mandatory, &Ty::Code));
+        let name_of = |me: &Self, x: &ArgVal| if env { Some(x.text(me.project)).filter(|t| !t.is_empty() && !t.contains(['\\', '#', '{', '}', '~'])) } else { x.cs() };
+        let (Some(name), Some(src)) = (name_of(self, &a), name_of(self, &b)) else {
+            return self.open_world(file, span.start, "copy of a name not written out".into());
+        };
+        let pairs = if env { vec![(format!("end{name}"), format!("end{src}")), (name.clone(), src.clone())] } else { vec![(name.clone(), src.clone())] };
+        if env {
+            let d = self.lookup(&src, true).cloned().unwrap_or_else(|| Def::new(None, Certainty::Possible, Origin::Primitive, Purity::Unknown));
+            Rc::make_mut(&mut self.tainted).insert(name.clone());
+            self.define(name.clone(), true, Def { local: true, ..d }, false);
+        }
+        for (n, s) in pairs {
+            let d = Def { local: true, ..self.let_copy(&s, a.file, &a.span) };
+            if !matches!(d.origin, Origin::Source { .. }) {
+                self.out.defs.push(DefRec { name: n.clone(), env: false, file: a.file, span: a.span.clone(), sig: d.sig.clone() });
+            }
+            self.define(n, false, d, false);
+        }
     }
 
     /// What `\\let` copies from `\\src` (see `tex_let`), for a copy written at `span` of `file`.
@@ -6124,24 +6190,50 @@ pure = true
     }
 
     /// The work of one run is capped (review 2026-12-11, product 1): past 5,000,000 steps (here a
-    /// tree of distinct files, each input three times by the one above) the run stops, the world
-    /// opens there with the reason, and any citation key or label may be defined in what is left.
+    /// tree of distinct files, each input twice by the one above, 256 reads of a 20,000-token leaf)
+    /// the run stops, the world opens there with the reason, and any citation key or label may be
+    /// defined in what is left.
     #[test]
     fn a_run_stops_after_its_steps_with_the_world_open() {
+        let mut files = vec![];
+        for k in 1..9 {
+            files.push((format!("f{k}.tex"), format!("\\input{{f{0}}}\\input{{f{0}}}\n", k + 1)));
+        }
+        files.push(("f9.tex".into(), "x ".repeat(10_000)));
+        let why = stop_reasons(files);
+        assert_eq!(why, ["the analysis stopped after 5000000 steps"]);
+    }
+
+    /// The files one run reads are capped too (fix check of 2026-12-11: a tree of 12 files, each
+    /// input four times by the one above, filled the product's 1 GiB of memory within the step
+    /// cap): the run stops at the 1001st with the world open.
+    #[test]
+    fn a_run_stops_after_its_file_reads_with_the_world_open() {
+        let mut files = vec![];
+        for k in 1..12 {
+            files.push((format!("f{k}.tex"), format!("\\input{{f{}}}", k + 1).repeat(4)));
+        }
+        files.push(("f12.tex".into(), "z\n".into()));
+        let t = std::time::Instant::now();
+        let why = stop_reasons(files);
+        assert!(t.elapsed().as_secs() < 2, "{:?}", t.elapsed());
+        assert_eq!(why, ["the analysis stopped after reading 1000 files"]);
+    }
+
+    /// Runs main.tex, which inputs f1 in its preamble and uses `\nope` in its body, with `files`;
+    /// asserts that any citation key or label may be defined in what is not read and that `\nope`
+    /// is not reported, and returns why the world opened.
+    fn stop_reasons(files: Vec<(String, String)>) -> Vec<String> {
         let latex = crate::contract::parse_toml(LATEX).unwrap();
         let db = Db { contracts: [("latex".to_string(), latex)].into_iter().collect() };
-        let mut files = vec![("main.tex".to_string(), "\\documentclass{article}\n\\input{f1}\n\\begin{document}\n\\nope\n\\end{document}\n".to_string())];
-        for k in 1..16 {
-            files.push((format!("f{k}.tex"), format!("x\\input{{f{0}}}\\input{{f{0}}}\\input{{f{0}}}\n", k + 1)));
-        }
-        files.push(("f16.tex".into(), "y\n".into()));
-        let project = Project { files };
+        let main = ("main.tex".to_string(), "\\documentclass{article}\n\\input{f1}\n\\begin{document}\n\\nope\n\\end{document}\n".to_string());
+        let project = Project { files: std::iter::once(main).chain(files).collect() };
         let a = run_full(&project, &db, Options { ignore_unknown_packages: true, ..Default::default() }, 0).analysis;
-        let why: Vec<&str> = a.opens.iter().map(|o| o.2.as_str()).collect();
-        assert_eq!(why, ["the analysis stopped after 5000000 steps"]);
         for ns in [Ns::Cite, Ns::Label] {
             assert!(a.marks.iter().any(|m| m.kind == MarkKind::Def(ns) && m.name == "#"), "{ns:?}");
         }
+        assert!(a.uses.iter().all(|u| u.name != "nope" || u.status != Status::Undefined));
+        a.opens.into_iter().map(|o| o.2).collect()
     }
 
     /// \input without braces reads the file name up to a space, as the engine does; \include

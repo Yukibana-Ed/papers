@@ -1,4 +1,9 @@
-# graphicx: \includegraphics's keys (family Gin; the command is typed in graphics.toml).
+# graphicx: \includegraphics's keys (family Gin; the other commands are typed in graphics.toml).
 [package]
 name = "graphicx"
 closed_keys = ["Gin"]
+# The bounding-box form [llx,lly][urx,ury] (graphics) has two optional arguments; given both, the
+# first holds coordinates, not keys (`Analyzer::note_region`).
+[cmd.includegraphics]
+args = "s o:keys=Gin o m:file"
+pure = true
