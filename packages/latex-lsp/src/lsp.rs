@@ -23,8 +23,11 @@ mod fixes;
 mod oracle;
 mod outline;
 mod refs;
+mod snippets;
 #[cfg(test)]
 mod tests_refs;
+#[cfg(test)]
+mod tests_snippets;
 #[cfg(test)]
 mod tests_cite;
 #[cfg(test)]
@@ -197,6 +200,14 @@ fn where_from(d: &Described) -> String {
         DefOrigin::Package(p) => p.replace("class:", "class "),
         DefOrigin::Engine => "engine".into(),
     }
+}
+
+/// Whether completion lists what `d`'s first mandatory argument takes: environments, labels,
+/// citation keys or paths.
+fn opens_list(d: &Described) -> bool {
+    use crate::sig::Ty;
+    matches!(d.name.as_str(), "begin" | "end")
+        || d.args.iter().flatten().find(|a| a.kind.to_string() == "m").is_some_and(|a| matches!(a.ty, Ty::LabelRef | Ty::LabelRefWith(_) | Ty::Cite | Ty::File | Ty::InputFile))
 }
 
 /// How many of `d`'s arguments are of a kind in `kinds` (`"m"`, `"v"`).
@@ -652,16 +663,19 @@ impl<H: Host> Server<H> {
             let prefix_at = before[i..].find('{').unwrap() + i + 1;
             let prefix = before[prefix_at..].to_string();
             if !prefix.contains('}') {
-                let Some(r) = self.core.as_mut().and_then(|c| c.names(&file, ls + i, &prefix, true, 300)) else { return list(vec![], false, String::new()) };
-                let closes = after.starts_with('}');
+                let Some(r) = self.core.as_mut().and_then(|c| c.names(&file, ls + i, &prefix, true, 300, &|_| false)) else { return list(vec![], false, String::new()) };
+                // The rest of a name the cursor is in is replaced too.
+                let rest = after.len() - after.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '*').len();
+                let closes = after[rest..].starts_with('}');
                 let whole = is_begin && count_open(&text, "\\begin") > count_open(&text, "\\end");
                 let open = r.at.envs.last().cloned().unwrap_or_default();
-                let to = off + if closes && whole { 1 } else { 0 };
+                let to = off + rest + if closes && whole { 1 } else { 0 };
                 let mut items = vec![];
                 for (k, d) in r.items.iter().enumerate() {
                     let n = d.name.clone();
                     let insert = if whole { self.env_body(&file, ls + i, d) } else if closes { n.clone() } else { format!("{n}}}") };
-                    let first = if !is_begin && n == open { "0" } else { "1" };
+                    // The environment to close first, then the project's own and those papers use.
+                    let first = if !is_begin && n == open { "0" } else if d.is_own() || snippets::is_offered(&n) { "1" } else { "2" };
                     items.push(json!({"label": n, "kind": 22, "sortText": format!("{first}{k:04}"), "insertTextFormat": fmt, "labelDetails": {"description": where_from(d)}, "detail": where_from(d),
                         "textEdit": edit(ls + prefix_at, to, insert), "data": {"file": file, "offset": ls + i, "name": n, "env": true}}));
                 }
@@ -681,7 +695,8 @@ impl<H: Host> Server<H> {
                 return r;
             }
         }
-        // \name: whole environments (by their name or by \beg), then the commands.
+        // \name: whole environments (by their name or by \beg), then the commands. A name the cursor
+        // is in is replaced whole, and given no arguments when some follow it.
         let b = before.as_bytes();
         let mut j = b.len();
         while j > 0 && (b[j - 1].is_ascii_alphabetic() || b[j - 1] == b'@') {
@@ -690,31 +705,52 @@ impl<H: Host> Server<H> {
         if j > 0 && b[j - 1] == b'\\' {
             let prefix = before[j..].to_string();
             let bs = ls + j - 1;
-            let Some(r) = self.core.as_mut().and_then(|c| c.names(&file, bs, &prefix, false, 100)) else { return list(vec![], false, format!("0 names start with \\{prefix} at this point")) };
-            let mut items = vec![];
+            let rest = after.len() - after.trim_start_matches(|c: char| c.is_ascii_alphabetic() || c == '@').len();
+            let (to, bare) = (off + rest, after[rest..].starts_with(['{', '[', '*']));
+            let Some(r) = self.core.as_mut().and_then(|c| c.names(&file, bs, &prefix, false, 100, &snippets::is_offered)) else { return list(vec![], false, format!("0 names start with \\{prefix} at this point")) };
+            // Ranked as the core ranks names (the project's first, then shorter ones, by what is typed
+            // against them), an environment just before its own command.
+            let mut ranked: Vec<((bool, usize, String, u8), Value)> = vec![];
             let bodies = self.env_bodies(&file, bs, &r.snippets);
-            for (i, (d, b)) in r.snippets.iter().zip(bodies).enumerate() {
+            for (d, b) in r.snippets.iter().zip(bodies) {
                 let n = d.name.clone();
                 let body = format!("\\begin{{{b}");
-                items.push(json!({"label": format!("\\begin{{{n}}}"), "kind": 15, "filterText": if n.starts_with(&prefix) { format!("\\{n}") } else { format!("\\begin{{{n}}}") }, "sortText": format!("0{i:04}"), "insertTextFormat": fmt,
-                    "labelDetails": {"detail": args_of(d), "description": where_from(d)}, "detail": where_from(d), "textEdit": edit(bs, off, body), "data": {"file": file, "offset": bs, "name": n, "env": true}}));
+                let filter = if n.starts_with(&prefix) { format!("\\{n}") } else { format!("\\begin{{{n}}}") };
+                ranked.push(((!d.is_own() || !n.starts_with(&prefix), filter.len() - 1, n.clone(), 0), json!({"label": format!("\\begin{{{n}}}"), "kind": 15, "filterText": filter, "insertTextFormat": fmt,
+                    "labelDetails": {"detail": args_of(d), "description": where_from(d)}, "detail": where_from(d), "textEdit": edit(bs, to, body), "data": {"file": file, "offset": bs, "name": n, "env": true}})));
             }
-            for (i, d) in r.items.iter().enumerate() {
+            // An environment offered whole hides its own commands (`\itemize`, `\enditemize`).
+            let hidden = |n: &str| r.snippets.iter().any(|e| e.name == n) || n.strip_prefix("end").is_some_and(snippets::is_offered);
+            for d in r.items.iter().filter(|d| !hidden(&d.name)) {
                 let n = d.name.as_str();
                 // A verbatim argument: `\verb` and its kin read any delimiter, papers write `|` (158 of 205
                 // `\verb` uses); a new-style `v` argument also takes braces.
-                let tail: String = if matches!(n, "verb" | "lstinline" | "Verb") {
+                let tail: String = if bare {
+                    String::new()
+                } else if matches!(n, "verb" | "lstinline" | "Verb") {
                     "|${1}|".to_string()
+                } else if let Some(t) = snippets::command_tail(n).filter(|_| !d.is_own()) {
+                    t.to_string()
                 } else {
                     (1..=args_of_kind(d, &["m", "v"])).map(|k| format!("{{${k}}}")).collect()
                 };
                 let symbol = self.looks(d).map(|u| format!("{u}  ")).unwrap_or_default();
-                items.push(json!({"label": format!("\\{n}"), "kind": if d.is_own() { 6 } else { 3 }, "sortText": format!("1{i:04}"), "insertTextFormat": fmt,
+                let mut item = json!({"label": format!("\\{n}"), "kind": if d.is_own() { 6 } else { 3 }, "insertTextFormat": fmt,
                     "labelDetails": {"detail": args_of(d), "description": format!("{symbol}{}", where_from(d))},
                     // Clients before LSP 3.17 show `detail` instead of `labelDetails`.
                     "detail": format!("{symbol}{}", where_from(d)),
-                    "textEdit": edit(bs, off, format!("\\{}{tail}", n.replace('$', "\\$"))), "data": {"file": file, "offset": bs, "name": n, "env": false}}));
+                    "textEdit": edit(bs, to, format!("\\{}{tail}", n.replace('$', "\\$"))), "data": {"file": file, "offset": bs, "name": n, "env": false}});
+                if tail.starts_with('{') && opens_list(d) {
+                    // Into the argument, with what it takes listed at once (VS Code's command id, which Monaco shares).
+                    item["command"] = json!({"title": "", "command": "editor.action.triggerSuggest"});
+                }
+                ranked.push(((!d.is_own(), n.len(), n.to_string(), 1), item));
             }
+            ranked.sort_by(|a, b| a.0.cmp(&b.0));
+            let items: Vec<Value> = ranked.into_iter().enumerate().map(|(i, (_, mut item))| {
+                item["sortText"] = json!(format!("{i:04}"));
+                item
+            }).collect();
             let total = r.total;
             let envs: Vec<&str> = r.at.envs.iter().skip(1).map(String::as_str).collect();
             let note = format!("{total} names start with \\{prefix} at this point{}", if envs.is_empty() { String::new() } else { format!(", inside {}", envs.join(" › ")) });
@@ -798,15 +834,16 @@ impl<H: Host> Server<H> {
     }
 
     /// A whole environment from just after `\begin{`, as a snippet: name, mandatory arguments, a body,
-    /// `\end`. Bodies mined from 449 projects (`mine/snippets.py`); a line whose command is not defined
-    /// here is left out; the placement argument is a choice of what papers write.
+    /// `\end`. Bodies mined from 449 projects (`mine/snippets.py`), or else those of `snippets.rs`; a line
+    /// whose command is not defined here is left out; the placement argument is a choice of what
+    /// papers write.
     fn env_body(&mut self, file: &str, at: usize, d: &Described) -> String {
         self.env_bodies(file, at, std::slice::from_ref(d)).pop().unwrap_or_default()
     }
 
     /// The commands that start the lines of an environment's mined body.
     fn mined_uses(&self, d: &Described) -> Vec<String> {
-        let Some(mined) = self.docs.mined.get(&d.name).and_then(|m| m.as_str()) else { return vec![] };
+        let Some(mined) = self.docs.mined.get(&d.name).and_then(|m| m.as_str()).or_else(|| snippets::env_body(&d.name)) else { return vec![] };
         mined.split('\n').filter_map(|l| l.strip_prefix("\t\\\\")).map(|l| l.chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>()).collect()
     }
 
@@ -824,7 +861,7 @@ impl<H: Host> Server<H> {
 
     fn env_body_with(&self, d: &Described, ok: &[String]) -> String {
         let name = d.name.clone();
-        let Some(mined) = self.docs.mined.get(&name).and_then(|m| m.as_str()).map(str::to_string) else {
+        let Some(mined) = self.docs.mined.get(&name).and_then(|m| m.as_str()).or_else(|| snippets::env_body(&name)).map(str::to_string) else {
             let args: String = (1..=args_of_kind(d, &["m"])).map(|k| format!("{{${k}}}")).collect();
             let item = if d.needs_item { "\\\\item " } else { "" };
             return format!("{name}}}{args}\n\t{item}$0\n\\\\end{{{name}}}");

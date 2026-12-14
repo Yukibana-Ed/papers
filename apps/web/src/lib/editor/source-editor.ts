@@ -102,6 +102,9 @@ export class SourceEditor {
             automaticLayout: true,
             unicodeHighlight: { ambiguousCharacters: false },
             quickSuggestions: false,
+            // Only the language servers' suggestions: where they have none (an argument with no labels yet),
+            // the file's words would stand in for them.
+            wordBasedSuggestions: 'off',
             contextmenu: true,
             // The menu's styles are in the page's stylesheet, which does not reach into a shadow root.
             useShadowDOM: false,

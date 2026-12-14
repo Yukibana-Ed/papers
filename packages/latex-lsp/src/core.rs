@@ -709,9 +709,10 @@ impl Core {
 
     /// The commands (environments when `env`) defined at byte `offset` of `file` that start with
     /// `prefix`, public ones only unless `prefix` has an `@`: at most `limit`; after a backslash
-    /// also whole environments the project defines (`Names::snippets`).
+    /// also whole environments (`Names::snippets`): those the project defines, and those defined
+    /// there that `offer` accepts.
     /// `None` when the project has no such source.
-    pub fn names(&mut self, file: &str, offset: usize, prefix: &str, env: bool, limit: usize) -> Option<Names> {
+    pub fn names(&mut self, file: &str, offset: usize, prefix: &str, env: bool, limit: usize, offer: &dyn Fn(&str) -> bool) -> Option<Names> {
         let f = self.settle_for(file, offset)?;
         self.touch(f, offset);
         let mut p = self.probe_here(f, offset);
@@ -722,13 +723,13 @@ impl Core {
         names.sort_by_key(|(n, d)| (!matches!(d.origin, Origin::Source { .. }), n.len(), (*n).clone()));
         let total = names.len();
         let items: Vec<Described> = names.into_iter().take(limit).map(|(n, d)| self.describe(n, env, d)).collect();
-        // After a backslash: the project's environments too, found by their own name (`\\enum`)
-        // or by `\\beg`.
+        // After a backslash: whole environments too, found by their own name (`\\enum`) or by
+        // `\\beg`.
         let mut snippets = vec![];
         if !env && !prefix.is_empty() {
             let by_begin = "begin".starts_with(prefix);
             let mut envs = p.names(if by_begin { "" } else { prefix }, true);
-            envs.retain(|(n, d)| crate::engine::is_public(n) && matches!(d.origin, Origin::Source { .. }));
+            envs.retain(|(n, d)| crate::engine::is_public(n) && (matches!(d.origin, Origin::Source { .. }) || offer(n)));
             envs.sort_by_key(|(n, _)| (!n.starts_with(prefix), n.len(), (*n).clone()));
             snippets = envs.into_iter().take((limit / 3).min(200)).map(|(n, d)| self.describe(n, true, d)).collect();
         }

@@ -19,6 +19,10 @@ parses, nothing else may define a key, and a package's citation command runs the
 with the request: an unknown command, environment or citation key gets the nearest name that exists there
 (`src/lsp/fixes.rs`).
 
+Completion inserts a command with its arguments as tab stops and an environment whole, with its `\end`, after
+`\begin{` or after a backslash (`\itemize`). The arguments the package data leaves open (`\section`) and the bodies of
+the environments papers use (`figure`, `tabular`) are in `src/lsp/snippets.rs`.
+
 Copied, without its history, from the language server's lab at commit 16a3ed07aff57cdea47c05cb5e528bc9ad7a333c, with
 the lab's own tools, measurements and test corpora left out. Licences and the data's provenance: `THIRD-PARTY.md`.
 
