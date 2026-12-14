@@ -1,5 +1,5 @@
 <script lang="ts">
-    import type { FileContents, FrameMessage, LanguageServer, PreviewMark, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
+    import type { FileContents, FrameMessage, LanguageServer, PreviewMark, PreviewPresence, SourcePoint, ViewportRect, Zoom } from '@yukibana/papers-frame-protocol';
     import type { BuildState, Session } from '#lib/session.svelte.ts';
     import { onDestroy } from 'svelte';
     import { RunnerClient } from '#lib/runner/client.ts';
@@ -8,6 +8,10 @@
     import { saveFile } from '#lib/ui/save.ts';
     import { engineOf } from './engine.ts';
     import { buildSettings } from './settings.svelte.ts';
+    import type { Presence, User } from '#lib/model/types.ts';
+    import { presenceTip } from '#lib/model/user.ts';
+    import { tipAt } from '#lib/ui/tip-at.svelte.ts';
+    import type { Rect } from '#lib/ui/place.ts';
 
     /** The preview: the content frame, fed with the session's files and told where the cursor is. Everything it
      *  says back is untrusted (it runs user content) and only ever used as positions and plain text. */
@@ -42,6 +46,10 @@
     let builds = 0;
     let sent: Record<string, FileContents> = {};
     let centreWaiter: ((at: SourcePoint | null) => void) | null = null;
+    /** The presence last sent to the frame, which `presence-hover` counts in. */
+    let presenceSent: readonly Presence[] = [];
+    /** The index in `presenceSent` whose tooltip shows, or null. */
+    let presenceTipIndex: number | null = null;
 
     // The engine reads the root file, so it is recomputed on every edit of it, but it changes (and with it the effect
     // that sends `root`) only when the root file's packages do.
@@ -103,6 +111,20 @@
                 const f = frame?.getBoundingClientRect();
                 const r = m.rect;
                 onMarksHover(m.ids, f && r ? { left: f.left + r.left, top: f.top + r.top, right: f.left + r.right, bottom: f.top + r.bottom } : null, (f?.left ?? 0) + m.x);
+                break;
+            }
+            case 'presence-hover': {
+                const f = frame?.getBoundingClientRect();
+                const p = m.index === null ? undefined : presenceSent[m.index];
+                const anchor = f === undefined || m.rect === null ? null : inFrame(f, m.rect);
+                if (p === undefined || anchor === null) {
+                    presenceTipIndex = null;
+                    tipAt.current = null;
+                    break;
+                }
+                presenceTipIndex = m.index;
+                const t = presenceTip(session.users[p.user], p.user, p.user === session.me, p);
+                tipAt.current = { name: t.name, hint: t.hint, anchor };
                 break;
             }
             case 'centre':
@@ -236,10 +258,15 @@
     });
 
     $effect(() => {
-        const list = session.presence.map((p) => {
-            const u = session.users[p.user];
-            return { user: p.user, file: p.file, line: p.line, initial: u?.initials.slice(0, 1) ?? '?', hue: u?.hue ?? 0 };
-        });
+        const shown = session.presence;
+        // The tooltip is for someone else now, or no one: it goes. Either way the frame says again what the pointer is
+        // over once it has drawn the new list.
+        if (presenceTipIndex !== null && shown[presenceTipIndex]?.user !== presenceSent[presenceTipIndex]?.user) {
+            presenceTipIndex = null;
+            tipAt.current = null;
+        }
+        presenceSent = shown;
+        const list = shown.map((p) => previewPresence(p, session.users[p.user]));
         client?.send({ type: 'presence', presence: list });
     });
 
@@ -263,7 +290,24 @@
         clearTimeout(runnerTimer);
         runner?.close();
         runner = null;
+        tipAt.current = null;
     });
+
+    /** What the frame is told of `p`, whose user is `u` (when known): where they are, and how to draw their avatar. */
+    function previewPresence(p: Presence, u: User | undefined): PreviewPresence {
+        const shown: PreviewPresence = { user: p.user, file: p.file, line: p.line, initial: u?.initials ?? '?', hue: u?.hue ?? 0 };
+        return u?.picture === undefined ? shown : { ...shown, picture: u.picture };
+    }
+
+    /** `r`, in the frame's viewport pixels, in the page's, cut to the frame's box `f`: the frame says where, and cannot
+     *  place a tooltip outside itself. Null when none of it is in the frame. */
+    function inFrame(f: DOMRect, r: ViewportRect): Rect | null {
+        const left = Math.max(f.left, f.left + r.left);
+        const top = Math.max(f.top, f.top + r.top);
+        const right = Math.min(f.right, f.left + r.right);
+        const bottom = Math.min(f.bottom, f.top + r.bottom);
+        return right > left && bottom > top ? { left, top, width: right - left, height: bottom - top } : null;
+    }
 
     /** Scrolls the preview to the top of page `page` (from 1; past the last, the last). */
     export function goToPage(page: number): void {

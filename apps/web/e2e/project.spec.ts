@@ -260,6 +260,34 @@ test('the people in a branch are shown at the top right, with their cursor and w
     await expect(page.locator('.monaco-editor .presence-bob')).toHaveCount(0);
 });
 
+test('the preview marks where someone else is with their picture, which tells who and where on hover', async ({ page, browser }, info) => {
+    test.skip(!process.env['E2E_ENGINE'], 'needs the real TeX engine (E2E_ENGINE=1)');
+    const repo = await repoFor(info.title);
+    await open(page, 'ada', repo);
+    const bob = await another(browser);
+    await open(bob, 'bob', repo);
+    await bob.locator('.monaco-editor .view-line', { hasText: 'Hello from the repository.' }).click();
+
+    const frame = page.frameLocator('iframe.pv-frame');
+    const dot = frame.locator('.pv-presence');
+    await expect(dot).toHaveCount(1, { timeout: 120_000 });
+    // Bob's GitHub picture, through the content origin's image proxy, over his initial.
+    await expect(dot.locator('img')).toHaveAttribute('src', `/image?url=${encodeURIComponent('https://avatars.githubusercontent.com/bob?s=64')}`);
+    await expect(dot).toContainText('B');
+
+    // The app's tooltip, as on his picture at the top right.
+    const box = await dot.boundingBox();
+    if (!box) throw new Error('no picture');
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const tipEl = page.locator('.tip');
+    await expect(tipEl.locator('.tip-name')).toHaveText('bob');
+    await expect(tipEl.locator('.tip-hint')).toHaveText('main.tex:3');
+    await page.mouse.move(box.x + box.width / 2, box.y + 200);
+    await expect(tipEl).toHaveCount(0);
+    await bob.context().close();
+    await expect(dot).toHaveCount(0);
+});
+
 test('someone who turns away shows as idle, and someone whose page goes silent, as a sleeping laptop does, leaves and comes back when it wakes', async ({
     page,
     browser,
