@@ -250,6 +250,9 @@ export class Session {
     anchors = $state<Record<string, Anchor>>({});
     suggestions = $state<PlacedSuggestion[]>([]);
     activeThread = $state<string | null>(null);
+    /** What is typed for each draft thread, by its id: a draft keeps its text from one composer to the next (the box
+     *  under the editor's selection hands it to the Comments panel when the panel opens). */
+    draftTexts = $state<Record<string, string>>({});
     suggestMode = $state(false);
     panel = $state<Panel | null>(null);
     popover = $state<Popover>(null);
@@ -1132,8 +1135,10 @@ export class Session {
         this.switchBranch(name);
     }
 
-    /** Starts a draft thread on `quote` in `file`, and opens the comments panel on it. */
-    startThread(file: string, quote: string, range: Thread['range']): void {
+    /** Starts a draft thread on `quote` in `file`, makes it current, and opens the Comments panel on it when `panel`
+     *  (else it is written elsewhere, as in the box under the editor's selection). Returns its id. The editor tracks the
+     *  draft's text through edits, so `post` puts the thread where that text is then. */
+    startThread(file: string, quote: string, range: Thread['range'], { panel }: { readonly panel: boolean }): string {
         const id = `n${crypto.randomUUID()}`;
         const q = quote.length > 80 ? `${quote.slice(0, 80)}…` : quote;
         this.threads.push({
@@ -1146,7 +1151,8 @@ export class Session {
             root: { id: `${id}r`, author: this.me, when: 'now', resolved: false, body: '', replies: [] },
         });
         this.activeThread = id;
-        this.panel = 'comments';
+        if (panel) this.panel = 'comments';
+        return id;
     }
 
     /** Adds a posted team thread on `quote` in `file` with `body` as its first comment, and makes it current. */
@@ -1209,14 +1215,25 @@ export class Session {
         this.updateThread(threadId, ({ assignee: _, ...t }) => (user === null ? t : { ...t, assignee: user }));
     }
 
+    /** Posts draft `threadId` with `body` as its first comment, as a team note or (`target` 'github') to the pull
+     *  request's review. The thread is on its text where the editor has it now (`anchors`), which edits since the
+     *  draft was started may have moved; with no anchor known, where the draft was started. Changes nothing unless the
+     *  thread is still a draft (posted or cancelled already, from another composer). */
     post(threadId: string, body: string, target: 'team' | 'github'): void {
+        const a = this.anchors[threadId];
+        delete this.draftTexts[threadId];
         this.updateThread(threadId, t => {
+            if (t.draft !== true) return t;
             const { draft: _, ...rest } = t;
-            return { ...rest, source: target, branch: this.branch, root: { ...t.root, body } };
+            const range = a ? { startLineNumber: a.startLine, startColumn: a.startColumn, endLineNumber: a.endLine, endColumn: a.endColumn } : t.range;
+            return { ...rest, ...(range ? { range } : {}), source: target, branch: this.branch, root: { ...t.root, body } };
         });
     }
 
+    /** Drops draft `threadId` and what was typed for it; a thread already posted stays. */
     cancelDraft(threadId: string): void {
+        delete this.draftTexts[threadId];
+        if (!this.threads.some(t => t.id === threadId && t.draft === true)) return;
         this.threads = this.threads.filter(t => t.id !== threadId);
         if (this.activeThread === threadId) this.activeThread = null;
     }

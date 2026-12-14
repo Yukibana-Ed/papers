@@ -102,7 +102,7 @@ test.describe('preview', () => {
         await page.mouse.down();
         await page.mouse.move(box.x + box.width - 2, box.y + box.height / 2);
         await page.mouse.up();
-        const commentBox = page.locator('.pv-comment');
+        const commentBox = page.locator('.comment-box');
         await expect(commentBox).toBeVisible();
         const under = await commentBox.boundingBox();
         expect(under && under.y).toBeGreaterThan(box.y);
@@ -112,6 +112,9 @@ test.describe('preview', () => {
         await expect(commentBox.locator('.cm-rich')).toHaveText('Cite this');
         await page.keyboard.press('Control+Enter');
         await expect(commentBox).toBeHidden();
+        // The panel stays closed; opened, it holds the new comment.
+        await expect(page.locator('.cm-list')).toHaveCount(0);
+        await page.keyboard.press('Control+Shift+M');
         await expect(page.locator('.cm-card .cm-body', { hasText: 'Cite this' })).toBeVisible();
     });
 });

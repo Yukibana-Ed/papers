@@ -25,6 +25,8 @@ export interface SourceEditorEvents {
     suggestions(list: readonly PlacedSuggestion[]): void;
     /** Where the selection's comment button goes, in pixels from the editor's top; null hides it. */
     selectionButton(top: number | null): void;
+    /** The editor scrolled or changed its size: what stands by its text (`threadBox`) moves with it. */
+    moved(): void;
     /** Go to definition, a reference or a link leads to another file: show it, at this position if given. */
     open(file: string, line?: number, col?: number): void;
     /** The pointer, at `x` in the window, is on the text of these threads (smallest anchor first), on the line box `at`;
@@ -133,7 +135,9 @@ export class SourceEditor {
             e.onDidScrollChange(() => {
                 this.placeSelectionButton();
                 this.on.hoverThreads([], null);
+                this.on.moved();
             }),
+            e.onDidLayoutChange(() => this.on.moved()),
             e.onMouseMove(ev => {
                 const f = this.fileOf(e.getModel());
                 const pos = ev.target.position;
@@ -601,7 +605,6 @@ export class SourceEditor {
         if (s && sr) this.reveal(s.file, sr.startLineNumber, sr.startColumn, { focus: false });
     }
 
-    /** The selection with its text, or null when it is empty. */
     /** The open threads on the text at the cursor (smallest anchor first) and the cursor's box in the window, or null
      *  when the cursor is on no commented text. */
     threadsAtCursor(): { ids: string[]; at: ViewportRect } | null {
@@ -616,15 +619,44 @@ export class SourceEditor {
         return { ids, at: { left: d.left + p.left, top: d.top + p.top, right: d.left + p.left + 8, bottom: d.top + p.top + p.height } };
     }
 
-    selection(): { file: string; range: TextRange; quote: string } | null {
+    /** The selection with its text and its box in the window (`boxOf`), or null when it is empty. */
+    selection(): { file: string; range: TextRange; quote: string; at: ViewportRect } | null {
         const s = this.ed.getSelection();
         const m = this.ed.getModel();
         const f = this.fileOf(m);
-        if (!s || s.isEmpty() || !m || f === null) return null;
+        const at = s && !s.isEmpty() ? this.boxOf(s) : null;
+        if (!s || !m || f === null || at === null) return null;
         return {
             file: f,
             range: { startLineNumber: s.startLineNumber, startColumn: s.startColumn, endLineNumber: s.endLineNumber, endColumn: s.endColumn },
             quote: m.getValueInRange(s),
+            at,
+        };
+    }
+
+    /** The box in the window of thread `id`'s text, as the editor has it now (`boxOf`); null when the editor shows
+     *  another file, or has no such thread. */
+    threadBox(id: string): ViewportRect | null {
+        const t = this.threads.find(x => x.id === id);
+        const r = this.anchorOf(id);
+        return t && r && t.file === this.fileOf(this.ed.getModel()) ? this.boxOf(r) : null;
+    }
+
+    /** The box in the window of `r` in the shown file: from the top of its first line to the bottom of its last, kept
+     *  within the editor's box (at its top or bottom edge for text scrolled out of view). Null before the editor has
+     *  a view. */
+    private boxOf(r: Range): ViewportRect | null {
+        const e = this.ed;
+        const d = e.getDomNode()?.getBoundingClientRect();
+        const start = e.getScrolledVisiblePosition(r.getStartPosition());
+        const end = e.getScrolledVisiblePosition(r.getEndPosition());
+        if (!d || start === null || end === null) return null;
+        const y = (v: number): number => Math.min(Math.max(v, d.top), d.bottom);
+        return {
+            left: d.left + Math.min(start.left, end.left),
+            top: y(d.top + start.top),
+            right: d.left + Math.max(start.left, end.left),
+            bottom: y(d.top + end.top + end.height),
         };
     }
 

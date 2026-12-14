@@ -211,10 +211,11 @@ test.describe('words picked in the preview', () => {
         await page.mouse.move(words.x + words.width + 2, words.y + words.height / 2, { steps: 8 });
         await page.mouse.up();
         // Typing goes into the comment box under the selection.
-        await expect(page.locator('.pv-comment')).toBeVisible();
+        await expect(page.locator('.comment-box')).toBeVisible();
         await page.keyboard.type('Which ones?', { delay: 60 });
         await page.keyboard.press('Control+Enter');
-        await expect(page.locator('.cm-card', { hasText: 'Which ones?' })).toBeVisible();
+        // Posted, it is the current thread in the open panel, scrolled to.
+        await expect(page.locator('.cm-card.is-active', { hasText: 'Which ones?' })).toBeInViewport();
         // The new mark: the one over these words, where they are now (opening the thread scrolls the preview to it). It
         // spans them within a few pixels, and is far narrower than the line.
         await page.waitForTimeout(1000);

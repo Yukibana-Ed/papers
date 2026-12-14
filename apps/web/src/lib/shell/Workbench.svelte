@@ -135,7 +135,13 @@
                 openThread: (id, opts) => focusItem(id, opts),
                 anchors: (a) => (s.anchors = { ...a }),
                 suggestions: (list) => (s.suggestions = [...list]),
-                selectionButton: (top) => (selButton = top),
+                selectionButton: (top) => {
+                    selButton = top;
+                    if (top === null && editorComment !== null) editorComment.anchor = null;
+                },
+                moved: () => {
+                    if (editorComment !== null) editorComment.follow = ed?.threadBox(editorComment.id) ?? editorComment.follow;
+                },
                 open: (f, line, col) => openFile(f, line, col),
                 hoverThreads: (ids, at, x) => {
                     if (at) hover.over(ids, at, 'editor', x);
@@ -384,7 +390,9 @@
         setTimeout(() => editor?.revealItem(id), 0);
     }
 
-    /** Comment (Ctrl+Alt+M): on a selection, starts a thread on it; on commented text, opens its comments there. */
+    /** Comment (Ctrl+Alt+M): on a selection, starts a thread on it, in the Comments panel when it is open and else in
+     *  a box under the selection (while the box holds text for another, that box takes the focus instead); on commented
+     *  text, opens its comments there. */
     function newComment(): void {
         const sel = editor?.selection();
         const here = sel ? null : editor?.threadsAtCursor();
@@ -394,7 +402,34 @@
             return;
         }
         if (!sel) return s.flash('Select text first');
-        s.startThread(sel.file, sel.quote, sel.range);
+        if (s.panel === 'comments') return void s.startThread(sel.file, sel.quote, sel.range, { panel: true });
+        if (editorComment !== null) {
+            if ((s.draftTexts[editorComment.id] ?? '').trim() !== '') return editorBox?.focus();
+            endEditorComment(editorComment.id);
+        }
+        editorComment = { id: s.startThread(sel.file, sel.quote, sel.range, { panel: false }), anchor: sel.at, follow: null };
+    }
+
+    /** The comment being written in the box under the source editor's selection: its draft thread `id`, which the
+     *  editor keeps on its text through edits, where the box stands until the selection goes (`anchor`), and where that
+     *  text is since the editor scrolled (`follow`). */
+    let editorComment = $state<{ id: string; anchor: ViewportRect | null; follow: ViewportRect | null } | null>(null);
+    let editorBox = $state<{ focus(): void } | null>(null);
+
+    // The Comments panel opening takes the draft from the box, with what was typed: one composer for it.
+    $effect(() => {
+        if (s.panel !== 'comments' || editorComment === null) return;
+        const id = editorComment.id;
+        untrack(() => {
+            editorComment = null;
+            s.activeThread = id;
+        });
+    });
+
+    /** After the box under the editor's selection for draft `id` went: the draft goes too unless it was posted. */
+    function endEditorComment(id: string): void {
+        if (s.threads.some((t) => t.id === id && t.draft === true)) s.cancelDraft(id);
+        if (editorComment?.id === id) editorComment = null;
     }
 
     /** The comment card over commented text, in the editor or the preview. */
@@ -509,15 +544,14 @@
         if (rect !== null && s.mirror !== null) selectionLines = s.mirror;
     }
 
-    /** Posts a team thread with `body` on the text last selected in the preview, at its source, and shows it in the
-     *  Comments panel. */
+    /** Posts a team thread with `body` on the text last selected in the preview, at its source, and makes it the current
+     *  one: the Comments panel, when open, scrolls to it. */
     function postFromPreview(body: string): void {
         const lines = selectionLines;
         const text = lines && Object.hasOwn(s.files, lines.file) ? s.files[lines.file] : undefined;
         const at = lines && text !== undefined ? anchorOf(text, lines) : null;
         if (!lines || !at) return s.flash('Select text first');
         s.comment(lines.file, at.quote, at.range, body);
-        s.panel = 'comments';
     }
 
     // --- commands and shortcuts --------------------------------------------------------------------------------------
@@ -924,8 +958,26 @@
 
     {#if s.palette}<Palette {commands} onClose={() => (s.palette = false)} />{/if}
     {#if selectionBox !== null || previewBox !== null}
-        {#await import('#lib/comments/PreviewCommentBox.svelte') then { default: PreviewCommentBox }}
-            <PreviewCommentBox bind:this={previewBox} anchor={selectionBox} onPost={postFromPreview} />
+        {#await import('#lib/comments/SelectionCommentBox.svelte') then { default: SelectionCommentBox }}
+            <SelectionCommentBox bind:this={previewBox} anchor={selectionBox} onPost={postFromPreview} />
+        {/await}
+    {/if}
+    {#if editorComment !== null}
+        {@const c = editorComment}
+        {#await import('#lib/comments/SelectionCommentBox.svelte') then { default: SelectionCommentBox }}
+            {#key c.id}
+                <SelectionCommentBox
+                    bind:this={editorBox}
+                    anchor={c.anchor}
+                    follow={c.follow}
+                    autofocus
+                    allowTarget={s.pr !== null}
+                    onPost={(body, target) => s.post(c.id, body, target)}
+                    onClose={() => editor?.focus()}
+                    onHide={() => endEditorComment(c.id)}
+                    onDraft={(m) => (s.draftTexts[c.id] = m)}
+                />
+            {/key}
         {/await}
     {/if}
     {#if hover.open}
