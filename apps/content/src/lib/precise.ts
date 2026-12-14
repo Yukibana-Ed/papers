@@ -17,6 +17,19 @@ export interface DocWord {
     readonly at?: TextPlace;
     /** Where its last character is in the text layer (in its second part's run, for a hyphenated word). */
     readonly last?: TextPlace;
+    /** The marks right before its first character in its run (an opening bracket or quote): the characters after the
+     *  last space or word before it. A selection that starts on them takes them in. */
+    readonly lead?: Marks;
+    /** The marks right after its last character in its run (punctuation, a closing bracket or quote): the characters
+     *  up to the next space or word. */
+    readonly trail?: Marks;
+}
+
+/** Characters of a text run that are neither letters, digits nor spaces, and the box of each, in PDF points from the
+ *  page's top-left: from its glyph where the run has them, else its share of the run's width (until `refineWords`). */
+export interface Marks {
+    readonly text: string;
+    readonly boxes: PageBox[];
 }
 
 /** A character's place in the text layer: its page (from 1), its run (the index of its span among the page's text
@@ -86,6 +99,9 @@ export interface PreciseMap {
     selection(first: TextChar, last: TextChar): SourceRange | null;
 }
 
+/** Whether `p` and `q` are in the same text run. */
+const sameRun = (p: TextPlace, q: TextPlace): boolean => p.page === q.page && p.run === q.run;
+
 /** Whether `p` comes before `q` in the text layer (-1), after it (1), or is the same place (0). */
 export function comparePlaces(p: TextPlace, q: TextPlace): number {
     return Math.sign(p.page - q.page || p.run - q.run || p.offset - q.offset);
@@ -94,6 +110,36 @@ export function comparePlaces(p: TextPlace, q: TextPlace): number {
 /** A word of the text layer: letters and digits, with the spacing accents a font without accented letters (LaTeX's
  *  default OT1) draws beside a letter inside it ("Erd˝os" for Erdős), which its key leaves out. */
 const WORD = /[\p{L}\p{N}]+(?:\p{Sk}+[\p{L}\p{N}]+)*/gu;
+
+/** The spellings in TeX and Typst sources of marks the document shows as other characters: curly quotes typed as
+ *  backticks, doubled or straight quotes, and dashes typed as hyphens. Every mark is also spelt as itself. */
+const MARK_SPELLINGS: Readonly<Record<string, readonly string[]>> = {
+    '“': ['``', '"'],
+    '”': ["''", '"'],
+    '‘': ['`', "'"],
+    '’': ["'"],
+    '–': ['--'],
+    '—': ['---'],
+};
+
+/** How many of `marks`, from their start (`step` 1) or their end (-1), `source` spells from offset `at` forwards (1) or
+ *  backwards (-1), each as itself or as `MARK_SPELLINGS` has it, without passing offset `limit`: that many marks, and
+ *  the number of source characters they take. */
+export function spelledMarks(marks: string, source: string, at: number, limit: number, step: 1 | -1): { marks: number; length: number } {
+    const list = Array.from(marks);
+    if (step < 0) list.reverse();
+    let length = 0;
+    let n = 0;
+    for (const mark of list) {
+        const pos = at + step * length;
+        const ways = [mark, ...(MARK_SPELLINGS[mark] ?? [])].toSorted((x, y) => y.length - x.length);
+        const way = ways.find(w => (step > 0 ? pos + w.length <= limit && source.startsWith(w, pos) : pos - w.length >= limit && source.slice(pos - w.length, pos) === w));
+        if (way === undefined) break;
+        length += way.length;
+        n++;
+    }
+    return { marks: n, length };
+}
 
 /** The smallest box around `boxes`, between `top` and `top + height`. Precondition: `boxes` is not empty. */
 function around(boxes: readonly PageBox[], top: number, height: number): PageBox {
@@ -117,14 +163,32 @@ export function docWords(texts: readonly PageText[]): DocWord[] {
         open: { x: number; base: number; height: number } | null;
         at?: TextPlace;
         last?: TextPlace;
+        lead: Marks | undefined;
+        trail: Marks | undefined;
     }[] = [];
     for (const t of texts) {
         if (!t.str || t.width <= 0) continue;
         const per = t.width / t.str.length;
         const top = t.y - t.height * 0.85;
         const matches = [...t.str.matchAll(WORD)];
+        /** The run's characters `from`..`to` as marks, or undefined when there are none. */
+        const marks = (from: number, to: number): Marks | undefined =>
+            to <= from
+                ? undefined
+                : {
+                      text: t.str.slice(from, to),
+                      boxes: Array.from(
+                          { length: to - from },
+                          (_, j) => t.chars?.[from + j] ?? { page: t.page, x: t.x + (from + j) * per, y: top, width: per, height: t.height * 1.1 },
+                      ),
+                  };
         matches.forEach((m, k) => {
             const i = m.index ?? 0;
+            const end = i + m[0].length;
+            const before = matches[k - 1];
+            const leadFrom = Math.max(before === undefined ? 0 : (before.index ?? 0) + before[0].length, t.str.slice(0, i).search(/\S*$/u));
+            const lead = marks(leadFrom, i);
+            const trail = marks(end, end + (/^[^\s\p{L}\p{N}]*/u.exec(t.str.slice(end))?.[0].length ?? 0));
             const glyphs = t.chars?.slice(i, i + m[0].length).filter(b => b !== null) ?? [];
             const chars = glyphs.length === m[0].length ? glyphs : null;
             const box: PageBox = chars !== null ? around(chars, top, t.height * 1.1) : { page: t.page, x: t.x + i * per, y: top, width: m[0].length * per, height: t.height * 1.1 };
@@ -148,6 +212,7 @@ export function docWords(texts: readonly PageText[]): DocWord[] {
                 prev.open = k === matches.length - 1 && /^\p{Sk}*$/u.test(t.str.slice(i + m[0].length)) ? { x: t.x + t.width, base: t.y, height: t.height } : null;
                 prev.chars = prev.chars !== null && chars !== null ? [...prev.chars, ...chars] : null;
                 prev.hyphen = false;
+                prev.trail = trail;
                 if (t.run === undefined) delete prev.last;
                 else prev.last = { page: t.page, run: t.run, offset: i + m[0].length - 1 };
                 return;
@@ -156,23 +221,39 @@ export function docWords(texts: readonly PageText[]): DocWord[] {
             const hyphen = k === matches.length - 1 && /^[-‐‑]\s*$/.test(after);
             const open = k === matches.length - 1 && /^\p{Sk}*$/u.test(after) ? { x: t.x + t.width, base: t.y, height: t.height } : null;
             const places = t.run === undefined ? {} : { at: { page: t.page, run: t.run, offset: i }, last: { page: t.page, run: t.run, offset: i + m[0].length - 1 } };
-            out.push({ key: keyOf(m[0]), text: m[0], parts: [box], chars, hyphen, y: top, open, ...places });
+            out.push({ key: keyOf(m[0]), text: m[0], parts: [box], chars, hyphen, y: top, open, lead, trail, ...places });
         });
     }
-    return out.map(({ key, text, parts, chars, at, last }): DocWord => {
-        const word = { key, text, parts };
-        return Object.assign(word, chars === null ? {} : { chars }, at === undefined || last === undefined ? {} : { at, last });
+    return out.map(({ key, text, parts, chars, at, last, lead, trail }): DocWord => {
+        const word: { -readonly [K in keyof DocWord]: DocWord[K] } = { key, text, parts };
+        if (chars !== null) word.chars = chars;
+        if (at === undefined || last === undefined) return word;
+        word.at = at;
+        word.last = last;
+        if (lead !== undefined) word.lead = lead;
+        if (trail !== undefined) word.trail = trail;
+        return word;
     });
 }
 
-/** Replaces the boxes of `page`'s one-part words without glyph boxes with `boxOf(run, from, to)`: the box of
- *  characters [`from`, `to`) of text run `run`, in PDF points from the page's top-left, or null where it cannot say.
- *  Hyphenated words keep their shares. */
+/** Replaces the boxes of `page`'s one-part words without glyph boxes, and of their marks, with `boxOf(run, from, to)`:
+ *  the box of characters [`from`, `to`) of text run `run`, in PDF points from the page's top-left, or null where it
+ *  cannot say. Hyphenated words keep their shares. */
 export function refineWords(words: readonly DocWord[], page: number, boxOf: (run: number, from: number, to: number) => PageBox | null): void {
     for (const w of words) {
         if (w.chars !== undefined || w.at === undefined || w.at.page !== page || w.parts.length !== 1) continue;
-        const box = boxOf(w.at.run, w.at.offset, w.at.offset + w.text.length);
+        const at = w.at;
+        const box = boxOf(at.run, at.offset, at.offset + w.text.length);
         if (box !== null) w.parts[0] = box;
+        // Its marks too, each character on its own.
+        const refine = (marks: Marks | undefined, from: number): void => {
+            marks?.boxes.forEach((_, j) => {
+                const b = boxOf(at.run, from + j, from + j + 1);
+                if (b !== null) marks.boxes[j] = b;
+            });
+        };
+        refine(w.lead, at.offset - (w.lead?.text.length ?? 0));
+        refine(w.trail, at.offset + w.text.length);
     }
 }
 
@@ -691,6 +772,13 @@ export function preciseMap(coarse: SourceMap, words: readonly DocWord[], sources
             const b = placedToken(start.file, last);
             if (a === null || b === null || b.index < a.index) return null;
             const out: PageBox[] = [];
+            // The marks before its first word and after its last that the range holds, as the source spells them.
+            const text = sources.get(start.file) ?? '';
+            if (a.token.line === start.line && start.column < a.token.start && a.word.lead !== undefined) {
+                const lineStart = offsetOf(start.file, start.line, 0);
+                const n = spelledMarks(a.word.lead.text, text, lineStart + a.token.start, lineStart + start.column, -1).marks;
+                if (n > 0) out.push(...a.word.lead.boxes.slice(-n));
+            }
             for (let i = a.index; i <= b.index; i++) {
                 const w = words[i];
                 if (w === undefined) continue;
@@ -701,6 +789,10 @@ export function preciseMap(coarse: SourceMap, words: readonly DocWord[], sources
                     const box = charBox(w, from, to);
                     if (box !== null) out.push(box);
                 }
+            }
+            if (b.token.line === end.line && end.column > b.token.end && b.word.trail !== undefined) {
+                const lineStart = offsetOf(start.file, end.line, 0);
+                out.push(...b.word.trail.boxes.slice(0, spelledMarks(b.word.trail.text, text, lineStart + b.token.end, lineStart + end.column, 1).marks));
             }
             return out;
         },
@@ -782,6 +874,20 @@ export function preciseMap(coarse: SourceMap, words: readonly DocWord[], sources
                     : b.end - b.start;
             let start = { line: a.line, column: a.start + startAt };
             let end = { line: b.line, column: b.start + endAt };
+            // An end on the marks beside its end word (punctuation, a bracket, a quote) takes them in, as far as the
+            // source spells them right there.
+            const text = sources.get(file) ?? '';
+            const lineStart = offsetOf(file, a.line, 0);
+            if (startAt === 0 && wa.lead !== undefined && wa.at !== undefined && sameRun(first, wa.at) && first.offset < wa.at.offset) {
+                const marks = wa.lead.text.slice(Math.max(0, wa.lead.text.length - (wa.at.offset - first.offset)));
+                start = { line: a.line, column: a.start - spelledMarks(marks, text, lineStart + a.start, lineStart, -1).length };
+            }
+            if (endAt === b.end - b.start && wb.trail !== undefined && wb.last !== undefined && sameRun(last, wb.last) && last.offset > wb.last.offset) {
+                const marks = wb.trail.text.slice(0, last.offset - wb.last.offset);
+                const from = offsetOf(file, b.line, b.end);
+                const lineEnd = text.indexOf('\n', from);
+                end = { line: b.line, column: b.end + spelledMarks(marks, text, from, lineEnd < 0 ? text.length : lineEnd, 1).length };
+            }
             // An end in words no source word spells: the commands that made them, when they alone stand between the
             // word the selection's source ends on and the next one the document shows.
             const unspelt = (from: number, to: number): boolean => inside.some(i => i > from && i < to && tokenOfIndex(i) === null);
