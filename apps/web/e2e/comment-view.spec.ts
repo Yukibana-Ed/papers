@@ -26,6 +26,201 @@ async function myComment(page: Page, text: string) {
 }
 
 test.describe('comment view', () => {
+    test('with the Comments panel closed, a comment on the source is written in a box under the selection, and the panel stays closed', async ({ page }) => {
+        await openDemo(page);
+        await page.locator('.monaco-editor .view-lines').click();
+        await page.keyboard.press('Control+Home');
+        await page.keyboard.press('Shift+End');
+        await page.keyboard.press('Control+Alt+M');
+        const box = page.locator('.comment-box');
+        await expect(box.locator('.cm-rich')).toBeFocused();
+        const line = await page.locator('.monaco-editor .view-line').first().boundingBox();
+        const under = await box.boundingBox();
+        expect(line && under && under.y).toBeGreaterThanOrEqual((line?.y ?? 0) + (line?.height ?? 0) - 1);
+        await page.keyboard.type('noted inline');
+        await page.keyboard.press('Control+Enter');
+        await expect(box).toBeHidden();
+        await expect(page.locator('.cm-list')).toHaveCount(0);
+        // Back in the editor, where the text is now commented; the panel, opened, holds the comment as the current one.
+        await expect(page.locator('.editor-host .monaco-editor.focused')).toBeAttached();
+        await page.keyboard.press('Control+Shift+M');
+        await expect(page.locator('.cm-card.is-active .cm-body', { hasText: 'noted inline' })).toBeVisible();
+
+        // Escape gives an empty box up.
+        await page.locator('.monaco-editor .view-lines').click();
+        await page.keyboard.press('Control+Shift+M');
+        await expect(page.locator('.cm-list')).toHaveCount(0);
+        await page.keyboard.press('Control+End');
+        await page.keyboard.press('ArrowUp');
+        await page.keyboard.press('End');
+        await page.keyboard.press('Shift+Home');
+        await page.keyboard.press('Control+Alt+M');
+        await expect(box.locator('.cm-rich')).toBeFocused();
+        await page.keyboard.press('Escape');
+        await expect(box).toBeHidden();
+    });
+
+    test('a comment written in the box under the selection is posted on its text, after someone inserted lines above it', async ({ page }) => {
+        await openDemo(page);
+        await page.locator('.monaco-editor .view-lines').click();
+        await page.keyboard.press('Control+Home');
+        await page.keyboard.press('Shift+End');
+        await page.keyboard.press('Control+Alt+M');
+        const box = page.locator('.comment-box');
+        await expect(box.locator('.cm-rich')).toBeFocused();
+        const first = await page.evaluate(() => {
+            const s = (Reflect.get(window, '__papersTest') as { session: { activeFile: string; files: Record<string, string> } }).session;
+            return (s.files[s.activeFile] ?? '').split('\n')[0] ?? '';
+        });
+        expect(first.length).toBeGreaterThan(0);
+        await page.keyboard.type('still on its text');
+        // Someone else in the room inserts two lines above the selection while the comment is written.
+        await page.evaluate(() => {
+            const s = (
+                Reflect.get(window, '__papersTest') as { session: { activeFile: string; files: Record<string, string>; source: { replace(f: string, t: string): void } | null } }
+            ).session;
+            if (s.source === null) throw new Error('no room text');
+            s.source.replace(s.activeFile, `% inserted above\n% and again\n${s.files[s.activeFile] ?? ''}`);
+        });
+        await expect(page.locator('.monaco-editor .view-line').first()).toContainText('% inserted above');
+        await expect(box.locator('.cm-rich')).toBeFocused();
+        await page.keyboard.press('Control+Enter');
+        await expect(box).toBeHidden();
+        const posted = await page.evaluate(() => {
+            const s = (
+                Reflect.get(window, '__papersTest') as {
+                    session: {
+                        activeThread: string | null;
+                        threads: { id: string; draft?: boolean; range?: { startLineNumber: number; endLineNumber: number }; root: { body: string } }[];
+                    };
+                }
+            ).session;
+            return s.threads.find(t => t.id === s.activeThread) ?? null;
+        });
+        expect(posted).toMatchObject({ range: { startLineNumber: 3, endLineNumber: 3 }, root: { body: 'still on its text' } });
+        expect(posted?.draft).toBeUndefined();
+        // The mark is on the text that was selected, two lines down now (Monaco draws it in a span per token).
+        await expect.poll(async () => (await page.locator('.monaco-editor .cm-anchor.cm-active').allTextContents()).join('').replaceAll('\u00a0', ' ')).toBe(first);
+    });
+
+    test('a comment box under the selection given up leaves no draft behind', async ({ page }) => {
+        await openDemo(page);
+        const drafts = (): Promise<number> =>
+            page.evaluate(() => (Reflect.get(window, '__papersTest') as { session: { threads: { draft?: boolean }[] } }).session.threads.filter(t => t.draft === true).length);
+        await page.locator('.monaco-editor .view-lines').click();
+        await page.keyboard.press('Control+Home');
+        await page.keyboard.press('Shift+End');
+        await page.keyboard.press('Control+Alt+M');
+        await expect(page.locator('.comment-box .cm-rich')).toBeFocused();
+        await expect(page.locator('.monaco-editor .cm-anchor.cm-draft').first()).toBeVisible();
+        expect(await drafts()).toBe(1);
+        await page.keyboard.press('Escape');
+        await expect(page.locator('.comment-box')).toBeHidden();
+        await expect(page.locator('.monaco-editor .cm-anchor.cm-draft')).toHaveCount(0);
+        expect(await drafts()).toBe(0);
+    });
+
+    test('the Comments panel opening takes the draft from the box under the selection, with what was typed in it', async ({ page }) => {
+        await openDemo(page);
+        const drafts = (): Promise<{ body: string; draft: boolean }[]> =>
+            page.evaluate(() =>
+                (Reflect.get(window, '__papersTest') as { session: { threads: { draft?: boolean; root: { body: string } }[] } }).session.threads.map(t => ({
+                    body: t.root.body,
+                    draft: t.draft === true,
+                })),
+            );
+        const before = (await drafts()).length;
+        await page.locator('.monaco-editor .view-lines').click();
+        await page.keyboard.press('Control+Home');
+        await page.keyboard.press('Shift+End');
+        await page.keyboard.press('Control+Alt+M');
+        const box = page.locator('.comment-box');
+        await expect(box.locator('.cm-rich')).toBeFocused();
+        await page.keyboard.type('half written');
+        await openComments(page);
+        // One composer for the draft: the box went, and the panel's card has the text.
+        await expect(box).toHaveCount(0);
+        const card = page.locator('.cm-card.is-active');
+        await expect(card.locator('.cm-rich')).toBeFocused();
+        await expect(card.locator('.cm-rich')).toHaveText('half written');
+        await page.keyboard.press('End');
+        await page.keyboard.type(', then finished');
+        await page.keyboard.press('Control+Enter');
+        await expect(page.locator('.cm-card.is-active .cm-body', { hasText: 'half written, then finished' })).toBeVisible();
+        const after = await drafts();
+        expect(after).toHaveLength(before + 1);
+        expect(after.filter(t => t.draft)).toEqual([]);
+        expect(after.filter(t => t.body === 'half written, then finished')).toHaveLength(1);
+    });
+
+    test('Comment on another selection while the box under the selection holds text keeps that box and its text', async ({ page }) => {
+        await openDemo(page);
+        await page.locator('.monaco-editor .view-lines').click();
+        await page.keyboard.press('Control+Home');
+        await page.keyboard.press('Shift+End');
+        await page.keyboard.press('Control+Alt+M');
+        const box = page.locator('.comment-box');
+        await expect(box.locator('.cm-rich')).toBeFocused();
+        await page.keyboard.type('keep me');
+        await page.locator('.monaco-editor .view-lines').click();
+        await page.keyboard.press('Control+End');
+        await page.keyboard.press('ArrowUp');
+        await page.keyboard.press('End');
+        await page.keyboard.press('Shift+Home');
+        await page.keyboard.press('Control+Alt+M');
+        await expect(box).toHaveCount(1);
+        await expect(box.locator('.cm-rich')).toBeFocused();
+        await expect(box.locator('.cm-rich')).toHaveText('keep me');
+        const drafts = await page.evaluate(
+            () => (Reflect.get(window, '__papersTest') as { session: { threads: { draft?: boolean }[] } }).session.threads.filter(t => t.draft === true).length,
+        );
+        expect(drafts).toBe(1);
+    });
+
+    test('the box under the selection follows its text as the editor scrolls', async ({ page }) => {
+        await openDemo(page);
+        // A file long enough to scroll: someone in the room adds lines at its end.
+        await page.evaluate(() => {
+            const s = (
+                Reflect.get(window, '__papersTest') as { session: { activeFile: string; files: Record<string, string>; source: { replace(f: string, t: string): void } | null } }
+            ).session;
+            if (s.source === null) throw new Error('no room text');
+            s.source.replace(s.activeFile, `${s.files[s.activeFile] ?? ''}${'%\n'.repeat(80)}`);
+        });
+        await page.locator('.monaco-editor .view-lines').click();
+        await page.keyboard.press('Control+Home');
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('ArrowDown');
+        await page.keyboard.press('Shift+End');
+        await page.keyboard.press('Control+Alt+M');
+        const box = page.locator('.comment-box');
+        await expect(box.locator('.cm-rich')).toBeFocused();
+        await page.keyboard.type('scrolled');
+        const y = async (): Promise<number> => (await box.boundingBox())?.y ?? Number.NaN;
+        const before = await y();
+        const editor = await page.locator('.editor-host .monaco-editor').boundingBox();
+        if (!editor) throw new Error('no editor');
+        await page.mouse.move(editor.x + editor.width / 2, editor.y + editor.height / 2);
+        await page.mouse.wheel(0, 44);
+        await expect.poll(y).toBeLessThan(before - 30);
+        await expect(box.locator('.cm-rich')).toHaveText('scrolled');
+    });
+
+    test('with the Comments panel open, a comment on the source is written in the panel, scrolled to it', async ({ page }) => {
+        await openDemo(page);
+        await openComments(page);
+        const list = page.locator('.cm-list');
+        await list.evaluate(el => el.scrollTo({ top: el.scrollHeight, behavior: 'instant' }));
+        await page.locator('.monaco-editor .view-lines').click();
+        await page.keyboard.press('Control+Home');
+        await page.keyboard.press('Shift+End');
+        await page.keyboard.press('Control+Alt+M');
+        await expect(page.locator('.comment-box')).toHaveCount(0);
+        const card = page.locator('.cm-card.is-active');
+        await expect(card.locator('.cm-rich')).toBeFocused();
+        await expect(card).toBeInViewport();
+    });
+
     test('resting on commented text opens its thread, which closes when the pointer leaves', async ({ page }) => {
         await openDemo(page);
         await hoverMark(page);

@@ -1,4 +1,4 @@
-import { languageOf, monaco } from '#lib/editor/monaco.ts';
+import { bindKey, languageOf, monaco } from '#lib/editor/monaco.ts';
 import type { MergeFile } from './model.svelte.ts';
 import { inlineDiff, type Span } from './inline.ts';
 import { ignore, kindOf, mapLine, resolveSimple, resolved, shifted, take, takeAll, takeNonConflicting, type Change, type LineEdit, type Side } from './state.ts';
@@ -131,11 +131,13 @@ export class ThreeWay {
                 e.onDidLayoutChange(() => this.schedule()),
             );
             // Undo and redo are the result's, whichever pane has focus, and take in the steps that change no text.
-            e.addCommand(K.CtrlCmd | C.KeyZ, () => this.undo());
-            e.addCommand(K.CtrlCmd | C.KeyY, () => this.redo());
-            e.addCommand(K.CtrlCmd | K.Shift | C.KeyZ, () => this.redo());
-            e.addCommand(C.F7, () => this.go(1));
-            e.addCommand(K.Shift | C.F7, () => this.go(-1));
+            this.disposables.push(
+                bindKey(e, 'yk.mergeUndo', K.CtrlCmd | C.KeyZ, () => this.undo()),
+                bindKey(e, 'yk.mergeRedo', K.CtrlCmd | C.KeyY, () => this.redo()),
+                bindKey(e, 'yk.mergeRedoShift', K.CtrlCmd | K.Shift | C.KeyZ, () => this.redo()),
+                bindKey(e, 'yk.mergeNext', C.F7, () => this.go(1)),
+                bindKey(e, 'yk.mergePrevious', K.Shift | C.F7, () => this.go(-1)),
+            );
         }
     }
 

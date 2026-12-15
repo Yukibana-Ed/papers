@@ -8,6 +8,7 @@ import 'monaco-editor/editor/contrib/comment/browser/comment';
 import 'monaco-editor/editor/contrib/contextmenu/browser/contextmenu';
 import 'monaco-editor/editor/contrib/cursorUndo/browser/cursorUndo';
 import 'monaco-editor/editor/contrib/find/browser/findController';
+import 'monaco-editor/editor/contrib/folding/browser/folding';
 import 'monaco-editor/editor/contrib/format/browser/formatActions';
 import 'monaco-editor/editor/contrib/gotoError/browser/gotoError';
 import 'monaco-editor/editor/contrib/gotoSymbol/browser/goToCommands';
@@ -29,6 +30,7 @@ import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import EDITOR from '@yukibana/design/editor.json' with { type: 'json' };
 import { isMarkdownPath } from '@yukibana/papers-frame-protocol';
 import { bibLanguage, latexLanguage, typstLanguage } from './languages.ts';
+import { markdownFolds } from './markdown.ts';
 import { conf as markdownConf, language as markdownLanguage } from 'monaco-editor/languages/definitions/markdown/markdown';
 
 globalThis.MonacoEnvironment = { getWorker: () => new EditorWorker() };
@@ -70,8 +72,22 @@ monaco.languages.setLanguageConfiguration('typst', {
 monaco.languages.register({ id: 'markdown', extensions: ['.md', '.markdown'] });
 monaco.languages.setMonarchTokensProvider('markdown', markdownLanguage);
 monaco.languages.setLanguageConfiguration('markdown', markdownConf);
+monaco.languages.registerFoldingRangeProvider('markdown', {
+    provideFoldingRanges: model =>
+        markdownFolds(model.getValue()).map(f => {
+            const kind = f.kind === 'region' ? monaco.languages.FoldingRangeKind.Region : f.kind === 'comment' ? monaco.languages.FoldingRangeKind.Comment : undefined;
+            return kind === undefined ? { start: f.start, end: f.end } : { start: f.start, end: f.end, kind };
+        }),
+});
 
 export { monaco };
+
+/** Binds `keybinding` (a `KeyMod | KeyCode` number) to `run` in `editor` alone, while `when` (a context expression)
+ *  holds there, and returns what unbinds it. Use it rather than `addCommand`, whose keybindings are every editor's (Enter
+ *  bound in the source editor would run in the merge window's result too) and are never removed. */
+export function bindKey(editor: monaco.editor.IStandaloneCodeEditor, id: string, keybinding: number, run: () => void, when?: string): monaco.IDisposable {
+    return editor.addAction({ id, label: id, keybindings: [keybinding], ...(when === undefined ? {} : { keybindingContext: when }), run: () => run() });
+}
 
 /** The folder the project's files live in, as URIs: under a folder rather than at `/`, because language servers take
  *  their workspace root from it (tinymist's web build cannot use `/` as one). */

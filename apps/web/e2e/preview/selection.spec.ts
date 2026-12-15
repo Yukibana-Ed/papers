@@ -109,9 +109,9 @@ for (const deviceScaleFactor of [1, 2]) {
             await page.mouse.move(iframe.x + a.x + 1, iframe.y + a.y + a.height / 2);
             await page.mouse.down();
             await page.mouse.move(iframe.x + b.x + b.width / 2, iframe.y + b.y + b.height / 2, { steps: 15 });
-            await expect(page.locator('.pv-comment')).toHaveCount(0);
+            await expect(page.locator('.comment-box')).toHaveCount(0);
             await page.mouse.up();
-            await expect(page.locator('.pv-comment')).toBeVisible();
+            await expect(page.locator('.comment-box')).toBeVisible();
 
             const highlight = await frame.locator('.pv-sel-rect').evaluateAll(els =>
                 els.map(e => {
@@ -142,7 +142,7 @@ for (const deviceScaleFactor of [1, 2]) {
                 });
             expect(colour).toBeGreaterThan(200);
             // The comment box covers none of the selected text.
-            const tb = await page.locator('.pv-comment').boundingBox();
+            const tb = await page.locator('.comment-box').boundingBox();
             if (tb === null) throw new Error('no comment box');
             const overlaps = highlight
                 .map(h => ({ x: h.x + iframe.x, y: h.y + iframe.y, width: h.width, height: h.height }))
@@ -187,7 +187,7 @@ for (const colorScheme of ['light', 'dark'] as const) {
         await page.mouse.down();
         await page.mouse.move(last.x + last.width * 0.6, last.y + last.height / 2, { steps: 10 });
         await page.mouse.up();
-        await expect(page.locator('.pv-comment')).toBeVisible();
+        await expect(page.locator('.comment-box')).toBeVisible();
         await info.attach(`selection-${colorScheme}`, { body: await page.locator('iframe.pv-frame').screenshot(), contentType: 'image/png' });
     });
 }

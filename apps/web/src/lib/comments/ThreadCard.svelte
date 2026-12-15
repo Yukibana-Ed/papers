@@ -33,7 +33,16 @@
 {#if t.draft}
     <div bind:this={card} class="cm-card is-active">
         <div class="cm-quote"><span>{t.quote}</span></div>
-        <Composer autofocus placeholder="Comment" allowTarget={session.pr !== null} bind:target onCancel={() => session.cancelDraft(t.id)} onSend={(text) => session.post(t.id, text, target)} />
+        <Composer
+            autofocus
+            placeholder="Comment"
+            initial={session.draftTexts[t.id] ?? ''}
+            allowTarget={session.pr !== null}
+            bind:target
+            onDraft={(m) => (session.draftTexts[t.id] = m)}
+            onCancel={() => session.cancelDraft(t.id)}
+            onSend={(text) => session.post(t.id, text, target)}
+        />
     </div>
 {:else if t.root.resolved}
     <div bind:this={card} class="cm-card is-resolved" class:is-active={active} role="button" tabindex="-1" onclick={focus} onkeydown={(e) => e.key === 'Enter' && focus()}>

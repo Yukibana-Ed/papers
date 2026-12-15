@@ -38,6 +38,7 @@ import { lineBeside, lineOf, mergeLineRects, nearestBox, type Rect } from '#lib/
 import { joinLines, linkAt, openable, type PageLink } from '#lib/links.ts';
 import { fitRuns, offsetInRun, PIECE, placeInRun, runStretches, type Stretch } from './fit.ts';
 import { LinkPreviews } from './link-preview.ts';
+import { webImagePath } from '#lib/web-image.ts';
 import type { PageText, SourceMap } from '#lib/sourcemap.ts';
 import type { PageBox } from '@yukibana/papers-tex';
 
@@ -145,6 +146,9 @@ export interface ViewerEvents {
     /** The pointer moved onto the marks `ids` (smallest first) in `rect` (viewport pixels), or off every mark (`ids`
      *  empty, `rect` null). */
     readonly marksHover: (ids: readonly string[], rect: ViewportRect | null, x: number) => void;
+    /** The pointer moved onto the picture of the `index`th presence (`setPresence`), in `rect` (viewport pixels), or off
+     *  every one (both null). */
+    readonly presenceHover: (index: number | null, rect: ViewportRect | null) => void;
     /** Open this web address (http, https or mailto) in a new tab: the frame may not open windows itself. */
     readonly open: (url: string) => void;
 }
@@ -252,6 +256,15 @@ export class Viewer {
     #back: { top: number; left: number }[] = [];
     #mirror: SourceLines | null = null;
     #presence: readonly PreviewPresence[] = [];
+    /** The pictures drawn for `#presence`, by its index, kept between draws so a loaded picture stays loaded. */
+    #presenceDots = new Map<string, HTMLDivElement>();
+    /** The drawn picture of each presence, with its index, for telling the app which one the pointer is over. */
+    #presenceShown: { readonly index: number; readonly el: HTMLElement }[] = [];
+    /** What the app was last told about the pointer and the pictures (`#hoverPresence`), as a key; undefined when the
+     *  app must be told again (new presence, whose indices are new). */
+    #presenceHovered: string | undefined = '';
+    /** Where the pointer is over the pages (viewport pixels), or null when it is not, or is pressed or a touch. */
+    #pointer: { readonly x: number; readonly y: number } | null = null;
     #cursor: SourcePoint | null = null;
     #renderTimer = 0;
     /** Whether the shown build is one no later pass of the same build replaces. */
@@ -292,12 +305,15 @@ export class Viewer {
         scroller.addEventListener('pointermove', this.#onPointerMove, { passive: true });
         scroller.addEventListener('pointerleave', () => {
             this.#hover([], null);
+            this.#pointer = null;
+            this.#hoverPresence(null, null);
             this.#offLink();
         });
         scroller.addEventListener(
             'scroll',
             () => {
                 this.#hover([], null);
+                this.#hoverPresence(null, null);
                 this.#offLink();
                 this.#previews.hideNow();
                 if (this.#selected.length > 0) {
@@ -1227,9 +1243,13 @@ export class Viewer {
     readonly #onPointerMove = (e: PointerEvent): void => {
         if (e.pointerType === 'touch' || e.buttons !== 0) {
             this.#offLink();
+            this.#pointer = null;
+            this.#hoverPresence(null, null);
             return this.#hover([], null);
         }
         this.#linkHover(e);
+        this.#pointer = { x: e.clientX, y: e.clientY };
+        this.#presenceUnderPointer();
         const hits = new Map<string, DOMRect>();
         for (const b of this.#markBoxes) {
             const r = b.el.getBoundingClientRect();
@@ -1240,6 +1260,31 @@ export class Viewer {
         const r = ids[0] === undefined ? undefined : hits.get(ids[0]);
         this.#hover(ids, r === undefined ? null : { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, e.clientX);
     };
+
+    /** Tells the app which picture is under the pointer, and where it is: after the pointer moves, and after every
+     *  redraw of the pictures (they may have moved, as on zoom, or be someone else's). */
+    #presenceUnderPointer(): void {
+        const p = this.#pointer;
+        const over =
+            p === null
+                ? undefined
+                : this.#presenceShown.find(d => {
+                      const r = d.el.getBoundingClientRect();
+                      return p.x >= r.left && p.x <= r.right && p.y >= r.top && p.y <= r.bottom;
+                  });
+        const dot = over?.el.getBoundingClientRect();
+        this.#hoverPresence(over?.index ?? null, dot === undefined ? null : { left: dot.left, top: dot.top, right: dot.right, bottom: dot.bottom });
+    }
+
+    /** Tells the app the pointer is over the `index`th presence's picture at `rect`, or over none (null), when that
+     *  differs from what it was last told. */
+    #hoverPresence(index: number | null, rect: ViewportRect | null): void {
+        const key = index === null || rect === null ? '' : `${index} ${rect.left} ${rect.top} ${rect.right} ${rect.bottom}`;
+        if (key === this.#presenceHovered) return;
+        this.#presenceHovered = key;
+        if (key === '') this.#events.presenceHover(null, null);
+        else this.#events.presenceHover(index, rect);
+    }
 
     #hover(ids: readonly string[], rect: ViewportRect | null, x = 0): void {
         const key = ids.join(' ');
@@ -1428,6 +1473,8 @@ export class Viewer {
 
     setPresence(presence: readonly PreviewPresence[]): void {
         this.#presence = presence;
+        // The app forgets its tooltip for the old list: what the pointer is over is said again, after the redraw.
+        this.#presenceHovered = undefined;
         this.#drawOverlays();
     }
 
@@ -1483,18 +1530,21 @@ export class Viewer {
                 page.decor.append(bar);
             }
         }
-        for (const who of this.#presence) {
+        const dots = new Map<string, HTMLDivElement>();
+        this.#presenceShown = [];
+        this.#presence.forEach((who, index) => {
             const at = this.#firstBox(who);
             const page = at === null ? undefined : this.#pages[at.page - 1];
-            if (at === null || page === undefined) continue;
-            const dot = document.createElement('div');
-            dot.className = 'pv-presence';
-            dot.textContent = who.initial;
+            if (at === null || page === undefined) return;
+            const key = `${index}\n${who.user}\n${who.initial}\n${who.hue}\n${who.picture ?? ''}`;
+            const dot = this.#presenceDots.get(key) ?? presenceDot(who);
+            dots.set(key, dot);
             dot.style.top = `${at.y * s + (at.height * s) / 2}px`;
-            dot.style.setProperty('--hue', String(who.hue));
-            dot.dataset['tip'] = who.user;
             page.decor.append(dot);
-        }
+            this.#presenceShown.push({ index, el: dot });
+        });
+        this.#presenceDots = dots;
+        this.#presenceUnderPointer();
     }
 
     /** Where `at` shows: its word (its character) when it has a column the sync to the word can place, else the first
@@ -2110,6 +2160,26 @@ export class Viewer {
 
 /** A source line that is commands and environment names only (LaTeX), with nothing a page would show as text. */
 const MARKUP_ONLY = /^\s*(?:\\(?:begin|end)\{[^}]*\}|\\[A-Za-z@]+\*?|[[\]{}\s])*(?:%.*)?$/;
+
+/** Someone's avatar in the margin, as the app draws it: their initials in their hue, under their picture (fetched
+ *  through this origin's `/image`) once it loads. Placed by its `top`. */
+function presenceDot(who: PreviewPresence): HTMLDivElement {
+    const dot = document.createElement('div');
+    dot.className = 'pv-presence';
+    dot.style.setProperty('--hue', String(who.hue));
+    const initials = document.createElement('span');
+    initials.textContent = who.initial;
+    dot.append(initials);
+    const src = who.picture === undefined ? null : webImagePath(who.picture);
+    if (src !== null) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.src = src;
+        img.addEventListener('error', () => (img.hidden = true), { once: true });
+        dot.append(img);
+    }
+    return dot;
+}
 
 /** An absolutely placed element over `r` (in page units times `scale`), grown by `pad` CSS pixels on every side. */
 function box(r: Rect, scale: number, cls: string, pad: number): HTMLDivElement {

@@ -271,3 +271,82 @@ describe('the merge of a moved branch', () => {
         expect(s.toast?.text).toBe('Someone else merged the branch');
     });
 });
+
+describe('Session.comment', () => {
+    it('posts a team thread that is current, and leaves the panel as it is', () => {
+        const s = new Session(seed());
+        const range = { startLineNumber: 3, startColumn: 1, endLineNumber: 3, endColumn: 7 };
+        s.comment(MAIN, 'Hello.', range, 'Why?');
+        const note = s.threads.at(-1);
+        expect(note).toMatchObject({ source: 'team', file: MAIN, quote: 'Hello.', range, branch: 'main', root: { body: 'Why?', author: 'me' } });
+        expect(s.activeThread).toBe(note?.id);
+        expect(s.panel).toBeNull();
+    });
+});
+
+describe('a draft thread', () => {
+    const range = { startLineNumber: 3, startColumn: 1, endLineNumber: 3, endColumn: 7 };
+
+    it('opens the Comments panel on it when asked', () => {
+        const s = new Session(seed());
+        const id = s.startThread(MAIN, 'Hello.', range, { panel: false });
+        expect(s.threads.find(t => t.id === id)).toMatchObject({ draft: true, file: MAIN, quote: 'Hello.', range });
+        expect(s.activeThread).toBe(id);
+        expect(s.panel).toBeNull();
+        s.startThread(MAIN, 'Hello.', range, { panel: true });
+        expect(s.panel).toBe('comments');
+    });
+
+    it('is posted once: a second composer posting the same draft changes nothing', () => {
+        const s = new Session(seed());
+        const id = s.startThread(MAIN, 'Hello.', range, { panel: false });
+        s.post(id, 'From the panel.', 'team');
+        s.branch = 'other';
+        s.post(id, 'From the box.', 'github');
+        expect(s.threads.filter(t => t.id === id)).toMatchObject([{ source: 'team', branch: 'main', root: { body: 'From the panel.' } }]);
+    });
+
+    it('cancelled, is not posted afterwards, and cancelling a posted thread keeps it', () => {
+        const s = new Session(seed());
+        const id = s.startThread(MAIN, 'Hello.', range, { panel: false });
+        s.cancelDraft(id);
+        s.post(id, 'Late.', 'team');
+        expect(s.threads.some(t => t.id === id)).toBe(false);
+        const posted = s.startThread(MAIN, 'Hello.', range, { panel: false });
+        s.post(posted, 'Kept.', 'team');
+        s.cancelDraft(posted);
+        expect(s.threads.find(t => t.id === posted)).toMatchObject({ root: { body: 'Kept.' } });
+    });
+
+    it('keeps what is typed for it until it is posted or cancelled', () => {
+        const s = new Session(seed());
+        const id = s.startThread(MAIN, 'Hello.', range, { panel: false });
+        s.draftTexts[id] = 'Half';
+        expect(s.draftTexts[id]).toBe('Half');
+        s.post(id, 'Half written.', 'team');
+        expect(s.draftTexts[id]).toBeUndefined();
+        const other = s.startThread(MAIN, 'Hello.', range, { panel: false });
+        s.draftTexts[other] = 'Gone';
+        s.cancelDraft(other);
+        expect(s.draftTexts[other]).toBeUndefined();
+    });
+
+    it('is posted on its text where the editor has it then, after edits above it moved it', () => {
+        const s = new Session(seed());
+        const id = s.startThread(MAIN, 'Hello.', range, { panel: false });
+        // Two lines were inserted above the selection while the comment was written; the editor reports where it is now.
+        s.anchors = { ...s.anchors, [id]: { startLine: 5, startColumn: 1, endLine: 5, endColumn: 7 } };
+        s.post(id, 'Why?', 'github');
+        const t = s.threads.find(x => x.id === id);
+        expect(t).toMatchObject({ source: 'github', branch: 'main', range: { startLineNumber: 5, startColumn: 1, endLineNumber: 5, endColumn: 7 }, root: { body: 'Why?' } });
+        expect(t?.draft).toBeUndefined();
+        expect(s.activeThread).toBe(id);
+    });
+
+    it('is posted where it was started when the editor has no anchor for it', () => {
+        const s = new Session(seed());
+        const id = s.startThread(MAIN, 'Hello.', range, { panel: false });
+        s.post(id, 'Why?', 'team');
+        expect(s.threads.find(x => x.id === id)).toMatchObject({ source: 'team', range });
+    });
+});

@@ -49,6 +49,7 @@ export class FileView {
                 selection: () => {},
                 selectionBox: () => {},
                 marksHover: () => {},
+                presenceHover: () => {},
                 open: url => this.#bridge.send({ type: 'open', url }),
             });
             try {

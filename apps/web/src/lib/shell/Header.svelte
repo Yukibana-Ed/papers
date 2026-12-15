@@ -6,6 +6,7 @@
     import { dialogFocus } from '#lib/ui/focus.ts';
     import { keepInView } from '#lib/ui/place.ts';
     import type { Session } from '#lib/session.svelte.ts';
+    import { presenceTip } from '#lib/model/user.ts';
     import Avatar from '#lib/ui/Avatar.svelte';
     import Icon from '#lib/ui/Icon.svelte';
     import { tip } from '#lib/ui/tooltip.ts';
@@ -108,14 +109,13 @@
             {#each s.present as u (u)}
                 {@const theirs = s.presence.filter((p) => p.user === u)}
                 {@const at = theirs.find((p) => !p.idle) ?? theirs[0]}
-                {@const idle = theirs.every((p) => p.idle)}
-                {@const where = `${idle ? 'idle · ' : ''}${at?.file ?? ''}:${at?.line ?? ''}`}
+                {@const t = presenceTip(s.users[u], u, u === s.me, at)}
                 <button
                     type="button"
                     class="present-one"
-                    data-idle={idle ? '' : undefined}
+                    data-idle={at?.idle ? '' : undefined}
                     onclick={() => at && onGoTo(at.file, at.line, at.column ?? 1)}
-                    {...tip(u === s.me ? `${s.users[u]?.name ?? u} (you)` : (s.users[u]?.name ?? u), null, u === s.me ? `another window · ${where}` : where)}
+                    {...tip(t.name, null, t.hint)}
                 >
                     <Avatar user={s.users[u]} size={22} />
                 </button>

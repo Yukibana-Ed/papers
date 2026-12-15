@@ -39,9 +39,12 @@ export interface PreviewMark extends SourceLines {
 /** Someone else's cursor, for the dot in the page margin. */
 export interface PreviewPresence extends SourcePoint {
     readonly user: string;
+    /** Their initials, as on their avatar in the app (an older app sends only the first). */
     readonly initial: string;
     /** The user's hue, 0 to 360, as the app draws their avatar. */
     readonly hue: number;
+    /** Their picture, an https address, when they have one: shown over the initials once it loads. */
+    readonly picture?: string;
 }
 
 /** A problem a build or a language server found in the document. */
@@ -183,6 +186,9 @@ export type FrameMessage =
     /** The pointer, at `x`, is over the marks of these comments (`ids`, the marks' own ids, smallest mark first), in
      *  the box `rect` (the frame's viewport pixels); or over none (`ids` empty, `rect` null). Sent when that changes. */
     | { readonly type: 'marks-hover'; readonly ids: readonly string[]; readonly rect: ViewportRect | null; readonly x: number }
+    /** The pointer is over the picture of the `index`th of the `presence` the app sent last, in the box `rect` (the
+     *  frame's viewport pixels); or over none (both null). Sent when that changes. */
+    | { readonly type: 'presence-hover'; readonly index: number | null; readonly rect: ViewportRect | null }
     /** Ctrl+click on a web link of the document, or a preview's button for a cited work: open `url` in a new tab. Only
      *  http, https and mailto addresses (`isOpenableUrl`). */
     | { readonly type: 'open'; readonly url: string }
@@ -319,7 +325,10 @@ function isMark(x: unknown): boolean {
     return isLines(x) && isString(Reflect.get(x, 'id')) && oneOf(Reflect.get(x, 'kind'), 'comment', 'active', 'suggestion');
 }
 function isPresence(x: unknown): boolean {
-    return isPoint(x) && isString(Reflect.get(x, 'user')) && isString(Reflect.get(x, 'initial')) && isNumber(Reflect.get(x, 'hue'));
+    if (!isPoint(x)) return false;
+    const picture: unknown = Reflect.get(x, 'picture');
+    const isPicture = picture === undefined || (isString(picture) && picture.length <= 2048 && picture.startsWith('https://'));
+    return isString(Reflect.get(x, 'user')) && isString(Reflect.get(x, 'initial')) && isNumber(Reflect.get(x, 'hue')) && isPicture;
 }
 function isPackage(x: unknown): boolean {
     return isRecord(x) && isString(x['namespace']) && isString(x['name']) && isString(x['version']) && isString(x['sha256']);
@@ -423,6 +432,11 @@ function frameFieldsMatch(x: Record<string, unknown>): boolean {
             const ids = x['ids'];
             const rect = x['rect'];
             return Array.isArray(ids) && ids.length <= 64 && ids.every(isString) && (rect === null || isViewportRect(rect)) && isNumber(x['x']);
+        }
+        case 'presence-hover': {
+            const index = x['index'];
+            const rect = x['rect'];
+            return (index === null && rect === null) || (isNumber(index) && Number.isInteger(index) && index >= 0 && isViewportRect(rect));
         }
         case 'open':
             return isString(x['url']) && isOpenableUrl(x['url']);

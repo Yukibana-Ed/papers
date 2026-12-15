@@ -134,6 +134,36 @@ test('a conflict takes either side or both, and undo works from any of the three
     await expect(source(page)).toContainText('Hello from the repository. Mine.');
 });
 
+test("Enter in a Markdown conflict's result breaks the line there, and the source editor's Markdown keys stay its own", async ({ page }, info) => {
+    const repo = await repoFor(info.title);
+    await pushTo(repo, { 'README.md': '# Notes\n\n- one\n- two\n' });
+    await open(page, repo);
+    await page.evaluate(() => (Reflect.get(window, '__papersTest') as { session: { openFile(f: string): void } }).session.openFile('README.md'));
+    await typeAfter(page, '- two', ' mine');
+    await pushTo(repo, { 'README.md': '# Notes\n\n- one\n- two clone\n' });
+    await focusWindow(page);
+    await page.getByRole('button', { name: 'Update' }).click();
+    await expect(merge(page)).toBeVisible();
+    const files = (): Promise<Record<string, string>> =>
+        page.evaluate(() => ({ ...(Reflect.get(window, '__papersTest') as { session: { files: Record<string, string> } }).session.files }));
+    const before = await files();
+    expect(before['README.md']).toContain('- two mine');
+
+    await merge(page).locator('.pane').nth(1).locator('.view-line', { hasText: '- one' }).click();
+    await page.keyboard.press('End');
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('typed');
+    // A plain line break in the result (the source editor's list keys are not the merge window's), and nothing in the source.
+    await expect(merge(page).locator('.pane').nth(1).locator('.view-line')).toContainText(['- one', 'typed']);
+    await expect(
+        merge(page)
+            .locator('.pane')
+            .nth(1)
+            .locator('.view-line', { hasText: /^typed$/ }),
+    ).toHaveCount(1);
+    expect(await files()).toEqual(before);
+});
+
 test('Resolve simple conflicts merges a conflict whose sides changed different words of the line', async ({ page }, info) => {
     const repo = await repoFor(info.title);
     await open(page, repo);

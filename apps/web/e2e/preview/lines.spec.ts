@@ -49,7 +49,7 @@ test.describe('three clicks in the preview', () => {
             if (text.length < 3) continue;
             // The selection before goes, and its comment box with it, which may lie over this run.
             await frame.locator('body').evaluate(() => window.getSelection()?.removeAllRanges());
-            await expect(page.locator('.pv-comment')).toBeHidden();
+            await expect(page.locator('.comment-box')).toBeHidden();
             await run.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
             const box = await run.evaluate(el => {
                 const r = el.getBoundingClientRect();

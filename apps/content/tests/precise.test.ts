@@ -225,3 +225,59 @@ describe('text read ahead as an argument', () => {
         expect(slides.range({ file: 'slides.tex', line: 3, column: 0 }, { file: 'slides.tex', line: 3, column: 42 })).toHaveLength(6);
     });
 });
+
+describe('marks at the ends of a selection', () => {
+    // One run per line, 1 pt per character: the source spells the quotes and the dash as TeX does.
+    const source = ['\\section{Intro}', 'Students (often) struggle.', "They said ``hard'' -- twice.", 'Interrupted---then pages 3--5.'].join('\n');
+    const runs: PageText[] = [
+        { page: 1, run: 0, str: 'Students (often) struggle.', x: 0, y: 20, width: 26, height: 10 },
+        { page: 1, run: 1, str: 'They said “hard” – twice.', x: 0, y: 34, width: 25, height: 10 },
+        { page: 1, run: 2, str: 'Interrupted—then pages 3–5.', x: 0, y: 48, width: 27, height: 10 },
+    ];
+    const lines: SourceMap = {
+        segments: (_file, line) => (line === 2 ? [LINE_BAND(20)] : line === 3 ? [LINE_BAND(34)] : line === 4 ? [LINE_BAND(48)] : []),
+        backward: (_page, _x, y) => ({ file: 'main.tex', line: y < 25 ? 2 : y < 39 ? 3 : 4 }),
+    };
+    const marked = preciseMap(lines, docWords(runs), new Map([['main.tex', source]]), 'latex');
+    /** Character `offset` of run `run`, as the viewer gives a selection's end. */
+    const char = (run: number, offset: number) => ({ page: 1, run, offset, x: offset + 0.5, y: 15 + 14 * run });
+    const col = (line: number, s: string): number => (source.split('\n')[line - 1] ?? '').indexOf(s);
+
+    it('takes the punctuation and brackets the selection starts or ends on', () => {
+        // "(often)"
+        expect(marked.selection(char(0, 9), char(0, 15))).toEqual({ file: 'main.tex', start: { line: 2, column: col(2, '(') }, end: { line: 2, column: col(2, ')') + 1 } });
+        // "struggle."
+        expect(marked.selection(char(0, 17), char(0, 25))).toEqual({ file: 'main.tex', start: { line: 2, column: col(2, 'struggle') }, end: { line: 2, column: col(2, '.') + 1 } });
+        // "often)": the bracket before it is not selected.
+        expect(marked.selection(char(0, 10), char(0, 15))?.start).toEqual({ line: 2, column: col(2, 'often') });
+    });
+
+    it('takes them as the source spells them: quotes and dashes typed as TeX has them', () => {
+        // “hard”
+        expect(marked.selection(char(1, 10), char(1, 15))).toEqual({ file: 'main.tex', start: { line: 3, column: col(3, '``') }, end: { line: 3, column: col(3, "''") + 2 } });
+    });
+
+    it('takes the dashes at its ends as the source types them, -- and ---', () => {
+        // "Interrupted—"
+        expect(marked.selection(char(2, 0), char(2, 11))).toEqual({ file: 'main.tex', start: { line: 4, column: 0 }, end: { line: 4, column: col(4, '---') + 3 } });
+        // "3–"
+        expect(marked.selection(char(2, 23), char(2, 24))).toEqual({ file: 'main.tex', start: { line: 4, column: col(4, '3') }, end: { line: 4, column: col(4, '3--') + 3 } });
+        // "–5."
+        expect(marked.selection(char(2, 24), char(2, 26))).toEqual({ file: 'main.tex', start: { line: 4, column: col(4, '--5') }, end: { line: 4, column: col(4, '5.') + 2 } });
+        const boxes = marked.range({ file: 'main.tex', line: 4, column: 0 }, { file: 'main.tex', line: 4, column: col(4, '---') + 3 });
+        expect(boxes?.map(b => [b.x, b.x + b.width])).toEqual([
+            [0, 11],
+            [11, 12],
+        ]);
+    });
+
+    it('marks the punctuation a range in the source holds', () => {
+        const boxes = marked.range({ file: 'main.tex', line: 2, column: col(2, 'struggle') }, { file: 'main.tex', line: 2, column: col(2, '.') + 1 });
+        expect(boxes?.map(b => [b.x, b.x + b.width])).toEqual([
+            [17, 25],
+            [25, 26],
+        ]);
+        const quoted = marked.range({ file: 'main.tex', line: 3, column: col(3, '``') }, { file: 'main.tex', line: 3, column: col(3, "''") + 2 });
+        expect(quoted?.map(b => b.x)).toEqual([10, 11, 15]);
+    });
+});

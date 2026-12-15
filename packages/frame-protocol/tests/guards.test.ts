@@ -37,6 +37,10 @@ describe('guards', () => {
         expect(isFrameMessage({ type: 'marks-hover', ids: ['t1', 't2'], rect: { left: 1, top: 2, right: 3, bottom: 4 }, x: 2 })).toBe(true);
         expect(isFrameMessage({ type: 'marks-hover', ids: [], rect: null, x: 0 })).toBe(true);
         expect(isFrameMessage({ type: 'marks-hover', ids: [], rect: null })).toBe(false);
+        expect(isFrameMessage({ type: 'presence-hover', index: 1, rect: { left: 1, top: 2, right: 3, bottom: 4 } })).toBe(true);
+        expect(isFrameMessage({ type: 'presence-hover', index: null, rect: null })).toBe(true);
+        const ada = { user: 'ada', initial: 'AL', hue: 200, file: 'a.tex', line: 3 };
+        expect(isAppMessage({ type: 'presence', presence: [ada, { ...ada, picture: 'https://avatars.githubusercontent.com/ada?s=64' }] })).toBe(true);
         expect(isFrameMessage({ type: 'open', url: 'https://doi.org/10.1145/359576.359579' })).toBe(true);
         expect(isFrameMessage({ type: 'open', url: 'mailto:a@b.org' })).toBe(true);
         expect(isFrameMessage({ type: 'open', url: 'javascript:alert(1)' })).toBe(false);
@@ -66,6 +70,12 @@ describe('guards', () => {
         expect(isFrameMessage({ type: 'marks-hover', ids: ['a'], rect: { left: 1, top: 2, right: 3 }, x: 0 })).toBe(false);
         expect(isFrameMessage({ type: 'marks-hover', ids: Array.from({ length: 65 }, (_, i) => `t${i}`), rect: null, x: 0 })).toBe(false);
         expect(isFrameMessage({ type: 'scale', scale: -1 })).toBe(false);
+        expect(isFrameMessage({ type: 'presence-hover', index: 1, rect: null })).toBe(false);
+        expect(isFrameMessage({ type: 'presence-hover', index: 1.5, rect: { left: 1, top: 2, right: 3, bottom: 4 } })).toBe(false);
+        expect(isFrameMessage({ type: 'presence-hover', index: -1, rect: { left: 1, top: 2, right: 3, bottom: 4 } })).toBe(false);
+        const ada = { user: 'ada', initial: 'AL', hue: 200, file: 'a.tex', line: 3 };
+        expect(isAppMessage({ type: 'presence', presence: [{ ...ada, picture: 'javascript:alert(1)' }] })).toBe(false);
+        expect(isAppMessage({ type: 'presence', presence: [{ ...ada, picture: 7 }] })).toBe(false);
         expect(isFrameMessage({ type: 'zoomed', zoom: 1.37 })).toBe(true);
         expect(isFrameMessage({ type: 'zoomed', zoom: 9 })).toBe(false);
         expect(isAppMessage({ type: 'zoom', zoom: 'height' })).toBe(false);

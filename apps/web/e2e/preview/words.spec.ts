@@ -118,6 +118,26 @@ test.describe('words picked in the preview', () => {
         await expect.poll(selected).toBe('where most of');
     });
 
+    test('the full stop at the end of a selection is selected on the other side too', async ({ page }) => {
+        const frame = await preview(page);
+        // From the preview: the word, then the full stop after it.
+        const b = await textBox(page, frame, 'where most of them', 'struggle');
+        await page.mouse.dblclick(b.x + b.width / 2, b.y + b.height / 2);
+        await expect.poll(() => selectedInSource(page)).toBe('struggle');
+        await page.keyboard.press('Shift+ArrowRight');
+        await expect.poll(() => selectedInSource(page)).toBe('struggle.');
+
+        // From the source: the preview's mirror runs over the full stop.
+        await page.locator('.monaco-editor .view-lines').getByText('where most of them struggle.').click();
+        await page.keyboard.press('End');
+        for (let i = 0; i < 'struggle.'.length; i++) await page.keyboard.press('Shift+ArrowLeft');
+        await expect.poll(() => selectedInSource(page)).toBe('struggle.');
+        const dot = await textBox(page, frame, 'where most of them', 'struggle.');
+        const right = (): Promise<number> => frame.locator('.pv-hl-mirror').evaluateAll(els => Math.max(...els.map(e => e.getBoundingClientRect().right)));
+        const frameX = (await page.locator('iframe.pv-frame').boundingBox())?.x ?? 0;
+        await expect.poll(async () => (await right()) + frameX).toBeGreaterThan(dot.x + dot.width - 1);
+    });
+
     test('a selection follows its words when the preview is zoomed, fitted or its pane resized', async ({ page }) => {
         const frame = await preview(page);
         const selected = (): Promise<string> => frame.locator('body').evaluate(() => (window.getSelection()?.toString() ?? '').trim());
@@ -211,10 +231,11 @@ test.describe('words picked in the preview', () => {
         await page.mouse.move(words.x + words.width + 2, words.y + words.height / 2, { steps: 8 });
         await page.mouse.up();
         // Typing goes into the comment box under the selection.
-        await expect(page.locator('.pv-comment')).toBeVisible();
+        await expect(page.locator('.comment-box')).toBeVisible();
         await page.keyboard.type('Which ones?', { delay: 60 });
         await page.keyboard.press('Control+Enter');
-        await expect(page.locator('.cm-card', { hasText: 'Which ones?' })).toBeVisible();
+        // Posted, it is the current thread in the open panel, scrolled to.
+        await expect(page.locator('.cm-card.is-active', { hasText: 'Which ones?' })).toBeInViewport();
         // The new mark: the one over these words, where they are now (opening the thread scrolls the preview to it). It
         // spans them within a few pixels, and is far narrower than the line.
         await page.waitForTimeout(1000);

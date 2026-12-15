@@ -65,6 +65,7 @@ export class Frame {
             page: page => this.#bridge.send({ type: 'page', page }),
             jump: (at, word) => this.#bridge.send({ type: 'jump', at, word }),
             marksHover: (ids, rect, x) => this.#bridge.send({ type: 'marks-hover', ids, rect, x }),
+            presenceHover: (index, rect) => this.#bridge.send({ type: 'presence-hover', index, rect }),
             open: url => this.#bridge.send({ type: 'open', url }),
             selection: (lines, text) => this.#bridge.send({ type: 'selection', lines, text }),
             selectionBox: rect => this.#bridge.send({ type: 'selection-box', rect }),

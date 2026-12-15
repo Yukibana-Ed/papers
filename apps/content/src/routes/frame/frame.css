@@ -126,6 +126,7 @@ body {
         height var(--yk-motion-fast, 120ms) ease;
 }
 
+/* Someone else's place: their avatar as the app's presence shows it, ringed in the colour of their cursor. */
 .pv-presence {
     position: absolute;
     left: 12px;
@@ -135,10 +136,20 @@ body {
     border-radius: 50%;
     display: grid;
     place-items: center;
-    font: var(--yk-font-weight-semibold) 10px / 1 var(--yk-font-family-body);
-    color: #fff;
-    background: oklch(0.62 0.13 var(--hue));
-    box-shadow: 0 0 0 2px var(--yk-bg);
+    font: var(--yk-font-weight-bold) 8px / 1 var(--yk-font-family-body);
+    color: oklch(from var(--yk-chip-grey-fg) l 0.1 var(--hue));
+    background: oklch(from var(--yk-chip-grey-bg) l 0.06 var(--hue));
+    box-shadow:
+        0 0 0 1.5px var(--yk-surface),
+        0 0 0 3px oklch(55% 0.15 var(--hue));
+}
+.pv-presence img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    object-fit: cover;
 }
 
 /* PDF.js's text layer, as its viewer styles it, minus the browser's own selection colour. */

@@ -1,18 +1,23 @@
 <script lang="ts">
+    import { untrack } from 'svelte';
     import { place, type Rect, type Side } from './place.ts';
+    import { tipAt } from './tip-at.svelte.ts';
 
     /** One tooltip for the whole page, in one fixed shape: name, shortcut, at most one short clause. A control opts in
      *  with `tip()`'s attributes. The first tooltip waits a moment; moving between controls swaps at once.
      *
      *  The tip lives in the top layer (a manual popover), so no ancestor's overflow or stacking can clip it, and it is
      *  placed against the viewport once it has a size: on the preferred side if there is room, else flipped, and
-     *  shifted along that side to stay inside (a control at the bottom of the page gets its tip above). */
+     *  shifted along that side to stay inside (a control at the bottom of the page gets its tip above). A tip asked for
+     *  at a place (`tipAt`, for what the preview's frame draws) shows the same way. */
     interface Shown {
         name: string;
         kbd: string | undefined;
         hint: string | undefined;
         anchor: Rect;
         prefer: Side;
+        /** What asked for it: a control under the pointer or focused, or `tipAt`. */
+        from: 'control' | 'tipAt';
     }
     let shown = $state<Shown | null>(null);
     let el = $state<HTMLDivElement | null>(null);
@@ -23,7 +28,7 @@
         const r = target.getBoundingClientRect();
         const where = target.dataset['tipPlace'];
         const prefer: Side = where === 'right' || where === 'above' || where === 'left' ? where : 'below';
-        shown = { name: target.dataset['tip'] ?? '', kbd: target.dataset['kbd'], hint: target.dataset['hint'], anchor: { left: r.left, top: r.top, width: r.width, height: r.height }, prefer };
+        shown = { name: target.dataset['tip'] ?? '', kbd: target.dataset['kbd'], hint: target.dataset['hint'], anchor: { left: r.left, top: r.top, width: r.width, height: r.height }, prefer, from: 'control' };
     }
 
     function over(e: MouseEvent): void {
@@ -52,6 +57,22 @@
         current = null;
         shown = null;
     }
+
+    $effect(() => {
+        const t = tipAt.current;
+        untrack(() => {
+            if (t === null) {
+                if (current === null) clearTimeout(timer);
+                if (shown?.from === 'tipAt') shown = null;
+                return;
+            }
+            const next: Shown = { name: t.name, kbd: undefined, hint: t.hint ?? undefined, anchor: t.anchor, prefer: 'below', from: 'tipAt' };
+            current = null;
+            clearTimeout(timer);
+            if (shown) shown = next;
+            else timer = window.setTimeout(() => (shown = next), 450);
+        });
+    });
 
     // Into the top layer, then placed once it has a size.
     $effect(() => {
