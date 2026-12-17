@@ -39,7 +39,7 @@ catalog:
   '@yukibana/papers-runner': workspace:*
   '@yukibana/papers-tex': workspace:*
   '@yukibana/papers-sandbox': workspace:*
-  dockview: 8.10.0
+  dockview: 8.11.0
   dompurify: 3.5.0
   esbuild: 0.28.2
   fast-check: 4.11.0
