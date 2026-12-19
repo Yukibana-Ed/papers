@@ -674,6 +674,7 @@ interface DefinitionItem {
     items?: DefinitionItem[];
     control?: ControlDefinition;
     action?: (el: HTMLElement, index: number) => void;
+    disabled?: boolean | (() => boolean);
     render?: (setting: Setting, group: SettingGroup) => unknown;
     visible?: boolean | (() => boolean);
 }
@@ -747,7 +748,14 @@ export abstract class SettingTab {
                 return;
             }
             if (item.action) {
-                item.action(setting.controlEl, index);
+                // An action row runs its callback when clicked (SettingDefinitionAction), never while drawing.
+                const action = item.action;
+                const disabled = isTrue(item.disabled, false);
+                setting.settingEl.addClass('mod-clickable');
+                setting.settingEl.toggleClass('is-disabled', disabled);
+                setting.settingEl.addEventListener('click', () => {
+                    if (!disabled) action(setting.settingEl, index);
+                });
                 return;
             }
             if (item.control) this.addControl(setting, item.control);
