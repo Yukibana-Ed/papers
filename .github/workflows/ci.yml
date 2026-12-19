@@ -239,12 +239,58 @@ jobs:
           if-no-files-found: ignore
           retention-days: 5
 
+  # The Obsidian-compatible vault engine in Chromium: its rendering specs, then the development set of community
+  # plugins (downloaded from their GitHub releases, never committed) judged by the regression gate in baseline.json.
+  vault-engine:
+    name: Vault engine in a browser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pnpm and Node.js
+        uses: ./.github/actions/setup
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --fetch-timeout 100000
+
+      - name: Install Chromium
+        working-directory: packages/vault-engine
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Rendering specs
+        working-directory: packages/vault-engine
+        run: pnpm exec playwright test --trace off
+
+      - name: Cache the plugin downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: packages/vault-engine/node_modules/.cache/compat
+          key: compat-plugins-${{ github.run_id }}
+          restore-keys: compat-plugins-
+
+      - name: Plugins as the judge
+        working-directory: packages/vault-engine
+        run: pnpm run compat --set dev --check
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vault-engine-report
+          path: packages/vault-engine/compat/report/
+          if-no-files-found: ignore
+          retention-days: 5
+
   # The one required check. A job that was not needed is skipped, which passes; one that failed or was cancelled fails
   # this.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [check, toolchain, latex-lsp, e2e]
+    needs: [check, toolchain, latex-lsp, e2e, vault-engine]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

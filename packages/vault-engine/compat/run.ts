@@ -1,0 +1,410 @@
+// The compatibility suite, without Obsidian: the engine is checked against the documented API (the MIT-licensed
+// obsidian.d.ts) and against the plugins themselves, which act as the judge: each must find what its code uses, register
+// what its code declares, and load, run its commands, open its settings and views and render without errors.
+//
+//   node compat/run.ts [--set dev|heldout|all] [--only <id,…>] [--cache <dir>] [--update-baseline] [--check]
+//
+// dev is the 30 most-downloaded plugins that run without Node, heldout the next 30. --check fails on any check that
+// passed in baseline.json and fails now. The report goes to compat/report/ (report.md and report.json).
+
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+
+import { documentedApi, emptyLayer, pluginUse, record, type Accepted, type LayerResult, type PluginUse } from './compare.ts';
+import { pluginSet, type CachedPlugin } from './plugins.ts';
+import * as probes from './probes.js';
+import { engineWorld, type Session, type VaultFiles, type World } from './worlds.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const { values: opts } = parseArgs({
+    options: {
+        set: { type: 'string', default: 'dev' },
+        only: { type: 'string' },
+        cache: { type: 'string', default: join(here, '..', 'node_modules', '.cache', 'compat') },
+        'update-baseline': { type: 'boolean', default: false },
+        check: { type: 'boolean', default: false },
+        port: { type: 'string', default: '5191' },
+    },
+});
+
+const PROBE_ID = 'compat-probe';
+const FIXTURE = `# Fixture
+
+A paragraph with [[Other]] and #tag.
+
+- [ ] a task
+- [x] done
+
+\`\`\`dataview
+LIST
+\`\`\`
+
+\`\`\`tasks
+not done
+\`\`\`
+
+\`\`\`ad-note
+Admonition body
+\`\`\`
+
+\`\`\`button
+name Hello
+\`\`\`
+
+\`\`\`meta-bind
+INPUT[toggle:done]
+\`\`\`
+
+\`\`\`kanban
+\`\`\`
+
+Last line.
+`;
+
+/** Commands run per plugin, at most: past this, a plugin's commands are mostly variants of the same few. */
+const MAX_COMMANDS = 40;
+
+const sets: Record<string, [number, number]> = { dev: [0, 30], heldout: [30, 30], all: [0, 60] };
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Vaults
+
+function pluginFiles(id: string, manifest: unknown, code: string, styles?: string): VaultFiles {
+    const files: VaultFiles = { [`.obsidian/plugins/${id}/manifest.json`]: JSON.stringify(manifest), [`.obsidian/plugins/${id}/main.js`]: code };
+    if (styles !== undefined) files[`.obsidian/plugins/${id}/styles.css`] = styles;
+    return files;
+}
+
+function vault(notes: VaultFiles, plugins: CachedPlugin[]): VaultFiles {
+    const probe = pluginFiles(PROBE_ID, { id: PROBE_ID, name: 'Compat probe', version: '1.0.0', minAppVersion: '1.0.0', description: '', author: '' }, probes.PROBE_PLUGIN);
+    const files: VaultFiles = { ...notes, ...probe, '.obsidian/community-plugins.json': JSON.stringify([PROBE_ID, ...plugins.map(p => p.id)]) };
+    for (const p of plugins) Object.assign(files, pluginFiles(p.id, p.manifest, p.main, p.styles));
+    return files;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Running probes
+
+const helpers = ['serialize', 'closeOverlays', 'catchErrors'];
+const probeSource = readFileSync(join(here, 'probes.js'), 'utf8');
+
+/** A function's source from probes.js, by name. Requires: it is declared there as `[export] [async] function name(`. */
+function sourceOf(name: string): string {
+    const at = probeSource.indexOf(`function ${name}(`);
+    if (at < 0) throw new Error(`probes.js has no function ${name}`);
+    const from = probeSource.slice(Math.max(0, at - 6), at) === 'async ' ? at - 6 : at;
+    let depth = 0;
+    for (let i = probeSource.indexOf('{', at); i < probeSource.length; i++) {
+        if (probeSource[i] === '{') depth++;
+        else if (probeSource[i] === '}' && --depth === 0) return probeSource.slice(from, i + 1);
+    }
+    throw new Error(`unbalanced ${name}`);
+}
+
+async function run(session: Session, probe: string, arg: unknown, timeoutMs = 120_000): Promise<unknown> {
+    if (process.env['COMPAT_TRACE']) console.log(`  ${probe} ${new Date().toISOString().slice(11, 19)}`);
+    const prelude = helpers.map(sourceOf).join('\n');
+    const expr = `(async () => { ${prelude}\n return (${sourceOf(probe)})(${JSON.stringify(arg ?? null)}); })()`;
+    try {
+        return await Promise.race([session.page.evaluate(expr), new Promise((_r, reject) => setTimeout(() => reject(new Error('probe timed out')), timeoutMs))]);
+    } catch (e) {
+        return { probeFailed: String(e).slice(0, 300) };
+    }
+}
+
+interface Outcome {
+    threw: string | null;
+    errors: string[];
+}
+
+interface PluginAnswers {
+    load: { loaded: boolean; commands: string[]; ribbon: string[]; settingTab: boolean; views: string[] };
+    behave: { commands: Record<string, Outcome>; settings: (Outcome & { items: number }) | null } | ProbeFailed;
+    views: Record<string, Outcome & { drew: boolean }> | ProbeFailed;
+    render: Record<string, { tree?: unknown; threw?: string; errors: string[] }> | ProbeFailed;
+    errors: string[];
+    /** Hosts the plugin tried to reach (the world is offline). */
+    offline: string[];
+}
+
+interface ProbeFailed {
+    probeFailed: string;
+}
+
+/** Whether a probe's answer is the failure `run` returns when the probe threw or timed out. */
+function probeFailed(v: unknown): v is ProbeFailed {
+    return !!v && typeof v === 'object' && typeof (v as Partial<ProbeFailed>).probeFailed === 'string';
+}
+
+interface Base {
+    ribbon: string[];
+    views: string[];
+}
+
+async function answerApi(
+    world: World,
+    paths: string[],
+): Promise<{ api: { exports: Record<string, { kind: string; members: string[] }>; paths: Record<string, string> }; base: Base }> {
+    const session = await world.open(vault({ 'Welcome.md': '# Welcome\n' }, []));
+    try {
+        return {
+            api: (await run(session, 'probeApi', { paths })) as { exports: Record<string, { kind: string; members: string[] }>; paths: Record<string, string> },
+            base: (await run(session, 'probeBase', null)) as Base,
+        };
+    } finally {
+        await session.close();
+    }
+}
+
+async function answerPlugin(world: World, plugin: CachedPlugin, base: Base): Promise<PluginAnswers> {
+    const notes: VaultFiles = { 'fixture.md': FIXTURE, 'Other.md': '# Other\n\nBack to [[fixture]].\n' };
+    const session: Session = await world.open(vault(notes, [plugin]));
+    try {
+        const load = (await run(session, 'probeLoad', { id: plugin.id, baseRibbon: base.ribbon, baseViews: base.views }, 30_000)) as PluginAnswers['load'];
+        const loadErrors = session.errors.slice();
+        const render = (await run(session, 'probeRender', { paths: ['fixture.md'] }, 60_000)) as PluginAnswers['render'];
+        const ids = await run(session, 'probeCommands', { id: plugin.id }, 10_000);
+        const commands: Record<string, Outcome> = {};
+        for (const command of Array.isArray(ids) ? (ids as string[]).slice(0, MAX_COMMANDS) : []) {
+            const r = await run(session, 'probeCommand', { command, note: 'fixture.md', line: 2 }, 20_000);
+            commands[command] = probeFailed(r) ? { threw: r.probeFailed, errors: [] } : (r as Outcome);
+        }
+        const settings = await run(session, 'probeSettings', { id: plugin.id }, 20_000);
+        const behave: PluginAnswers['behave'] = {
+            commands,
+            settings: probeFailed(settings) ? { threw: settings.probeFailed, errors: [], items: 0 } : (settings as (Outcome & { items: number }) | null),
+        };
+        const views = (await run(session, 'probeViews', { views: load.views ?? [] }, 60_000)) as PluginAnswers['views'];
+        return { load, behave, views, render, errors: loadErrors.slice(0, 20), offline: [...session.offline].toSorted() };
+    } finally {
+        await session.close();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Judging
+
+type Ladder = 'fails to load' | 'loads' | 'registers' | 'runs' | 'renders';
+const LADDER: Ladder[] = ['fails to load', 'loads', 'registers', 'runs', 'renders'];
+
+const failed = (o: Outcome | undefined): string => (o ? (o.threw ?? o.errors[0] ?? '') : 'missing');
+
+/**
+ * The highest step a plugin reaches: it loads without errors; it registers what its code declares and finds every
+ * name it uses; its commands, settings and views run without errors; the fixture renders without errors, and its code
+ * blocks that a plugin owns are drawn.
+ */
+function judgePlugin(id: string, use: PluginUse, a: PluginAnswers, exports: Set<string>, accepted: Accepted[]): { ladder: Ladder; notes: string[] } {
+    const notes: string[] = a.offline?.length ? [`offline: tried ${a.offline.join(', ')}`] : [];
+    const skip = (step: string) => accepted.some(x => x.key === `plugin:${id} ${step}`);
+    if (!a.load?.loaded || (a.errors.length && !skip('loads'))) {
+        notes.push(`load: ${a.load?.loaded ? 'errors' : 'not loaded'}`, ...a.errors.slice(0, 3));
+        return { ladder: 'fails to load', notes };
+    }
+    const missingNames = use.exports.filter(n => !exports.has(n));
+    const d = use.declares;
+    const missingKinds = [
+        d.commands && !a.load.commands.length && 'commands',
+        d.settingTab && !a.load.settingTab && 'settings tab',
+        d.views && !a.load.views.length && 'views',
+        d.ribbon && !a.load.ribbon.length && 'ribbon icons',
+    ].filter(Boolean);
+    if ((missingNames.length || missingKinds.length) && !skip('registers')) {
+        if (missingNames.length) notes.push(`uses names the module lacks: ${missingNames.join(', ')}`);
+        if (missingKinds.length) notes.push(`its code declares, nothing registered: ${missingKinds.join(', ')}`);
+        return { ladder: 'loads', notes };
+    }
+    let runs = true;
+    if (probeFailed(a.behave)) {
+        runs = false;
+        notes.push(`behave: ${a.behave.probeFailed}`);
+    } else {
+        for (const [cmd, o] of Object.entries(a.behave.commands)) {
+            const f = failed(o);
+            if (f) {
+                runs = false;
+                notes.push(`command ${cmd}: ${f}`);
+            }
+        }
+        const sf = a.behave.settings ? failed(a.behave.settings) : '';
+        if (sf) {
+            runs = false;
+            notes.push(`settings: ${sf}`);
+        }
+    }
+    if (probeFailed(a.views)) {
+        runs = false;
+        notes.push(`views: ${a.views.probeFailed}`);
+    } else {
+        for (const [type, o] of Object.entries(a.views)) {
+            const f = failed(o);
+            if (f) {
+                runs = false;
+                notes.push(`view ${type}: ${f}`);
+            }
+        }
+    }
+    if (!runs && !skip('runs')) return { ladder: 'registers', notes };
+    const r = probeFailed(a.render) ? { threw: a.render.probeFailed, errors: [] } : a.render['fixture.md'];
+    const rf = !r ? 'missing' : (r.threw ?? r.errors[0] ?? '');
+    if (rf && !skip('renders')) {
+        notes.push(`render: ${rf}`);
+        return { ladder: 'runs', notes };
+    }
+    return { ladder: 'renders', notes };
+}
+
+/** The api layer: every documented export exists with its kind, every documented method on its class. */
+function judgeApi(api: { exports: Record<string, { kind: string; members: string[] }> }, dts: string, accepted: Accepted[]): LayerResult {
+    const layer = emptyLayer();
+    for (const [name, doc] of documentedApi(dts)) {
+        const e = api.exports[name];
+        const want = doc.kind === 'class' || doc.kind === 'function' ? 'function' : null;
+        record(layer, accepted, `api:${name}`, !e ? 'missing' : want && e.kind !== want ? `is ${e.kind}, documented as ${doc.kind}` : '');
+        for (const m of doc.methods) record(layer, accepted, `api:${name}.${m}`, e?.members.includes(m) ? '' : 'missing');
+    }
+    return layer;
+}
+
+/** The uses layer: every name and `app` path the plugins' code reads exists in the engine. */
+function judgeUses(uses: Map<string, PluginUse>, api: { exports: Record<string, unknown>; paths: Record<string, string> }, accepted: Accepted[]): LayerResult {
+    const layer = emptyLayer();
+    const names = new Map<string, string[]>();
+    const paths = new Map<string, string[]>();
+    for (const [id, u] of uses) {
+        for (const n of u.exports) names.set(n, [...(names.get(n) ?? []), id]);
+        for (const p of u.appPaths) paths.set(p, [...(paths.get(p) ?? []), id]);
+    }
+    for (const [n, ids] of names) record(layer, accepted, `uses:${n}`, n in api.exports ? '' : `missing, used by ${ids.join(', ')}`);
+    for (const [p, ids] of paths) record(layer, accepted, `uses:${p}`, (api.paths[p] ?? 'undefined') !== 'undefined' ? '' : `undefined, used by ${ids.join(', ')}`);
+    return layer;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+
+async function startServer(port: string): Promise<() => void> {
+    const appDir = join(here, '..', '..', '..', 'apps', 'vault');
+    const proc = spawn('pnpm', ['exec', 'vite', '--port', port, '--strictPort'], { cwd: appDir, stdio: 'ignore', detached: true });
+    for (let i = 0; i < 120; i++) {
+        try {
+            if ((await fetch(`http://localhost:${port}/`)).ok) break;
+        } catch {
+            await new Promise(r => setTimeout(r, 500));
+        }
+    }
+    return () => {
+        try {
+            if (proc.pid) process.kill(-proc.pid, 'SIGTERM');
+        } catch {
+            /* gone */
+        }
+    };
+}
+
+async function main(): Promise<void> {
+    const [from, count] = sets[opts.set ?? 'dev'] ?? [0, 30];
+    const only = opts.only?.split(',');
+    const reportDir = join(here, 'report');
+    await mkdir(join(reportDir, 'plugins'), { recursive: true });
+    const accepted = JSON.parse(readFileSync(join(here, 'accepted.json'), 'utf8')) as Accepted[];
+    const dts = join(here, '..', 'node_modules', 'obsidian', 'obsidian.d.ts');
+
+    let plugins = await pluginSet(opts.cache ?? '', from, count);
+    if (only) plugins = plugins.filter(p => only.includes(p.id));
+    const documented = new Set(documentedApi(dts).keys());
+    const uses = new Map(plugins.map(p => [p.id, pluginUse(p.main, documented)]));
+    const allPaths = [...new Set([...uses.values()].flatMap(u => u.appPaths))].toSorted();
+
+    const stop = await startServer(opts.port ?? '5191');
+    const world = await engineWorld(`http://localhost:${opts.port}/?harness`);
+    const report: Report = { core: {}, plugins: {} };
+    try {
+        console.log('engine: api');
+        const { api, base } = await answerApi(world, allPaths);
+        report.core['api'] = judgeApi(api, dts, accepted);
+        report.core['uses'] = judgeUses(uses, api, accepted);
+        const exports = new Set(Object.keys(api.exports));
+        for (const p of plugins) {
+            console.log(`engine: ${p.id}`);
+            const a = await answerPlugin(world, p, base);
+            await writeFile(join(reportDir, 'plugins', `${p.id}.json`), JSON.stringify(a, null, 1));
+            report.plugins[p.id] = { rank: p.rank, ...judgePlugin(p.id, uses.get(p.id) ?? pluginUse('', documented), a, exports, accepted) };
+        }
+    } finally {
+        await world.dispose();
+        stop();
+    }
+
+    await writeFile(join(reportDir, 'report.json'), JSON.stringify(report, null, 1));
+    await writeFile(join(reportDir, 'report.md'), markdownReport(report));
+    console.log(markdownReport(report).split('\n## Failures')[0]);
+
+    const baselineFile = join(here, 'baseline.json');
+    const passing = passingChecks(report);
+    if (opts['update-baseline']) await writeFile(baselineFile, `${JSON.stringify({ ...passing, plugins: passing.plugins.toSorted() }, null, 2)}\n`);
+    if (opts.check && existsSync(baselineFile)) {
+        const regressed = regressions(JSON.parse(readFileSync(baselineFile, 'utf8')) as Passing, passing);
+        if (regressed.length) {
+            console.error(`Regressions (${regressed.length}):\n${regressed.join('\n')}`);
+            process.exitCode = 1;
+        }
+    }
+}
+
+/** Every check that passes, by key; plugins by each ladder step they reach. */
+interface Report {
+    core: Record<string, LayerResult>;
+    plugins: Record<string, { rank: number; ladder: Ladder; notes: string[] }>;
+}
+
+/** What passes: per core layer, how many checks (passed or accepted); per plugin, each ladder step it reaches. */
+interface Passing {
+    core: Record<string, number>;
+    plugins: string[];
+}
+
+function passingChecks(report: Report): Passing {
+    const core: Record<string, number> = {};
+    for (const [name, layer] of Object.entries(report.core)) core[name] = layer.passed + layer.accepted.length;
+    const plugins: string[] = [];
+    for (const [id, p] of Object.entries(report.plugins)) for (const step of LADDER.slice(1, LADDER.indexOf(p.ladder) + 1)) plugins.push(`plugin:${id} ${step}`);
+    return { core, plugins };
+}
+
+/** What passed in `baseline` and does not now: a core layer passing fewer checks, a plugin step no longer reached. */
+function regressions(baseline: Passing, now: Passing): string[] {
+    const out: string[] = [];
+    for (const [name, count] of Object.entries(baseline.core)) if ((now.core[name] ?? 0) < count) out.push(`${name}: ${now.core[name] ?? 0} pass, baseline ${count}`);
+    const reached = new Set(now.plugins);
+    for (const key of baseline.plugins) if (!reached.has(key)) out.push(key);
+    return out;
+}
+
+function markdownReport(report: Report): string {
+    const lines = ['# Compatibility report', '', '| Layer | Pass | Accepted | Fail | Total |', '| --- | ---: | ---: | ---: | ---: |'];
+    for (const [name, l] of Object.entries(report.core)) lines.push(`| ${name} | ${l.passed} | ${l.accepted.length} | ${Object.keys(l.failed).length} | ${l.total} |`);
+    lines.push('', '| Rank | Plugin | Ladder |', '| ---: | --- | --- |');
+    for (const [id, p] of Object.entries(report.plugins).toSorted((a, b) => a[1].rank - b[1].rank)) lines.push(`| ${p.rank} | ${id} | ${p.ladder} |`);
+    const counts = LADDER.map(step => `${step}: ${Object.values(report.plugins).filter(p => LADDER.indexOf(p.ladder) >= LADDER.indexOf(step)).length}`);
+    lines.push('', `At least: ${counts.slice(1).join(' · ')} (of ${Object.keys(report.plugins).length})`);
+    lines.push('', '## Failures');
+    for (const [name, l] of Object.entries(report.core)) {
+        const d = Object.entries(l.failed);
+        if (!d.length) continue;
+        lines.push('', `### ${name}`, '');
+        for (const [k, v] of d.slice(0, 200)) lines.push(`- \`${k}\` ${v}`);
+        if (d.length > 200) lines.push(`- … ${d.length - 200} more`);
+    }
+    for (const [id, p] of Object.entries(report.plugins)) {
+        if (!p.notes.length) continue;
+        lines.push('', `### ${id}`, '');
+        for (const n of p.notes.slice(0, 15)) lines.push(`- ${n}`);
+    }
+    return `${lines.join('\n')}\n`;
+}
+
+await main();

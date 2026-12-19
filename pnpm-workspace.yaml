@@ -21,6 +21,28 @@ allowBuilds:
 
 # Every dependency of every package is named here, and only here, with its version (catalogMode: strict).
 catalog:
+  # The Obsidian-compatible plugin engine (packages/vault-engine). CodeMirror state and view at the versions the obsidian
+  # package names as its peers, since plugins hand their own CodeMirror extensions to the editor.
+  '@codemirror/autocomplete': 6.20.4
+  '@codemirror/collab': 6.1.1
+  '@codemirror/commands': 6.11.2
+  '@codemirror/lang-markdown': 6.5.3
+  '@codemirror/language': 6.13.1
+  '@codemirror/lint': 6.9.8
+  '@codemirror/search': 6.7.3
+  '@codemirror/state': 6.7.6
+  '@codemirror/view': 6.43.13
+  '@lezer/common': 1.5.7
+  '@lezer/highlight': 1.2.5
+  '@lezer/lr': 1.4.13
+  '@lezer/markdown': 1.8.3
+  # Globals plugins read from Obsidian's window: `i18next` (translations) and `CodeMirrorAdapter` (Vim mode's API).
+  '@replit/codemirror-vim': 6.4.0
+  i18next: 27.2.11
+  lucide: 1.88.0
+  moment: 2.31.0
+  obsidian: 1.16.0
+  yaml: 2.9.1
   '@cloudflare/workers-types': 5.20261127.1
   '@modelcontextprotocol/sdk': 1.32.2
   '@sveltejs/adapter-cloudflare': 8.0.3
@@ -33,6 +55,7 @@ catalog:
   '@yukibana/papers-compiler': workspace:*
   '@yukibana/papers-frame-protocol': workspace:*
   '@yukibana/papers-room-protocol': workspace:*
+  '@yukibana/papers-vault-engine': workspace:*
   '@yukibana/papers-lsp': workspace:*
   '@yukibana/papers-mcp': workspace:*
   '@yukibana/papers-project': workspace:*
