@@ -1,0 +1,16 @@
+{
+  "$schema": "../../node_modules/oxlint/configuration_schema.json",
+  "extends": ["../../oxlint.strict.json"],
+  "rules": {
+    /* Plugins are untyped JavaScript: values they hand over are read into their documented shape at the boundary. */
+    "typescript/no-unsafe-type-assertion": "off",
+    /* Obsidian's API extends built-in prototypes (Element.prototype.createDiv and others); the engine installs them. */
+    "no-extend-native": "off",
+    /* Obsidian's own member names: Component._loaded/_children, Events._, Setting.then, and the marker dom.ts leaves on window. */
+    "no-underscore-dangle": "off",
+    "unicorn/no-thenable": "off",
+    /* Classes plugins extend or test with instanceof, some empty or static-only, as Obsidian declares them. */
+    "typescript/no-extraneous-class": "off"
+  },
+  "ignorePatterns": ["node_modules/**"]
+}

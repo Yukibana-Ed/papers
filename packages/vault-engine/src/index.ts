@@ -1,0 +1,78 @@
+// The vault engine: Obsidian's plugin API over a vault held by any DataAdapter, in plain browser JavaScript.
+// Obsidian's declarations type the DOM additions the engine installs, for the engine and for apps that import it.
+/// <reference types="obsidian" />
+
+import moment from 'moment';
+
+import type { DataAdapter } from './adapter.ts';
+import { createObsidianModule, createRequire, setRequestTransport, type RequestTransport } from './api.ts';
+import { App } from './app.ts';
+import { installDomExtensions } from './dom.ts';
+import type { ModuleRunner } from './plugin.ts';
+import { MarkdownRenderer } from './render.ts';
+import { TFile } from './vault.ts';
+
+export { MemoryAdapter, type AdapterChange, type DataAdapter, type Stat } from './adapter.ts';
+export { createObsidianModule, createRequire, setRequestTransport, type RequestTransport } from './api.ts';
+export { App, type Command } from './app.ts';
+export { Component, Events } from './events.ts';
+export { setIcon } from './icons.ts';
+export { FuzzySuggestModal, Notice } from './ui.ts';
+export { ItemView, type WorkspaceLeaf } from './workspace.ts';
+export { parseMetadata, type CachedMetadata } from './markdown-parse.ts';
+export type { PluginBundle, PluginManifest, ModuleRunner } from './plugin.ts';
+export { TFile, TFolder, type TAbstractFile } from './vault.ts';
+
+export interface EngineOptions {
+    /** Where the vault's files live. */
+    adapter: DataAdapter;
+    /** The element the app fills; it should fill the page or a fixed-size box. */
+    containerEl: HTMLElement;
+    /** How plugin code runs; defaults to indirect eval, as in Obsidian. */
+    runModule?: ModuleRunner;
+    /** How requestUrl reaches the network, e.g. through a CORS proxy. */
+    requestTransport?: RequestTransport;
+    /** Load the plugins listed in `.obsidian/community-plugins.json`; default true. */
+    loadPlugins?: boolean;
+    /** The note to open first; default the first Markdown file by path. */
+    openPath?: string;
+}
+
+declare global {
+    interface Window {
+        app?: App;
+        moment?: typeof moment;
+    }
+}
+
+/**
+ * Starts an engine in this window and resolves once its layout is ready: the vault is read, the metadata cache
+ * resolved, enabled plugins loaded and the first note open.
+ *
+ * Requires: no other engine runs in this window (plugins use the global `app`, as in Obsidian).
+ * Promises: `window.app` is the returned App; plugin load failures are in `app.plugins.loadErrors`, not thrown.
+ */
+export async function createEngine(options: EngineOptions): Promise<App> {
+    installDomExtensions(window);
+    window.moment = moment;
+    if (options.requestTransport) setRequestTransport(options.requestTransport);
+    const app = new App({ adapter: options.adapter, containerEl: options.containerEl });
+    window.app = app;
+    MarkdownRenderer.defaultApp = app;
+    app.plugins.requireModule = createRequire(createObsidianModule());
+    if (options.runModule) app.plugins.runModule = options.runModule;
+    document.body.addClass('theme-light');
+    document.addEventListener('keydown', evt => app.handleKeydown(evt), true);
+
+    await app.vault.load();
+    await app.metadataCache.initialize();
+    await app.plugins.loadManifests();
+    if (options.loadPlugins !== false) await app.plugins.loadEnabledFromConfig();
+
+    const first = options.openPath ? app.vault.getAbstractFileByPath(options.openPath) : app.vault.getMarkdownFiles().toSorted((a, b) => a.path.localeCompare(b.path))[0];
+    const leaf = app.workspace.getLeaf(false);
+    if (first instanceof TFile) await leaf.openFile(first);
+    app.workspace.setActiveLeaf(leaf, { focus: false });
+    app.workspace.markLayoutReady();
+    return app;
+}

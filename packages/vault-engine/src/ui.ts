@@ -1,0 +1,700 @@
+// Obsidian's interface pieces that plugins build with: keymaps and scopes, notices, modals, suggesters and menus.
+
+import type { App } from './app.ts';
+import { Component } from './events.ts';
+import { setIcon } from './icons.ts';
+import { prepareFuzzySearch, renderResults, type SearchResult } from './search.ts';
+
+export type Modifier = 'Mod' | 'Ctrl' | 'Meta' | 'Shift' | 'Alt';
+
+/** A key handler registered on a Scope. */
+export interface KeymapEventHandler {
+    scope: Scope;
+    modifiers: string | null;
+    key: string | null;
+    func: (evt: KeyboardEvent, ctx: KeymapContext) => unknown;
+}
+
+/** What a key handler is told about the key press. */
+export interface KeymapContext {
+    modifiers: string | null;
+    key: string | null;
+    vkey: string;
+}
+
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+
+function modifiersOf(evt: KeyboardEvent | MouseEvent): string {
+    const mods: string[] = [];
+    if (evt.ctrlKey) mods.push(isMac ? 'Ctrl' : 'Mod');
+    if (evt.metaKey) mods.push(isMac ? 'Mod' : 'Meta');
+    if (evt.shiftKey) mods.push('Shift');
+    if (evt.altKey) mods.push('Alt');
+    return mods.toSorted().join(',');
+}
+
+/** A layer of key handlers; a key press goes to the innermost scope first, then to its parents. */
+export class Scope {
+    keys: KeymapEventHandler[] = [];
+    parent: Scope | undefined;
+
+    constructor(parent?: Scope) {
+        this.parent = parent;
+    }
+
+    /** Handles `key` with `modifiers` (null = any modifiers, null key = any key); returns the handler. */
+    register(modifiers: Modifier[] | null, key: string | null, func: KeymapEventHandler['func']): KeymapEventHandler {
+        const handler: KeymapEventHandler = { scope: this, modifiers: modifiers === null ? null : modifiers.toSorted().join(','), key, func };
+        this.keys.push(handler);
+        return handler;
+    }
+
+    /** Removes `handler`. */
+    unregister(handler: KeymapEventHandler): void {
+        this.keys.remove(handler);
+    }
+
+    /** Runs the matching handlers; false when one returned false (the event is handled). */
+    handleKey(evt: KeyboardEvent, ctx: KeymapContext): boolean {
+        for (const h of this.keys.toReversed()) {
+            if (h.key !== null && h.key.toLowerCase() !== evt.key.toLowerCase()) continue;
+            if (h.modifiers !== null && h.modifiers !== ctx.modifiers) continue;
+            if (h.func(evt, ctx) === false) return false;
+        }
+        return this.parent ? this.parent.handleKey(evt, ctx) : true;
+    }
+}
+
+/** The app's stack of scopes, and Obsidian's static modifier helpers. */
+export class Keymap {
+    private readonly scopes: Scope[] = [];
+    readonly root: Scope;
+
+    constructor(root: Scope) {
+        this.root = root;
+    }
+
+    /** Makes `scope` the innermost. */
+    pushScope(scope: Scope): void {
+        this.scopes.remove(scope);
+        this.scopes.push(scope);
+    }
+
+    /** Removes `scope`. */
+    popScope(scope: Scope): void {
+        this.scopes.remove(scope);
+    }
+
+    /** Sends a key press to the innermost scope; false when a handler handled it. */
+    handleKey(evt: KeyboardEvent): boolean {
+        const scope = this.scopes[this.scopes.length - 1] ?? this.root;
+        return scope.handleKey(evt, { modifiers: modifiersOf(evt), key: evt.key, vkey: evt.key });
+    }
+
+    /** Whether `modifier` is held during `evt`. */
+    static isModifier(evt: MouseEvent | TouchEvent | KeyboardEvent, modifier: Modifier): boolean {
+        if (!('ctrlKey' in evt)) return false;
+        switch (modifier) {
+            case 'Mod':
+                return isMac ? evt.metaKey : evt.ctrlKey;
+            case 'Ctrl':
+                return evt.ctrlKey;
+            case 'Meta':
+                return evt.metaKey;
+            case 'Shift':
+                return evt.shiftKey;
+            case 'Alt':
+                return evt.altKey;
+            default:
+                return false;
+        }
+    }
+
+    /** Where a click with modifiers opens a link: 'tab' with Mod, 'split' with Mod+Alt, 'window' with Mod+Alt+Shift. */
+    static isModEvent(evt?: UserEvent | null): boolean | 'tab' | 'split' | 'window' {
+        if (!evt || !('ctrlKey' in evt)) return false;
+        const mod = Keymap.isModifier(evt, 'Mod');
+        if (mod && evt.altKey && evt.shiftKey) return 'window';
+        if (mod && evt.altKey) return 'split';
+        if (mod || (evt instanceof MouseEvent && evt.button === 1)) return 'tab';
+        return false;
+    }
+}
+
+export type UserEvent = MouseEvent | KeyboardEvent | TouchEvent | PointerEvent;
+
+/** A message in the corner that hides itself after `duration` ms (0 keeps it until clicked). */
+export class Notice {
+    noticeEl: HTMLElement;
+    containerEl: HTMLElement;
+    messageEl: HTMLElement;
+
+    constructor(message: string | DocumentFragment, duration?: number) {
+        const host = document.body.querySelector('.notice-container') ?? document.body.createDiv('notice-container');
+        this.containerEl = host.createDiv('notice');
+        this.noticeEl = this.containerEl;
+        this.messageEl = this.containerEl.createDiv('notice-message');
+        this.setMessage(message);
+        const el = this.containerEl;
+        el.addEventListener('click', () => el.detach());
+        const ms = duration ?? 5000;
+        if (ms > 0) window.setTimeout(() => el.detach(), ms);
+        Notice.shown.push(typeof message === 'string' ? message : (message.textContent ?? ''));
+    }
+
+    /** Every notice message shown since the engine started, for tests. */
+    static shown: string[] = [];
+
+    /** Replaces the message. */
+    setMessage(message: string | DocumentFragment): this {
+        this.messageEl.setText(message);
+        return this;
+    }
+
+    /** Hides the notice now. */
+    hide(): void {
+        this.containerEl.detach();
+    }
+}
+
+/** A dialog over the workspace; Escape and the close button close it. */
+export class Modal {
+    app: App;
+    scope: Scope;
+    containerEl: HTMLElement;
+    modalEl: HTMLElement;
+    headerEl: HTMLElement;
+    titleEl: HTMLElement;
+    contentEl: HTMLElement;
+    shouldRestoreSelection = true;
+    closeCallback: (() => unknown) | undefined;
+    private keydown: ((e: KeyboardEvent) => void) | undefined;
+
+    constructor(app: App) {
+        this.app = app;
+        this.scope = new Scope(app.scope);
+        this.containerEl = createDiv('modal-container mod-dim');
+        this.containerEl.createDiv('modal-bg');
+        this.modalEl = this.containerEl.createDiv('modal');
+        const close = this.modalEl.createDiv('modal-close-button');
+        setIcon(close, 'lucide-x');
+        this.headerEl = this.modalEl.createDiv('modal-header');
+        this.titleEl = this.headerEl.createDiv('modal-title');
+        this.contentEl = this.modalEl.createDiv('modal-content');
+    }
+
+    /** Shows the dialog and calls onOpen. */
+    open(): void {
+        document.body.appendChild(this.containerEl);
+        this.scope.register([], 'Escape', () => {
+            this.close();
+            return false;
+        });
+        this.app.keymap.pushScope(this.scope);
+        this.modalEl.querySelector('.modal-close-button')?.addEventListener('click', () => this.close());
+        this.containerEl.querySelector('.modal-bg')?.addEventListener('click', () => this.close());
+        this.keydown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                e.preventDefault();
+                this.close();
+            }
+        };
+        this.containerEl.addEventListener('keydown', this.keydown);
+        Modal.open.push(this);
+        void Promise.resolve(this.onOpen()).catch((e: unknown) => console.error(e));
+    }
+
+    /** Hides the dialog and calls onClose. */
+    close(): void {
+        if (!this.containerEl.isConnected) return;
+        this.app.keymap.popScope(this.scope);
+        this.containerEl.detach();
+        Modal.open.remove(this);
+        void Promise.resolve(this.onClose()).catch((e: unknown) => console.error(e));
+        this.closeCallback?.();
+    }
+
+    /** Override to fill the dialog. */
+    onOpen(): Promise<void> | void {}
+
+    /** Override to tear down. */
+    onClose(): Promise<void> | void {
+        this.contentEl.empty();
+    }
+
+    /** Sets the title. */
+    setTitle(title: string | DocumentFragment): this {
+        this.titleEl.setText(title);
+        return this;
+    }
+
+    /** Replaces the content. */
+    setContent(content: string | DocumentFragment): this {
+        this.contentEl.setText(content);
+        return this;
+    }
+
+    /** Runs `callback` after the dialog closes. */
+    setCloseCallback(callback: () => unknown): this {
+        this.closeCallback = callback;
+        return this;
+    }
+
+    /** The open modals, innermost last, for tests. */
+    static open: Modal[] = [];
+}
+
+/** Keeps one item of a list selected and renders the list. */
+class SuggestionList<T> {
+    values: T[] = [];
+    suggestions: HTMLElement[] = [];
+    selectedItem = 0;
+    readonly containerEl: HTMLElement;
+    private readonly owner: { renderSuggestion(value: T, el: HTMLElement): void; selectSuggestion(value: T, evt: MouseEvent | KeyboardEvent): void };
+
+    constructor(containerEl: HTMLElement, owner: SuggestionList<T>['owner']) {
+        this.containerEl = containerEl;
+        this.owner = owner;
+    }
+
+    setSuggestions(values: T[]): void {
+        this.containerEl.empty();
+        this.values = values;
+        this.suggestions = values.map((v, i) => {
+            const el = this.containerEl.createDiv('suggestion-item');
+            this.owner.renderSuggestion(v, el);
+            el.addEventListener('mousedown', e => {
+                e.preventDefault();
+                this.setSelectedItem(i);
+                this.owner.selectSuggestion(v, e);
+            });
+            el.addEventListener('mousemove', () => this.setSelectedItem(i));
+            return el;
+        });
+        this.setSelectedItem(0);
+    }
+
+    setSelectedItem(index: number): void {
+        const n = this.suggestions.length;
+        if (n === 0) return;
+        const i = ((index % n) + n) % n;
+        this.suggestions[this.selectedItem]?.removeClass('is-selected');
+        this.selectedItem = i;
+        this.suggestions[i]?.addClass('is-selected');
+    }
+
+    moveUp(): void {
+        this.setSelectedItem(this.selectedItem - 1);
+    }
+
+    moveDown(): void {
+        this.setSelectedItem(this.selectedItem + 1);
+    }
+
+    useSelectedItem(evt: KeyboardEvent): boolean {
+        const v = this.values[this.selectedItem];
+        if (v === undefined) return false;
+        this.owner.selectSuggestion(v, evt);
+        return true;
+    }
+}
+
+/** Obsidian's Instruction: a key hint at the bottom of a suggester. */
+export interface Instruction {
+    command: string;
+    purpose: string;
+}
+
+/** A modal with a text field and a list of suggestions for what is typed. */
+export abstract class SuggestModal<T> extends Modal {
+    limit = 100;
+    emptyStateText = 'No results found.';
+    inputEl: HTMLInputElement;
+    resultContainerEl: HTMLElement;
+    instructionsEl: HTMLElement;
+    chooser: SuggestionList<T>;
+
+    constructor(app: App) {
+        super(app);
+        this.modalEl.addClass('prompt');
+        this.headerEl.detach();
+        const inputContainer = this.modalEl.createDiv('prompt-input-container');
+        this.inputEl = inputContainer.createEl('input', { cls: 'prompt-input', attr: { enterkeyhint: 'done' } });
+        this.resultContainerEl = this.modalEl.createDiv('prompt-results');
+        this.instructionsEl = this.modalEl.createDiv('prompt-instructions');
+        this.contentEl.detach();
+        this.chooser = new SuggestionList<T>(this.resultContainerEl, this);
+    }
+
+    override open(): void {
+        super.open();
+        this.inputEl.addEventListener('input', () => void this.updateSuggestions());
+        this.scope.register([], 'ArrowUp', () => {
+            this.chooser.moveUp();
+            return false;
+        });
+        this.scope.register([], 'ArrowDown', () => {
+            this.chooser.moveDown();
+            return false;
+        });
+        this.scope.register([], 'Enter', e => {
+            this.chooser.useSelectedItem(e);
+            return false;
+        });
+        this.inputEl.addEventListener('keydown', e => {
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter') {
+                e.preventDefault();
+                if (e.key === 'ArrowDown') this.chooser.moveDown();
+                else if (e.key === 'ArrowUp') this.chooser.moveUp();
+                else this.chooser.useSelectedItem(e);
+            }
+        });
+        this.inputEl.focus();
+        void this.updateSuggestions();
+    }
+
+    /** Recomputes the list from the text field. */
+    async updateSuggestions(): Promise<void> {
+        const values = (await this.getSuggestions(this.inputEl.value)).slice(0, this.limit);
+        this.chooser.setSuggestions(values);
+        if (values.length === 0) {
+            this.onNoSuggestion();
+        }
+    }
+
+    /** Shows the empty state. */
+    onNoSuggestion(): void {
+        this.resultContainerEl.empty();
+        this.resultContainerEl.createDiv({ cls: 'suggestion-empty', text: this.emptyStateText });
+    }
+
+    /** Sets the text field's placeholder. */
+    setPlaceholder(placeholder: string): void {
+        this.inputEl.setAttribute('placeholder', placeholder);
+    }
+
+    /** Shows key hints. */
+    setInstructions(instructions: Instruction[]): void {
+        this.instructionsEl.empty();
+        for (const i of instructions) {
+            const el = this.instructionsEl.createDiv('prompt-instruction');
+            el.createSpan({ cls: 'prompt-instruction-command', text: i.command });
+            el.createSpan({ text: i.purpose });
+        }
+    }
+
+    /** Closes the modal and hands `value` to onChooseSuggestion. */
+    selectSuggestion(value: T, evt: MouseEvent | KeyboardEvent): void {
+        this.close();
+        this.onChooseSuggestion(value, evt);
+    }
+
+    abstract getSuggestions(query: string): T[] | Promise<T[]>;
+    abstract renderSuggestion(value: T, el: HTMLElement): void;
+    abstract onChooseSuggestion(item: T, evt: MouseEvent | KeyboardEvent): void;
+}
+
+/** Obsidian's FuzzyMatch. */
+export interface FuzzyMatch<T> {
+    item: T;
+    match: SearchResult;
+}
+
+/** A SuggestModal that matches the typed text fuzzily against each item's text. */
+export abstract class FuzzySuggestModal<T> extends SuggestModal<FuzzyMatch<T>> {
+    getSuggestions(query: string): FuzzyMatch<T>[] {
+        const search = prepareFuzzySearch(query.trim());
+        const out: FuzzyMatch<T>[] = [];
+        for (const item of this.getItems()) {
+            const match = search(this.getItemText(item));
+            if (match) out.push({ item, match });
+        }
+        if (query.trim()) out.sort((a, b) => b.match.score - a.match.score);
+        return out;
+    }
+
+    renderSuggestion(item: FuzzyMatch<T>, el: HTMLElement): void {
+        renderResults(el, this.getItemText(item.item), item.match);
+    }
+
+    onChooseSuggestion(item: FuzzyMatch<T>, evt: MouseEvent | KeyboardEvent): void {
+        this.onChooseItem(item.item, evt);
+    }
+
+    abstract getItems(): T[];
+    abstract getItemText(item: T): string;
+    abstract onChooseItem(item: T, evt: MouseEvent | KeyboardEvent): void;
+}
+
+/** A floating list of suggestions under some element. */
+export abstract class PopoverSuggest<T> {
+    app: App;
+    scope: Scope;
+    suggestEl: HTMLElement;
+    suggestions: SuggestionList<T>;
+    isOpen = false;
+
+    constructor(app: App, scope?: Scope) {
+        this.app = app;
+        this.scope = scope ?? new Scope();
+        this.suggestEl = createDiv('suggestion-container');
+        this.suggestions = new SuggestionList<T>(this.suggestEl.createDiv('suggestion'), this);
+    }
+
+    /** Shows the list. */
+    open(): void {
+        if (this.isOpen) return;
+        this.isOpen = true;
+        document.body.appendChild(this.suggestEl);
+        this.app.keymap.pushScope(this.scope);
+    }
+
+    /** Hides the list. */
+    close(): void {
+        if (!this.isOpen) return;
+        this.isOpen = false;
+        this.suggestEl.detach();
+        this.app.keymap.popScope(this.scope);
+    }
+
+    abstract renderSuggestion(value: T, el: HTMLElement): void;
+    abstract selectSuggestion(value: T, evt: MouseEvent | KeyboardEvent): void;
+}
+
+/** Suggestions for what is typed in a text field. */
+export abstract class AbstractInputSuggest<T> extends PopoverSuggest<T> {
+    limit = 100;
+    textInputEl: HTMLInputElement | HTMLDivElement;
+    private selectCallback: ((value: T, evt: MouseEvent | KeyboardEvent) => unknown) | undefined;
+
+    constructor(app: App, textInputEl: HTMLInputElement | HTMLDivElement) {
+        super(app);
+        this.textInputEl = textInputEl;
+        textInputEl.addEventListener('input', () => void this.onInputChanged());
+        textInputEl.addEventListener('focus', () => void this.onInputChanged());
+        textInputEl.addEventListener('blur', () => this.close());
+    }
+
+    /** Recomputes suggestions for the field's current text. */
+    async onInputChanged(): Promise<void> {
+        const values = (await this.getSuggestions(this.getValue())).slice(0, this.limit);
+        if (values.length === 0) {
+            this.close();
+            return;
+        }
+        this.suggestions.setSuggestions(values);
+        this.open();
+        const r = this.textInputEl.getBoundingClientRect();
+        this.suggestEl.setCssStyles({ position: 'fixed', left: `${r.left}px`, top: `${r.bottom}px`, minWidth: `${r.width}px` });
+    }
+
+    /** The field's text. */
+    getValue(): string {
+        return this.textInputEl instanceof HTMLInputElement ? this.textInputEl.value : (this.textInputEl.textContent ?? '');
+    }
+
+    /** Sets the field's text. */
+    setValue(value: string): void {
+        if (this.textInputEl instanceof HTMLInputElement) this.textInputEl.value = value;
+        else this.textInputEl.textContent = value;
+    }
+
+    /** Runs `callback` when a suggestion is chosen. */
+    onSelect(callback: (value: T, evt: MouseEvent | KeyboardEvent) => unknown): this {
+        this.selectCallback = callback;
+        return this;
+    }
+
+    selectSuggestion(value: T, evt: MouseEvent | KeyboardEvent): void {
+        this.selectCallback?.(value, evt);
+        this.close();
+    }
+
+    protected abstract getSuggestions(query: string): T[] | Promise<T[]>;
+}
+
+/** One entry of a Menu. */
+export class MenuItem {
+    dom: HTMLElement;
+    titleEl: HTMLElement;
+    iconEl: HTMLElement;
+    callback: ((evt: MouseEvent | KeyboardEvent) => unknown) | undefined;
+    disabled = false;
+    checked: boolean | null = null;
+    section = '';
+    submenu: Menu | null = null;
+    menu: Menu;
+
+    constructor(menu: Menu) {
+        this.menu = menu;
+        this.dom = createDiv('menu-item');
+        this.iconEl = this.dom.createDiv('menu-item-icon');
+        this.titleEl = this.dom.createDiv('menu-item-title');
+    }
+
+    setTitle(title: string | DocumentFragment): this {
+        this.titleEl.setText(title);
+        return this;
+    }
+
+    setIcon(icon: string | null): this {
+        if (icon) setIcon(this.iconEl, icon);
+        else this.iconEl.empty();
+        return this;
+    }
+
+    setChecked(checked: boolean | null): this {
+        this.checked = checked;
+        this.dom.toggleClass('mod-checked', checked === true);
+        return this;
+    }
+
+    setDisabled(disabled: boolean): this {
+        this.disabled = disabled;
+        this.dom.toggleClass('is-disabled', disabled);
+        return this;
+    }
+
+    setWarning(isWarning: boolean): this {
+        this.dom.toggleClass('mod-warning', isWarning);
+        return this;
+    }
+
+    setIsLabel(isLabel: boolean): this {
+        this.dom.toggleClass('is-label', isLabel);
+        return this;
+    }
+
+    setSection(section: string): this {
+        this.section = section;
+        return this;
+    }
+
+    onClick(callback: (evt: MouseEvent | KeyboardEvent) => unknown): this {
+        this.callback = callback;
+        return this;
+    }
+
+    /** Gives this item a submenu, returned. */
+    setSubmenu(): Menu {
+        this.submenu = new Menu();
+        return this.submenu;
+    }
+}
+
+/** A context menu. */
+/** Menu items whose click listener is attached; a menu may be shown more than once. */
+const wiredItems = new WeakSet<MenuItem>();
+
+export class Menu extends Component {
+    dom: HTMLElement;
+    items: (MenuItem | 'separator')[] = [];
+    private hideCallbacks: (() => unknown)[] = [];
+
+    constructor() {
+        super();
+        this.dom = createDiv('menu');
+    }
+
+    /** Adds an item that `cb` sets up. */
+    addItem(cb: (item: MenuItem) => unknown): this {
+        const item = new MenuItem(this);
+        cb(item);
+        this.items.push(item);
+        return this;
+    }
+
+    addSeparator(): this {
+        this.items.push('separator');
+        return this;
+    }
+
+    setNoIcon(): this {
+        this.dom.addClass('mod-no-icon');
+        return this;
+    }
+
+    setUseNativeMenu(_useNativeMenu: boolean): this {
+        return this;
+    }
+
+    private render(): void {
+        this.dom.empty();
+        for (const item of this.items) {
+            if (item === 'separator') {
+                this.dom.createDiv('menu-separator');
+                continue;
+            }
+            this.dom.appendChild(item.dom);
+            if (wiredItems.has(item)) continue;
+            wiredItems.add(item);
+            item.dom.addEventListener('click', (e: MouseEvent) => {
+                if (item.disabled) return;
+                this.hide();
+                void Promise.resolve(item.callback?.(e)).catch((err: unknown) => console.error(err));
+            });
+        }
+    }
+
+    /** Shows the menu at the mouse position of `evt`. */
+    showAtMouseEvent(evt: MouseEvent): this {
+        return this.showAtPosition({ x: evt.clientX, y: evt.clientY });
+    }
+
+    /** Shows the menu at a point. */
+    showAtPosition(position: { x: number; y: number; width?: number; overlap?: boolean; left?: boolean }, _doc?: Document): this {
+        this.render();
+        document.body.appendChild(this.dom);
+        this.dom.setCssStyles({ position: 'fixed', left: `${position.x}px`, top: `${position.y}px` });
+        this.load();
+        const away = (e: MouseEvent): void => {
+            if (!this.dom.contains(e.target as Node)) this.hide();
+        };
+        window.setTimeout(() => document.addEventListener('mousedown', away), 0);
+        this.register(() => document.removeEventListener('mousedown', away));
+        Menu.lastShown = this;
+        return this;
+    }
+
+    /** Hides the menu. */
+    hide(): this {
+        this.dom.detach();
+        this.unload();
+        for (const cb of this.hideCallbacks) cb();
+        return this;
+    }
+
+    close(): void {
+        this.hide();
+    }
+
+    onHide(callback: () => unknown): void {
+        this.hideCallbacks.push(callback);
+    }
+
+    /** A menu for `evt`, to fill and show. */
+    static forEvent(evt: PointerEvent | MouseEvent): Menu {
+        const m = new Menu();
+        const show = m.showAtMouseEvent.bind(m);
+        m.showAtMouseEvent = () => show(evt);
+        return m;
+    }
+
+    /** The last menu shown, for tests. */
+    static lastShown: Menu | null = null;
+}
+
+/** A hover preview container. */
+export class HoverPopover extends Component {
+    hoverEl: HTMLElement;
+    state = 0;
+    parent: unknown;
+    targetEl: HTMLElement | null;
+
+    constructor(parent: unknown, targetEl: HTMLElement | null, _waitTime?: number, _staticPos?: { x: number; y: number } | null) {
+        super();
+        this.parent = parent;
+        this.targetEl = targetEl;
+        this.hoverEl = createDiv('popover hover-popover');
+    }
+}
