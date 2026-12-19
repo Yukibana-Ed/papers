@@ -68,6 +68,7 @@ import {
     stripHeadingForLink,
 } from './util.ts';
 import { TAbstractFile, TFile, TFolder, Vault } from './vault.ts';
+import { nodeBuiltin } from './node-builtins.ts';
 import {
     EditableFileView,
     FileView,
@@ -738,13 +739,16 @@ export const sharedModules: Record<string, unknown> = {
 
 /**
  * A CommonJS `require` over the shared modules and `obsidian`. Requires: `obsidian` is the module from createObsidianModule.
- * Throws "Cannot find module" for anything else, as Obsidian on mobile does.
+ * Node built-ins come from nodeBuiltin (a working `path`, empty modules for the rest). Throws "Cannot find module" for
+ * anything else.
  */
 export function createRequire(obsidian: Record<string, unknown>): (id: string) => unknown {
     return id => {
         if (id === 'obsidian') return obsidian;
         const shared = sharedModules[id];
         if (shared !== undefined) return shared;
+        const builtin = nodeBuiltin(id);
+        if (builtin !== undefined) return builtin;
         throw new Error(`Cannot find module '${id}'`);
     };
 }

@@ -368,7 +368,10 @@ export abstract class EditorSuggest<T> extends PopoverSuggest<T> {
     abstract getSuggestions(context: EditorSuggestContext): T[] | Promise<T[]>;
 }
 
-/** Creates a Markdown editor view in `parent`, with the app's plugin extensions in a compartment the app reconfigures. */
+/**
+ * Creates a Markdown editor view in `parent`, with the app's plugin extensions in a compartment the app reconfigures and
+ * `local` extensions (an embedded editor's own) after them.
+ */
 export function createEditorView(
     parent: HTMLElement,
     doc: string,
@@ -376,6 +379,7 @@ export function createEditorView(
     pluginExtensions: Compartment,
     pluginExtension: Extension,
     onChange: (update: ViewUpdate) => void,
+    local: Extension[] = [],
 ): EditorView {
     const view = new EditorView({
         parent,
@@ -393,6 +397,7 @@ export function createEditorView(
                 livePreviewState,
                 pluginExtensions.of(pluginExtension),
                 EditorView.updateListener.of(onChange),
+                ...local,
             ],
         }),
     });

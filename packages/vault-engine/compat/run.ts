@@ -127,6 +127,8 @@ interface PluginAnswers {
     views: Record<string, Outcome & { drew: boolean }> | ProbeFailed;
     render: Record<string, { tree?: unknown; threw?: string; errors: string[] }> | ProbeFailed;
     errors: string[];
+    /** Hosts the plugin tried to reach (the world is offline). */
+    offline: string[];
 }
 
 interface ProbeFailed {
@@ -177,7 +179,7 @@ async function answerPlugin(world: World, plugin: CachedPlugin, base: Base): Pro
             settings: probeFailed(settings) ? { threw: settings.probeFailed, errors: [], items: 0 } : (settings as (Outcome & { items: number }) | null),
         };
         const views = (await run(session, 'probeViews', { views: load.views ?? [] }, 60_000)) as PluginAnswers['views'];
-        return { load, behave, views, render, errors: loadErrors.slice(0, 20) };
+        return { load, behave, views, render, errors: loadErrors.slice(0, 20), offline: [...session.offline].toSorted() };
     } finally {
         await session.close();
     }
@@ -197,7 +199,7 @@ const failed = (o: Outcome | undefined): string => (o ? (o.threw ?? o.errors[0] 
  * blocks that a plugin owns are drawn.
  */
 function judgePlugin(id: string, use: PluginUse, a: PluginAnswers, exports: Set<string>, accepted: Accepted[]): { ladder: Ladder; notes: string[] } {
-    const notes: string[] = [];
+    const notes: string[] = a.offline?.length ? [`offline: tried ${a.offline.join(', ')}`] : [];
     const skip = (step: string) => accepted.some(x => x.key === `plugin:${id} ${step}`);
     if (!a.load?.loaded || (a.errors.length && !skip('loads'))) {
         notes.push(`load: ${a.load?.loaded ? 'errors' : 'not loaded'}`, ...a.errors.slice(0, 3));
@@ -342,11 +344,10 @@ async function main(): Promise<void> {
     console.log(markdownReport(report).split('\n## Failures')[0]);
 
     const baselineFile = join(here, 'baseline.json');
-    const passing = passingKeys(report);
-    if (opts['update-baseline']) await writeFile(baselineFile, `${JSON.stringify(passing.toSorted(), null, 1)}\n`);
+    const passing = passingChecks(report);
+    if (opts['update-baseline']) await writeFile(baselineFile, `${JSON.stringify({ ...passing, plugins: passing.plugins.toSorted() }, null, 2)}\n`);
     if (opts.check && existsSync(baselineFile)) {
-        const now = new Set(passing);
-        const regressed = (JSON.parse(readFileSync(baselineFile, 'utf8')) as string[]).filter(k => !now.has(k));
+        const regressed = regressions(JSON.parse(readFileSync(baselineFile, 'utf8')) as Passing, passing);
         if (regressed.length) {
             console.error(`Regressions (${regressed.length}):\n${regressed.join('\n')}`);
             process.exitCode = 1;
@@ -360,13 +361,27 @@ interface Report {
     plugins: Record<string, { rank: number; ladder: Ladder; notes: string[] }>;
 }
 
-function passingKeys(report: Report): string[] {
-    const keys: string[] = [];
-    for (const [name, layer] of Object.entries(report.core)) {
-        keys.push(`${name}: ${layer.passed + layer.accepted.length} of ${layer.total}`);
-    }
-    for (const [id, p] of Object.entries(report.plugins)) for (const step of LADDER.slice(1, LADDER.indexOf(p.ladder) + 1)) keys.push(`plugin:${id} ${step}`);
-    return keys;
+/** What passes: per core layer, how many checks (passed or accepted); per plugin, each ladder step it reaches. */
+interface Passing {
+    core: Record<string, number>;
+    plugins: string[];
+}
+
+function passingChecks(report: Report): Passing {
+    const core: Record<string, number> = {};
+    for (const [name, layer] of Object.entries(report.core)) core[name] = layer.passed + layer.accepted.length;
+    const plugins: string[] = [];
+    for (const [id, p] of Object.entries(report.plugins)) for (const step of LADDER.slice(1, LADDER.indexOf(p.ladder) + 1)) plugins.push(`plugin:${id} ${step}`);
+    return { core, plugins };
+}
+
+/** What passed in `baseline` and does not now: a core layer passing fewer checks, a plugin step no longer reached. */
+function regressions(baseline: Passing, now: Passing): string[] {
+    const out: string[] = [];
+    for (const [name, count] of Object.entries(baseline.core)) if ((now.core[name] ?? 0) < count) out.push(`${name}: ${now.core[name] ?? 0} pass, baseline ${count}`);
+    const reached = new Set(now.plugins);
+    for (const key of baseline.plugins) if (!reached.has(key)) out.push(key);
+    return out;
 }
 
 function markdownReport(report: Report): string {

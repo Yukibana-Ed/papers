@@ -27,7 +27,9 @@ export class Events {
     }
 
     /** Removes the listener `ref` names. */
-    offref(ref: EventRef): void {
+    /** Removes the listener `ref` names; does nothing for a ref that is missing or already removed. */
+    offref(ref: EventRef | null | undefined): void {
+        if (!ref) return;
         const list = this._[ref.name];
         if (!list) return;
         this._[ref.name] = list.filter(r => r !== ref);

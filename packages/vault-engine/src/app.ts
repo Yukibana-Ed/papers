@@ -3,7 +3,8 @@
 
 import type { DataAdapter } from './adapter.ts';
 import type { Editor } from './editor.ts';
-import { Events } from './events.ts';
+import { EmbedRegistry } from './embed.ts';
+import { Component, Events } from './events.ts';
 import { setIcon } from './icons.ts';
 import { MetadataCache } from './metadata.ts';
 import { Plugins } from './plugin.ts';
@@ -258,19 +259,65 @@ export class ViewRegistry {
     }
 }
 
-/** One of Obsidian's core plugins, as other plugins look at it. */
-export interface InternalPlugin {
-    id: string;
+/** Shows the file explorer and, when its view can, `file` in it. */
+function revealInFolder(app: App, file: TAbstractFile): void {
+    const leaf = app.workspace.getLeavesOfType('file-explorer')[0];
+    if (!leaf) return;
+    void app.workspace.revealLeaf(leaf);
+    const reveal: unknown = Reflect.get(leaf.view, 'revealInFolder');
+    if (typeof reveal === 'function') Reflect.apply(reveal, leaf.view, [file]);
+}
+
+/** What a core plugin holds: its id, name and options. */
+export type InternalPluginInstance = { id: string; name: string; options: Record<string, unknown> } & Record<string, unknown>;
+
+/**
+ * One of Obsidian's core plugins, as other plugins look at it: a component that is loaded while enabled. The engine has
+ * no behaviour behind core plugins; enabling and disabling only change the flags and fire `app.internalPlugins` events.
+ */
+export class InternalPlugin extends Component {
+    readonly id: string;
     enabled: boolean;
-    instance: { id: string; name: string; options: Record<string, unknown> } & Record<string, unknown>;
+    readonly instance: InternalPluginInstance;
+    private readonly owner: InternalPlugins;
+
+    constructor(id: string, enabled: boolean, instance: InternalPluginInstance, owner: InternalPlugins) {
+        super();
+        this.id = id;
+        this.enabled = enabled;
+        this.instance = instance;
+        this.owner = owner;
+        if (enabled) this.load();
+    }
+
+    /** Enables the plugin and loads it; does nothing when it is enabled. */
+    enable(_fromUser?: boolean): Promise<void> {
+        if (!this.enabled) {
+            this.enabled = true;
+            this.owner.config[this.id] = true;
+            this.load();
+            this.owner.trigger('change', this);
+        }
+        return Promise.resolve();
+    }
+
+    /** Disables the plugin and unloads it; does nothing when it is disabled. */
+    disable(_fromUser?: boolean): void {
+        if (!this.enabled) return;
+        this.enabled = false;
+        this.owner.config[this.id] = false;
+        this.unload();
+        this.owner.trigger('change', this);
+    }
 }
 
 /** Obsidian's core plugins (`app.internalPlugins`), with the options their defaults have. */
-export class InternalPlugins {
+export class InternalPlugins extends Events {
     plugins: Record<string, InternalPlugin> = {};
     config: Record<string, boolean> = {};
 
-    constructor() {
+    constructor(app: App) {
+        super();
         const core: [string, string, Record<string, unknown>][] = [
             ['file-explorer', 'Files', {}],
             ['global-search', 'Search', {}],
@@ -295,21 +342,23 @@ export class InternalPlugins {
         ];
         const off = new Set(['templates', 'sync', 'note-composer']);
         for (const [id, name, options] of core) {
-            this.plugins[id] = { id, enabled: !off.has(id), instance: { id, name, options } };
+            this.plugins[id] = new InternalPlugin(id, !off.has(id), { id, name, options }, this);
             this.config[id] = !off.has(id);
         }
+        const explorer = this.plugins['file-explorer']?.instance;
+        if (explorer) explorer['revealInFolder'] = (file: TAbstractFile) => revealInFolder(app, file);
     }
 
     getPluginById(id: string): InternalPlugin | null {
         return this.plugins[id] ?? null;
     }
 
-    getEnabledPluginById(id: string): InternalPlugin['instance'] | null {
+    getEnabledPluginById(id: string): InternalPluginInstance | null {
         const p = this.plugins[id];
         return p?.enabled ? p.instance : null;
     }
 
-    getEnabledPlugins(): InternalPlugin['instance'][] {
+    getEnabledPlugins(): InternalPluginInstance[] {
         return Object.values(this.plugins)
             .filter(p => p.enabled)
             .map(p => p.instance);
@@ -507,6 +556,95 @@ function inferPropertyType(key: string, value: unknown): string {
     return 'text';
 }
 
+/** What a property widget's `render` gets: where the value goes and how to report a change. */
+export interface PropertyRenderContext {
+    app: App;
+    key: string;
+    sourcePath: string;
+    onChange(value: unknown): void;
+    blur(): void;
+}
+
+/** How one property type is shown and edited (the `registeredTypeWidgets` plugins patch). */
+export interface PropertyWidget {
+    type: string;
+    icon: string;
+    name(): string;
+    default(): unknown;
+    validate(value: unknown): boolean;
+    render(el: HTMLElement, data: { key: string; type: string; value: unknown }, ctx: PropertyRenderContext): { focus(): void };
+}
+
+function inputWidget(
+    type: string,
+    icon: string,
+    label: string,
+    inputType: string,
+    validate: (value: unknown) => boolean,
+    read: (input: HTMLInputElement) => unknown,
+): PropertyWidget {
+    return {
+        type,
+        icon,
+        name: () => label,
+        default: () => (type === 'checkbox' ? false : type === 'multitext' || type === 'tags' || type === 'aliases' ? [] : null),
+        validate,
+        render(el, data, ctx) {
+            const input = el.createEl('input', { cls: `metadata-input metadata-input-${inputType}`, type: inputType });
+            const value = data.value;
+            if (inputType === 'checkbox') input.checked = value === true;
+            else input.value = Array.isArray(value) ? value.map(String).join(', ') : typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+            input.addEventListener('change', () => ctx.onChange(read(input)));
+            input.addEventListener('blur', () => ctx.blur());
+            return { focus: () => input.focus() };
+        },
+    };
+}
+
+const listOf = (input: HTMLInputElement) =>
+    input.value
+        .split(',')
+        .map(v => v.trim())
+        .filter(Boolean);
+const isText = (v: unknown) => v === null || typeof v === 'string';
+const isList = (v: unknown) => v === null || Array.isArray(v);
+
+/** The widgets for the property types the Help names, plus `unknown` for values no type fits. */
+function propertyWidgets(): Record<string, PropertyWidget> {
+    return {
+        text: inputWidget('text', 'lucide-text', 'Text', 'text', isText, i => i.value),
+        multitext: inputWidget('multitext', 'lucide-list', 'List', 'text', isList, listOf),
+        number: inputWidget(
+            'number',
+            'lucide-binary',
+            'Number',
+            'number',
+            v => v === null || typeof v === 'number',
+            i => (i.value === '' ? null : Number(i.value)),
+        ),
+        checkbox: inputWidget(
+            'checkbox',
+            'lucide-check-square',
+            'Checkbox',
+            'checkbox',
+            v => v === null || typeof v === 'boolean',
+            i => i.checked,
+        ),
+        date: inputWidget('date', 'lucide-calendar', 'Date', 'date', isText, i => i.value || null),
+        datetime: inputWidget('datetime', 'lucide-clock', 'Date & time', 'datetime-local', isText, i => i.value || null),
+        aliases: inputWidget('aliases', 'lucide-forward', 'Aliases', 'text', isList, listOf),
+        tags: inputWidget('tags', 'lucide-tags', 'Tags', 'text', isList, listOf),
+        unknown: inputWidget(
+            'unknown',
+            'lucide-file-question',
+            'Unknown',
+            'text',
+            () => true,
+            i => i.value,
+        ),
+    };
+}
+
 /**
  * The vault's property types: one type per property name across the vault (Help: Properties). Names are compared
  * lowercased. A type someone set wins; otherwise the type is read from the first value seen.
@@ -514,11 +652,38 @@ function inferPropertyType(key: string, value: unknown): string {
 export class MetadataTypeManager extends Events {
     /** Types set by name (lowercased). */
     types: Record<string, PropertyInfo> = {};
+    /** The widget of each type, by type name. */
+    registeredTypeWidgets: Record<string, PropertyWidget> = propertyWidgets();
     private readonly app: App;
 
     constructor(app: App) {
         super();
         this.app = app;
+    }
+
+    /** Every property in the vault by lowercased name, as getAllProperties gives it. */
+    get properties(): Record<string, PropertyInfo> {
+        return this.getAllProperties();
+    }
+
+    /** The type set for property `name` (any case), or null when none was set. */
+    getAssignedWidget(name: string): string | null {
+        return this.types[name.toLowerCase()]?.type ?? null;
+    }
+
+    getAssignedType(name: string): string | null {
+        return this.getAssignedWidget(name);
+    }
+
+    /** The widget of `type`; the `unknown` widget for a type with none. */
+    getWidget(type: string): PropertyWidget {
+        return this.registeredTypeWidgets[type] ?? this.registeredTypeWidgets['unknown'] ?? propertyWidgets()['text']!;
+    }
+
+    /** The widget `value` suggests for property `key` (inferred) and the one its type calls for (expected). */
+    getTypeInfo(property: { key: string; value: unknown }): { inferred: PropertyWidget; expected: PropertyWidget } {
+        const inferred = this.getWidget(inferPropertyType(property.key, property.value));
+        return { inferred, expected: this.getWidget(this.getPropertyInfo(property.key).type) };
     }
 
     /** Every property used in the vault's front matter, by lowercased name, with its type and how many notes use it. */
@@ -635,6 +800,7 @@ export class App {
     customCss: CustomCss;
     metadataTypeManager: MetadataTypeManager;
     foldManager: FoldManager;
+    embedRegistry = new EmbedRegistry();
     isMobile = false;
     appId: string;
     protocolHandlers = new Map<string, (params: Record<string, string>) => unknown>();
@@ -661,7 +827,7 @@ export class App {
         this.viewRegistry.registerView('markdown', leaf => new MarkdownView(leaf));
         this.viewRegistry.registerExtensions(['md'], 'markdown');
         this.commands = new Commands(this);
-        this.internalPlugins = new InternalPlugins();
+        this.internalPlugins = new InternalPlugins(this);
         this.plugins = new Plugins(this);
         this.setting = new SettingDialog(this);
         this.secretStorage = new SecretStorage(`${this.localStorageKey}secret:`);

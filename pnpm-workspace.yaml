@@ -36,6 +36,9 @@ catalog:
   '@lezer/highlight': 1.2.5
   '@lezer/lr': 1.4.13
   '@lezer/markdown': 1.8.3
+  # Globals plugins read from Obsidian's window: `i18next` (translations) and `CodeMirrorAdapter` (Vim mode's API).
+  '@replit/codemirror-vim': 6.4.0
+  i18next: 27.2.11
   lucide: 1.88.0
   moment: 2.31.0
   obsidian: 1.16.0

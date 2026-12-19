@@ -334,15 +334,6 @@ export abstract class SuggestModal<T> extends Modal {
         this.instructionsEl = this.modalEl.createDiv('prompt-instructions');
         this.contentEl.detach();
         this.chooser = new SuggestionList<T>(this.resultContainerEl, this);
-    }
-
-    /** Chooses the highlighted suggestion, as Enter does. */
-    selectActiveSuggestion(evt: MouseEvent | KeyboardEvent): void {
-        this.chooser.useSelectedItem(evt as KeyboardEvent);
-    }
-
-    override open(): void {
-        super.open();
         this.inputEl.addEventListener('input', () => void this.updateSuggestions());
         this.scope.register([], 'ArrowUp', () => {
             this.chooser.moveUp();
@@ -356,14 +347,15 @@ export abstract class SuggestModal<T> extends Modal {
             this.chooser.useSelectedItem(e);
             return false;
         });
-        this.inputEl.addEventListener('keydown', e => {
-            if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter') {
-                e.preventDefault();
-                if (e.key === 'ArrowDown') this.chooser.moveDown();
-                else if (e.key === 'ArrowUp') this.chooser.moveUp();
-                else this.chooser.useSelectedItem(e);
-            }
-        });
+    }
+
+    /** Chooses the highlighted suggestion, as Enter does. */
+    selectActiveSuggestion(evt: MouseEvent | KeyboardEvent): void {
+        this.chooser.useSelectedItem(evt as KeyboardEvent);
+    }
+
+    override open(): void {
+        super.open();
         this.inputEl.focus();
         void this.updateSuggestions();
     }
@@ -420,7 +412,8 @@ export abstract class FuzzySuggestModal<T> extends SuggestModal<FuzzyMatch<T>> {
     getSuggestions(query: string): FuzzyMatch<T>[] {
         const search = prepareFuzzySearch(query.trim());
         const out: FuzzyMatch<T>[] = [];
-        for (const item of this.getItems()) {
+        // A plugin's getItems may return nothing when it has nothing to offer (after a Notice); that is an empty list.
+        for (const item of (this.getItems() as T[] | undefined) ?? []) {
             const match = search(this.getItemText(item));
             if (match) out.push({ item, match });
         }
@@ -454,6 +447,26 @@ export abstract class PopoverSuggest<T> {
         this.scope = scope ?? new Scope();
         this.suggestEl = createDiv('suggestion-container');
         this.suggestions = new SuggestionList<T>(this.suggestEl.createDiv('suggestion'), this);
+        // The list's own keys, which plugins look up in `scope.keys` to replace or remove.
+        this.scope.register([], 'ArrowUp', e => {
+            e.preventDefault();
+            this.suggestions.moveUp();
+            return false;
+        });
+        this.scope.register([], 'ArrowDown', e => {
+            e.preventDefault();
+            this.suggestions.moveDown();
+            return false;
+        });
+        this.scope.register([], 'Enter', e => {
+            e.preventDefault();
+            this.suggestions.useSelectedItem(e);
+            return false;
+        });
+        this.scope.register([], 'Escape', () => {
+            this.close();
+            return false;
+        });
     }
 
     /** Shows the list. */

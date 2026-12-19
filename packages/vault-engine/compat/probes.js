@@ -134,8 +134,16 @@ async function closeOverlays() {
 /** Starts collecting uncaught errors, rejections and console errors; `stop()` ends it and returns them. */
 function catchErrors() {
     const seen = [];
-    const onError = e => seen.push(`error: ${String(e.message || e.error).slice(0, 200)}`);
-    const onRejection = e => seen.push(`rejection: ${String(e.reason && (e.reason.message || e.reason)).slice(0, 200)}`);
+    // Chromium reports a ResizeObserver callback that resized again as an error event; it is a notice, not a failure.
+    const onError = e => {
+        const message = String(e.message || e.error);
+        if (!message.startsWith('ResizeObserver loop')) seen.push(`error: ${message.slice(0, 200)}`);
+    };
+    // A request the offline world refused, left uncaught: the runner records the host; when it lands is timing.
+    const onRejection = e => {
+        if (e.reason && e.reason.message === 'Failed to fetch' && String(e.reason.stack).includes('viaProxy')) return;
+        seen.push(`rejection: ${String(e.reason && (e.reason.message || e.reason)).slice(0, 200)}`);
+    };
     const consoleError = console.error;
     console.error = (...args) => {
         seen.push(

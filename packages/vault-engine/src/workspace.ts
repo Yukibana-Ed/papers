@@ -7,7 +7,7 @@ import type { App } from './app.ts';
 import { createEditorView, Editor, updateEditorInfo, type MarkdownFileInfo } from './editor.ts';
 import { Component, Events } from './events.ts';
 import { setIcon } from './icons.ts';
-import { renderMarkdownInto } from './render.ts';
+import { MarkdownRenderer, renderMarkdownInto } from './render.ts';
 import { Menu, Scope } from './ui.ts';
 import { debounce, parseLinktext, type Debouncer } from './util.ts';
 import { TFile, type TAbstractFile } from './vault.ts';
@@ -52,9 +52,10 @@ export abstract class WorkspaceItem extends Events {
         return this.parent ? this.parent.getRoot() : this;
     }
 
-    /** The window-level container (the engine has one window). */
-    getContainer(): WorkspaceItem {
-        return this.getRoot();
+    /** The window-level container: the item's root when that is one, else the main window's root split. */
+    getContainer(): WorkspaceContainer {
+        const root = this.getRoot();
+        return root instanceof WorkspaceContainer ? root : this.app.workspace.rootSplit;
     }
 }
 
@@ -90,8 +91,19 @@ export class WorkspaceSplit extends WorkspaceParent {
     }
 }
 
+/** A split that fills a window, with the window and document it is in. */
+export class WorkspaceContainer extends WorkspaceSplit {
+    get win(): Window {
+        return this.containerEl.win;
+    }
+
+    get doc(): Document {
+        return this.containerEl.doc;
+    }
+}
+
 /** The root split, where notes open. */
-export class WorkspaceRoot extends WorkspaceSplit {
+export class WorkspaceRoot extends WorkspaceContainer {
     constructor(app: App) {
         super(app, 'vertical', 'mod-root');
     }
@@ -125,7 +137,6 @@ export class WorkspaceSidedock extends WorkspaceSplit {
 
 export class WorkspaceMobileDrawer extends WorkspaceSidedock {}
 export class WorkspaceFloating extends WorkspaceParent {}
-export class WorkspaceContainer extends WorkspaceSplit {}
 export class WorkspaceWindow extends WorkspaceContainer {}
 
 /** A group of leaves shown as tabs; one is visible. */
@@ -283,6 +294,16 @@ export class WorkspaceLeaf extends WorkspaceItem {
         return { type: this.view.getViewType(), state: this.view.getState(), pinned: this.pinned };
     }
 
+    /** Replaces the view with a fresh one of the same type and state; a leaf showing no registered type keeps its view. */
+    async rebuildView(): Promise<void> {
+        const state = this.getViewState();
+        const creator = this.app.viewRegistry.getViewCreatorByType(state.type);
+        if (!creator) return;
+        await this.swapView(creator(this));
+        await this.view.setState(state.state ?? {}, { history: false });
+        this.updateHeader();
+    }
+
     getEphemeralState(): Record<string, unknown> {
         return { ...this.ephemeral, ...this.view.getEphemeralState() };
     }
@@ -332,12 +353,17 @@ export class WorkspaceLeaf extends WorkspaceItem {
         return Promise.resolve();
     }
 
-    /** Closes the view and removes the leaf. */
+    /**
+     * Removes the leaf at once and closes its view; another leaf becomes active only once the view has closed, so the
+     * view's own event handlers are gone before the workspace announces the change.
+     */
     detach(): void {
-        void this.view.close().catch((e: unknown) => console.error(e));
         const parent = this.parent;
         parent?.removeChild(this);
-        this.app.workspace.onLeafDetached(this, parent);
+        void this.view
+            .close()
+            .catch((e: unknown) => console.error(e))
+            .then(() => this.app.workspace.onLeafDetached(this, parent));
     }
 }
 
@@ -535,15 +561,13 @@ export abstract class TextFileView extends EditableFileView {
 }
 
 /** The reading view of a Markdown view. */
-export class MarkdownPreviewView extends Component {
-    containerEl: HTMLElement;
+export class MarkdownPreviewView extends MarkdownRenderer {
     private readonly view: MarkdownView;
     private scroll = 0;
 
     constructor(view: MarkdownView, containerEl: HTMLElement) {
-        super();
+        super(view.app, containerEl);
         this.view = view;
-        this.containerEl = containerEl;
     }
 
     /** The text the view shows. */
@@ -937,6 +961,7 @@ export class Workspace extends Events {
 
     /** Makes `leaf` the active one and tells listeners. */
     setActiveLeaf(leaf: WorkspaceLeaf, params?: { focus?: boolean } | boolean): void {
+        this.editorOverride = undefined;
         if (leaf.parent instanceof WorkspaceTabs) leaf.parent.selectTab(leaf);
         if (this.activeLeaf === leaf) return;
         this.activeLeaf?.containerEl.removeClass('mod-active');
@@ -1037,10 +1062,20 @@ export class Workspace extends Events {
         return null;
     }
 
-    /** The active Markdown editor, as Obsidian's `activeEditor`. */
+    private editorOverride: MarkdownFileInfo | null | undefined = undefined;
+
+    /**
+     * The active Markdown editor, as Obsidian's `activeEditor`: the active leaf's Markdown view, unless a plugin set one
+     * (an editor embedded in its own view) since the active leaf last changed.
+     */
     get activeEditor(): MarkdownFileInfo | null {
+        if (this.editorOverride !== undefined) return this.editorOverride;
         const view = this.activeLeaf?.view;
         return view instanceof MarkdownView ? view : null;
+    }
+
+    set activeEditor(editor: MarkdownFileInfo | null) {
+        this.editorOverride = editor;
     }
 
     getLastOpenFiles(): string[] {

@@ -341,6 +341,14 @@ async function resolveEmbeds(app: App, el: HTMLElement, sourcePath: string, comp
             let text = await app.vault.cachedRead(file);
             if (subpath) text = sliceSubpath(text, subpath);
             await renderMarkdownInto(app, text, content.createDiv('markdown-preview-view markdown-rendered'), file.path, component, depth + 1);
+        } else if (file.extension !== 'md' && app.embedRegistry.isExtensionRegistered(file.extension)) {
+            span.addClass('is-loaded');
+            const creator = app.embedRegistry.getEmbedCreator(file);
+            const embed = creator?.({ app, containerEl: span, linktext: src, sourcePath, depth }, file, subpath);
+            if (embed) {
+                component.addChild(embed);
+                await embed.loadFile?.();
+            }
         } else {
             span.addClass('file-embed', 'is-loaded');
             span.createDiv({ cls: 'file-embed-title', text: file.name });
@@ -369,8 +377,12 @@ function sectionTag(section: SectionCache): string {
     return section.type;
 }
 
-/** Renders `markdown` into `el` as Obsidian's reading view does, running post-processors; resolves when they finish. */
-export async function renderMarkdownInto(app: App | null, markdown: string, el: HTMLElement, sourcePath: string, component: Component, depth = 0): Promise<void> {
+/**
+ * Renders `markdown` into `el` as Obsidian's reading view does, one `div` per section, running post-processors; resolves
+ * when they finish. With `flat`, as `MarkdownRenderer.render` does, the sections' contents end up directly in `el` once
+ * post-processors have run (plugins move a rendered `p`'s children next to it and need it to be `el`'s child).
+ */
+export async function renderMarkdownInto(app: App | null, markdown: string, el: HTMLElement, sourcePath: string, component: Component, depth = 0, flat = false): Promise<void> {
     markdownIt ??= createMarkdownIt();
     const md = markdownIt;
     const cache = parseMetadata(markdown);
@@ -458,6 +470,7 @@ export async function renderMarkdownInto(app: App | null, markdown: string, el: 
         }
     }
     await Promise.all(pending);
+    if (flat) for (const div of el.querySelectorAll<HTMLElement>(':scope > div')) if (sectionInfo.has(div) || div.hasClass('el-section')) div.replaceWith(...div.childNodes);
 }
 
 /** Obsidian's MarkdownRenderer: renders Markdown into an element for plugins. */
@@ -471,12 +484,12 @@ export class MarkdownRenderer extends MarkdownRenderChild {
 
     /** Renders `markdown` into `el`; links resolve from `sourcePath`; children attach to `component`. */
     static render(app: App, markdown: string, el: HTMLElement, sourcePath: string, component: Component): Promise<void> {
-        return renderMarkdownInto(app, markdown, el, sourcePath, component);
+        return renderMarkdownInto(app, markdown, el, sourcePath, component, 0, true);
     }
 
     /** The older form of render, without the app. */
     static renderMarkdown(markdown: string, el: HTMLElement, sourcePath: string, component: Component): Promise<void> {
-        return renderMarkdownInto(MarkdownRenderer.defaultApp, markdown, el, sourcePath, component);
+        return renderMarkdownInto(MarkdownRenderer.defaultApp, markdown, el, sourcePath, component, 0, true);
     }
 
     /** The app the engine runs, for renderMarkdown. */
