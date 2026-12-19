@@ -60,11 +60,12 @@ async function performRequest(param: RequestUrlParam | string): Promise<RequestU
 /** Fetches a URL as Obsidian's requestUrl does: the promise also has arrayBuffer, json and text promises. */
 export function requestUrl(param: RequestUrlParam | string): RequestUrlResponsePromise {
     const promise = performRequest(param);
-    return Object.assign(promise, {
-        arrayBuffer: promise.then(r => r.arrayBuffer),
-        json: promise.then(r => r.json),
-        text: promise.then(r => r.text),
-    });
+    // Made on first read, so a body that is not JSON, or a failed request, rejects only the promises someone awaits.
+    return Object.defineProperties(promise, {
+        arrayBuffer: { get: () => promise.then(r => r.arrayBuffer) },
+        json: { get: () => promise.then(r => r.json) },
+        text: { get: () => promise.then(r => r.text) },
+    }) as RequestUrlResponsePromise;
 }
 
 /** Fetches a URL and returns its body as text. */

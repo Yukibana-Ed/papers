@@ -333,7 +333,9 @@ export class Plugins {
             const PluginClass = (exports['default'] ?? exports) as new (app: App, manifest: PluginManifest) => Plugin;
             if (typeof PluginClass !== 'function') throw new Error(`Plugin ${id} exports no class.`);
             if (styles) {
-                const style = document.head.createEl('style', { text: styles, attr: { 'data-plugin': id } });
+                // Before the theme and snippets, which style plugins too.
+                const style = createEl('style', { text: styles, attr: { 'data-plugin': id } });
+                document.head.insertBefore(style, document.head.querySelector('#css-theme, style[data-snippet]'));
                 this.styleEls.set(id, style);
             }
             const plugin = new PluginClass(this.app, manifest);

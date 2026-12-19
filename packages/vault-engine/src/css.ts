@@ -1,0 +1,238 @@
+// Themes and CSS snippets (`app.customCss`), kept as Obsidian keeps them in the vault: `.obsidian/themes/<name>/`
+// (theme.css and manifest.json), `.obsidian/snippets/<name>.css`, and the choices in `.obsidian/appearance.json`
+// (cssTheme, enabledCssSnippets, theme: 'moonstone' light, 'obsidian' dark, or 'system'). The theme's and the snippets'
+// CSS go into `style` elements after the engine's and the plugins' styles, so they win; Style Settings reads its
+// `@settings` comments from those elements' text.
+
+import type { App } from './app.ts';
+import { requestUrl } from './network.ts';
+
+/** A theme's manifest.json. */
+export interface ThemeManifest {
+    name: string;
+    version: string;
+    minAppVersion?: string;
+    author?: string;
+    authorUrl?: string;
+}
+
+/** Obsidian's public list of community themes (obsidianmd/obsidian-releases). */
+const THEME_LIST = 'https://raw.githubusercontent.com/obsidianmd/obsidian-releases/HEAD/community-css-themes.json';
+
+/** What `.obsidian/appearance.json` holds that the engine reads. */
+interface Appearance {
+    cssTheme?: string;
+    enabledCssSnippets?: string[];
+    theme?: string;
+    accentColor?: string;
+    [key: string]: unknown;
+}
+
+/** `app.customCss`: the installed themes, the chosen one, and the snippets. */
+export class CustomCss {
+    app: App;
+    /** Snippet names (file names without `.css`) in the snippets folder. */
+    snippets: string[] = [];
+    enabledSnippets = new Set<string>();
+    /** The chosen theme's name; '' is the default look. */
+    theme = '';
+    /** Installed themes by name. */
+    themes: Record<string, ThemeManifest> = {};
+    private readonly themeEl: HTMLStyleElement;
+    private readonly snippetEls = new Map<string, HTMLStyleElement>();
+    private appearance: Appearance = {};
+
+    constructor(app: App) {
+        this.app = app;
+        this.themeEl = document.createElement('style');
+        this.themeEl.id = 'css-theme';
+    }
+
+    getSnippetsFolder(): string {
+        return `${this.app.vault.configDir}/snippets`;
+    }
+
+    getSnippetPath(name?: string): string {
+        return name ? `${this.getSnippetsFolder()}/${name}.css` : this.getSnippetsFolder();
+    }
+
+    getThemeFolder(): string {
+        return `${this.app.vault.configDir}/themes`;
+    }
+
+    getThemePath(name: string): string {
+        return `${this.getThemeFolder()}/${name}`;
+    }
+
+    private get appearancePath(): string {
+        return `${this.app.vault.configDir}/appearance.json`;
+    }
+
+    /**
+     * Reads appearance.json, the installed themes and the snippets, and applies them: colour scheme, theme CSS, enabled
+     * snippets. Promises: a theme or snippet that cannot be read is skipped (and reported on the console).
+     */
+    async load(): Promise<void> {
+        const adapter = this.app.vault.adapter;
+        if (await adapter.exists(this.appearancePath)) {
+            try {
+                this.appearance = JSON.parse(await adapter.read(this.appearancePath)) as Appearance;
+            } catch (e) {
+                console.error(e);
+            }
+        }
+        this.theme = typeof this.appearance.cssTheme === 'string' ? this.appearance.cssTheme : '';
+        this.enabledSnippets = new Set(Array.isArray(this.appearance.enabledCssSnippets) ? this.appearance.enabledCssSnippets.filter(s => typeof s === 'string') : []);
+        if (this.appearance.theme === 'obsidian' || this.appearance.theme === 'moonstone') this.applyScheme(this.appearance.theme);
+        if (typeof this.appearance.accentColor === 'string' && this.appearance.accentColor) document.body.style.setProperty('--accent-color', this.appearance.accentColor);
+        await this.readThemes();
+        await this.readSnippets();
+        await this.applyTheme();
+        await this.applySnippets();
+    }
+
+    /** Lists the installed themes from their manifests. */
+    async readThemes(): Promise<void> {
+        const adapter = this.app.vault.adapter;
+        const dir = this.getThemeFolder();
+        this.themes = {};
+        if (!(await adapter.exists(dir))) return;
+        for (const folder of (await adapter.list(dir)).folders) {
+            const name = folder.slice(dir.length + 1);
+            try {
+                const manifest = (await adapter.exists(`${folder}/manifest.json`))
+                    ? (JSON.parse(await adapter.read(`${folder}/manifest.json`)) as ThemeManifest)
+                    : { name, version: '' };
+                if (await adapter.exists(`${folder}/theme.css`)) this.themes[name] = { ...manifest, name };
+            } catch (e) {
+                console.error(e);
+            }
+        }
+    }
+
+    async readSnippets(): Promise<void> {
+        const dir = this.getSnippetsFolder();
+        this.snippets = [];
+        if (!(await this.app.vault.adapter.exists(dir))) return;
+        this.snippets = (await this.app.vault.adapter.list(dir)).files.filter(f => f.endsWith('.css')).map(f => f.slice(dir.length + 1, -4));
+    }
+
+    /** Chooses theme `name` ('' for the default look), saves the choice and restyles. */
+    setTheme(name: string): void {
+        this.theme = name;
+        void this.saveAppearance({ cssTheme: name });
+        void this.applyTheme();
+    }
+
+    /** Turns snippet `name` on or off, saves the choice and restyles. */
+    setCssEnabledStatus(name: string, enabled: boolean): void {
+        if (enabled) this.enabledSnippets.add(name);
+        else this.enabledSnippets.delete(name);
+        void this.saveAppearance({ enabledCssSnippets: [...this.enabledSnippets] });
+        void this.applySnippets();
+    }
+
+    /** Saves the colour scheme: 'obsidian' (dark), 'moonstone' (light) or 'system'. */
+    setColorScheme(theme: string): void {
+        if (theme === 'obsidian' || theme === 'moonstone') this.applyScheme(theme);
+        void this.saveAppearance({ theme });
+    }
+
+    /** Writes `manifest` and `css` as installed theme `manifest.name`. Requires: the name is a valid folder name. */
+    async installTheme(manifest: ThemeManifest, css: string): Promise<void> {
+        const adapter = this.app.vault.adapter;
+        const dir = this.getThemePath(manifest.name);
+        if (!(await adapter.exists(this.getThemeFolder()))) await adapter.mkdir(this.getThemeFolder());
+        if (!(await adapter.exists(dir))) await adapter.mkdir(dir);
+        await adapter.write(`${dir}/manifest.json`, JSON.stringify(manifest, null, 2));
+        await adapter.write(`${dir}/theme.css`, css);
+        this.themes[manifest.name] = manifest;
+        if (this.theme === manifest.name) await this.applyTheme();
+    }
+
+    /**
+     * Downloads the theme in GitHub repository `repo` (owner/name): manifest.json and theme.css from its latest release,
+     * or from the default branch when the release has none, as community themes publish them. Resolves with the manifest.
+     */
+    async downloadTheme(repo: string): Promise<ThemeManifest> {
+        const fetchPair = async (base: string) => {
+            const manifest = (await requestUrl(`${base}/manifest.json`)).json as ThemeManifest;
+            const css = (await requestUrl(`${base}/theme.css`)).text;
+            return { manifest, css };
+        };
+        let got: { manifest: ThemeManifest; css: string };
+        try {
+            got = await fetchPair(`https://github.com/${repo}/releases/latest/download`);
+        } catch {
+            got = await fetchPair(`https://raw.githubusercontent.com/${repo}/HEAD`);
+        }
+        await this.installTheme(got.manifest, got.css);
+        return got.manifest;
+    }
+
+    /**
+     * The repository of the theme `query` names: `query` itself when it is `owner/name`, else the repository of the theme
+     * with that name (any case) in the community theme list. Rejects when the list has no such theme.
+     */
+    async resolveThemeRepo(query: string): Promise<string> {
+        const trimmed = query.trim();
+        if (/^[\w.-]+\/[\w.-]+$/.test(trimmed)) return trimmed;
+        const list = (await requestUrl(THEME_LIST)).json as { name: string; repo: string }[];
+        const found = list.find(t => t.name.toLowerCase() === trimmed.toLowerCase());
+        if (!found) throw new Error(`No community theme is named ${trimmed}`);
+        return found.repo;
+    }
+
+    /** Removes installed theme `name`; the default look returns if it was chosen. */
+    async removeTheme(name: string): Promise<void> {
+        await this.app.vault.adapter.rmdir(this.getThemePath(name), true);
+        delete this.themes[name];
+        if (this.theme === name) this.setTheme('');
+    }
+
+    private applyScheme(theme: 'obsidian' | 'moonstone'): void {
+        document.body.toggleClass('theme-dark', theme === 'obsidian');
+        document.body.toggleClass('theme-light', theme !== 'obsidian');
+        this.app.workspace.trigger('css-change');
+    }
+
+    private async applyTheme(): Promise<void> {
+        let css = '';
+        if (this.theme && this.themes[this.theme]) {
+            try {
+                css = await this.app.vault.adapter.read(`${this.getThemePath(this.theme)}/theme.css`);
+            } catch (e) {
+                console.error(e);
+            }
+        }
+        this.themeEl.textContent = css;
+        if (css) {
+            document.head.appendChild(this.themeEl);
+            for (const el of this.snippetEls.values()) document.head.appendChild(el);
+        } else this.themeEl.remove();
+        this.app.workspace.trigger('css-change');
+    }
+
+    private async applySnippets(): Promise<void> {
+        for (const el of this.snippetEls.values()) el.remove();
+        this.snippetEls.clear();
+        for (const name of this.snippets) {
+            if (!this.enabledSnippets.has(name)) continue;
+            try {
+                const el = document.createElement('style');
+                el.setAttribute('data-snippet', name);
+                el.textContent = await this.app.vault.adapter.read(this.getSnippetPath(name));
+                document.head.appendChild(el);
+                this.snippetEls.set(name, el);
+            } catch (e) {
+                console.error(e);
+            }
+        }
+        this.app.workspace.trigger('css-change');
+    }
+
+    private async saveAppearance(change: Partial<Appearance>): Promise<void> {
+        Object.assign(this.appearance, change);
+        await this.app.vault.adapter.write(this.appearancePath, JSON.stringify(this.appearance, null, 2));
+    }
+}

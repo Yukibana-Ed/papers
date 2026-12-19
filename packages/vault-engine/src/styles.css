@@ -3,6 +3,15 @@
 /* The engine's look: Obsidian's CSS variables (plugins' styles read them) set from @yukibana/design tokens when they
    are present, and the layout of the classes the engine builds. */
 
+/* The colour scheme follows Obsidian's body classes; the design tokens are light-dark() pairs. */
+body.theme-light {
+    color-scheme: light;
+}
+
+body.theme-dark {
+    color-scheme: dark;
+}
+
 body {
     --background-primary: var(--yk-surface, #fff);
     --background-primary-alt: var(--yk-bg, #fafafa);

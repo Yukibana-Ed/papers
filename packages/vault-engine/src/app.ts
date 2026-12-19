@@ -3,6 +3,8 @@
 
 import type { DataAdapter } from './adapter.ts';
 import type { Editor } from './editor.ts';
+import { AppearanceTab } from './appearance-tab.ts';
+import { CustomCss } from './css.ts';
 import { EmbedRegistry } from './embed.ts';
 import { Component, Events } from './events.ts';
 import { setIcon } from './icons.ts';
@@ -167,14 +169,19 @@ export class SettingDialog extends Modal {
 
     override onOpen(): void {
         this.tabHeadersEl.empty();
-        const group = this.tabHeadersEl.createDiv('vertical-tab-header-group');
-        group.createDiv({ cls: 'vertical-tab-header-group-title', text: 'Community plugins' });
-        const items = group.createDiv('vertical-tab-header-group-items');
-        for (const tab of this.pluginTabs) {
-            const nav = items.createDiv({ cls: 'vertical-tab-nav-item', text: tab.name, attr: { 'data-setting-id': tab.id } });
-            nav.addEventListener('click', () => this.openTab(tab));
-        }
-        const first = this.activeTab ?? this.pluginTabs[0];
+        const section = (title: string, tabs: SettingTab[]) => {
+            if (!tabs.length) return;
+            const group = this.tabHeadersEl.createDiv('vertical-tab-header-group');
+            group.createDiv({ cls: 'vertical-tab-header-group-title', text: title });
+            const items = group.createDiv('vertical-tab-header-group-items');
+            for (const tab of tabs) {
+                const nav = items.createDiv({ cls: 'vertical-tab-nav-item', text: tab.name, attr: { 'data-setting-id': tab.id } });
+                nav.addEventListener('click', () => this.openTab(tab));
+            }
+        };
+        section('Options', this.settingTabs);
+        section('Community plugins', this.pluginTabs);
+        const first = this.activeTab ?? this.settingTabs[0] ?? this.pluginTabs[0];
         if (first) this.openTab(first);
     }
 
@@ -536,7 +543,6 @@ export class HotkeyManager {
     }
 }
 
-/** CSS snippets and themes (`app.customCss`); the engine reads snippets from `.obsidian/snippets`. */
 /** A property name with its type, as plugins read it from the property type registry. */
 export interface PropertyInfo {
     name: string;
@@ -734,45 +740,6 @@ export class FoldManager {
     }
 }
 
-export class CustomCss {
-    app: App;
-    snippets: string[] = [];
-    enabledSnippets = new Set<string>();
-    theme = '';
-    themes: Record<string, unknown> = {};
-
-    constructor(app: App) {
-        this.app = app;
-    }
-
-    getSnippetsFolder(): string {
-        return `${this.app.vault.configDir}/snippets`;
-    }
-
-    getSnippetPath(name?: string): string {
-        return name ? `${this.getSnippetsFolder()}/${name}.css` : this.getSnippetsFolder();
-    }
-
-    getThemeFolder(): string {
-        return `${this.app.vault.configDir}/themes`;
-    }
-
-    setTheme(theme: string): void {
-        this.theme = theme;
-    }
-
-    setCssEnabledStatus(snippet: string, enabled: boolean): void {
-        if (enabled) this.enabledSnippets.add(snippet);
-        else this.enabledSnippets.delete(snippet);
-    }
-
-    async readSnippets(): Promise<void> {
-        const dir = this.getSnippetsFolder();
-        if (!(await this.app.vault.adapter.exists(dir))) return;
-        this.snippets = (await this.app.vault.adapter.list(dir)).files.filter(f => f.endsWith('.css')).map(f => f.slice(dir.length + 1, -4));
-    }
-}
-
 /** Options of an engine instance. */
 export interface AppOptions {
     adapter: DataAdapter;
@@ -830,6 +797,7 @@ export class App {
         this.internalPlugins = new InternalPlugins(this);
         this.plugins = new Plugins(this);
         this.setting = new SettingDialog(this);
+        this.setting.settingTabs.push(new AppearanceTab(this));
         this.secretStorage = new SecretStorage(`${this.localStorageKey}secret:`);
         this.customCss = new CustomCss(this);
         this.hotkeyManager = new HotkeyManager(this);
@@ -865,10 +833,9 @@ export class App {
         return document.body.hasClass('theme-dark') ? 'obsidian' : 'moonstone';
     }
 
+    /** Switches to the 'obsidian' (dark) or 'moonstone' (light) colour scheme and saves it in appearance.json. */
     changeTheme(theme: string): void {
-        document.body.toggleClass('theme-dark', theme === 'obsidian');
-        document.body.toggleClass('theme-light', theme !== 'obsidian');
-        this.workspace.trigger('css-change');
+        this.customCss.setColorScheme(theme);
     }
 
     openWithDefaultApp(_path: string): void {}

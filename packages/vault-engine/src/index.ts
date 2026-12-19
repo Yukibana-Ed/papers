@@ -70,6 +70,7 @@ export async function createEngine(options: EngineOptions): Promise<App> {
 
     await app.vault.load();
     await app.metadataCache.initialize();
+    await app.customCss.load();
     await app.plugins.loadManifests();
     if (options.loadPlugins !== false) await app.plugins.loadEnabledFromConfig();
 
