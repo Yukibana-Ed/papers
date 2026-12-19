@@ -21,6 +21,7 @@ import { Component, Events, es5Callable } from './events.ts';
 import { addIcon, displayTooltip, getIcon, getIconIds, removeIcon, setIcon, setTooltip } from './icons.ts';
 import type { BlockCache, CachedMetadata, FootnoteCache, HeadingCache, LinkCache, Loc } from './markdown-parse.ts';
 import { MetadataCache } from './metadata.ts';
+import { request, requestUrl } from './network.ts';
 import { Plugin } from './plugin.ts';
 import { MarkdownPreviewRenderer, MarkdownRenderChild, MarkdownRenderer, finishRenderMath, renderMath } from './render.ts';
 import { fuzzySearch, prepareFuzzySearch, prepareSimpleSearch, renderMatches, renderResults, sortSearchResults } from './search.ts';
@@ -125,81 +126,6 @@ export const Platform = {
 /** The interface language Obsidian would use: the stored `language`, else English. */
 export function getLanguage(): string {
     return window.localStorage.getItem('language') ?? 'en';
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Network
-
-export interface RequestUrlParam {
-    url: string;
-    method?: string;
-    contentType?: string;
-    body?: string | ArrayBuffer;
-    headers?: Record<string, string>;
-    throw?: boolean;
-}
-
-export interface RequestUrlResponse {
-    status: number;
-    headers: Record<string, string>;
-    arrayBuffer: ArrayBuffer;
-    json: unknown;
-    text: string;
-}
-
-export interface RequestUrlResponsePromise extends Promise<RequestUrlResponse> {
-    arrayBuffer: Promise<ArrayBuffer>;
-    json: Promise<unknown>;
-    text: Promise<string>;
-}
-
-/** How requestUrl reaches the network. Obsidian has no CORS limits; a host may route requests through a proxy. */
-export type RequestTransport = (url: string, init: RequestInit) => Promise<Response>;
-
-let transport: RequestTransport = (url, init) => fetch(url, init);
-
-/** Sets how requestUrl and request reach the network. */
-export function setRequestTransport(next: RequestTransport): void {
-    transport = next;
-}
-
-async function performRequest(param: RequestUrlParam | string): Promise<RequestUrlResponse> {
-    const p = typeof param === 'string' ? { url: param } : param;
-    const headers = new Headers(p.headers);
-    if (p.contentType) headers.set('content-type', p.contentType);
-    const res = await transport(p.url, { method: p.method ?? 'GET', headers, body: p.body ?? null });
-    const arrayBuffer = await res.arrayBuffer();
-    const text = new TextDecoder().decode(arrayBuffer);
-    const out: Record<string, string> = {};
-    res.headers.forEach((v, k) => (out[k] = v));
-    if (res.status >= 400 && p.throw !== false) throw Object.assign(new Error(`Request failed, status ${res.status}`), { status: res.status, headers: out });
-    let json: unknown = undefined;
-    const response: RequestUrlResponse = {
-        status: res.status,
-        headers: out,
-        arrayBuffer,
-        text,
-        get json() {
-            json ??= JSON.parse(text) as unknown;
-            return json;
-        },
-    };
-    return response;
-}
-
-/** Fetches a URL as Obsidian's requestUrl does: the promise also has arrayBuffer, json and text promises. */
-export function requestUrl(param: RequestUrlParam | string): RequestUrlResponsePromise {
-    const promise = performRequest(param);
-    return Object.assign(promise, {
-        arrayBuffer: promise.then(r => r.arrayBuffer),
-        json: promise.then(r => r.json),
-        text: promise.then(r => r.text),
-    });
-}
-
-/** Fetches a URL and returns its body as text. */
-export async function request(param: RequestUrlParam | string): Promise<string> {
-    return (await performRequest(param)).text;
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -311,8 +237,18 @@ export function parsePropertyId(propertyId: string): { type: string; name: strin
 
 /** Parses HTML into a fragment with scripts, handlers and other unsafe markup removed. */
 export function sanitizeHTMLToDom(html: string): DocumentFragment {
-    return DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true });
+    return DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true, ADD_TAGS: ['iframe'], ADD_ATTR: ['target', 'sandbox'] });
 }
+
+/** Links open in a new tab without the opener, and frames run sandboxed, as in Obsidian's sanitiser. */
+DOMPurify.addHook('afterSanitizeAttributes', node => {
+    if (node.tagName === 'A') {
+        node.setAttribute('target', '_blank');
+        node.setAttribute('rel', 'noopener nofollow');
+    } else if (node.tagName === 'IFRAME') {
+        node.setAttribute('sandbox', 'allow-forms allow-presentation allow-scripts allow-modals');
+    }
+});
 
 /** Converts HTML to Markdown: headings, paragraphs, emphasis, code, links, images, lists, quotes and rules. */
 export function htmlToMarkdown(html: string | HTMLElement | Document | DocumentFragment): string {
@@ -335,7 +271,7 @@ function inlineToMarkdown(node: Node): string {
             return `**${inner()}**`;
         case 'EM':
         case 'I':
-            return `*${inner()}*`;
+            return `_${inner()}_`;
         case 'DEL':
         case 'S':
             return `~~${inner()}~~`;
@@ -392,9 +328,17 @@ function blocksToMarkdown(node: Node, indent = ''): string {
                 const marker = tag === 'OL' ? `${n++}. ` : '- ';
                 const body = blocksToMarkdown(li, '').trim().split('\n');
                 out += `${indent}${marker}${body[0] ?? ''}\n`;
-                for (const line of body.slice(1)) if (line.trim()) out += `${indent}${' '.repeat(marker.length)}${line}\n`;
+                for (const line of body.slice(1)) if (line.trim()) out += `${indent}${' '.repeat(tag === 'OL' ? marker.length : 4)}${line}\n`;
             }
             out += '\n';
+        } else if (tag === 'TABLE') {
+            flush();
+            const rows = Array.from(child.querySelectorAll('tr'), tr => Array.from(tr.children, cell => ({ head: cell.tagName === 'TH', text: inlineToMarkdown(cell).trim() })));
+            const width = Math.max(0, ...rows.map(r => r.length));
+            const first = rows[0];
+            const header = first?.every(c => c.head) ? (rows.shift() ?? []).map(c => c.text) : Array.from({ length: width }, () => '   ');
+            const line = (cells: string[]) => `${indent}|${cells.join('|')}|`;
+            out += `${[line(header), line(header.map(() => '---')), ...rows.map(r => line(r.map(c => c.text)))].join('\n')}\n\n`;
         } else if (tag === 'HR') {
             flush();
             out += `${indent}---\n\n`;
@@ -452,6 +396,20 @@ export class ConfirmationModal extends Modal {
         return this;
     }
 
+    addClass(cls: string): this {
+        this.modalEl.addClass(cls);
+        return this;
+    }
+
+    /** Adds a checkbox with `label` before the buttons; `callback` gets its state on change. */
+    addCheckbox(label: string, callback: (checked: boolean) => unknown): this {
+        const row = this.contentEl.createEl('label', { cls: 'mod-checkbox' });
+        const box = row.createEl('input', { type: 'checkbox' });
+        row.appendText(` ${label}`);
+        box.addEventListener('change', () => callback(box.checked));
+        return this;
+    }
+
     addCancelButton(): this {
         return this.addButton('', 'Cancel', () => this.close());
     }
@@ -460,6 +418,21 @@ export class ConfirmationModal extends Modal {
 /** A button that asks for a second click before it acts. */
 export class ConfirmationButton extends ButtonComponent {
     private armed = false;
+
+    setInitialFocus(): this {
+        this.buttonEl.focus();
+        return this;
+    }
+
+    setSecondary(): this {
+        this.buttonEl.addClass('mod-secondary');
+        return this;
+    }
+
+    setCancel(): this {
+        this.buttonEl.addClass('mod-cancel');
+        return this;
+    }
 
     override onClick(handler: (evt: MouseEvent) => unknown): this {
         return super.onClick(evt => {
@@ -506,6 +479,10 @@ export abstract class SettingPage {
         this.rootEl = createDiv('vertical-tab-content');
         this.titlebarEl = this.rootEl.createDiv('setting-page-titlebar');
         this.contentEl = this.rootEl.createDiv('setting-page-content');
+    }
+
+    hide(): void {
+        this.contentEl.empty();
     }
 }
 

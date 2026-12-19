@@ -87,6 +87,17 @@ function wikilink(state: StateInline, silent: boolean): boolean {
     return true;
 }
 
+/** `[^id]` for a footnote the note defines (env.footnotes maps ids to their numbers). */
+function footnoteRef(state: StateInline, silent: boolean): boolean {
+    const m = /^\[\^([^\]\s]+)\](?!:)/.exec(state.src.slice(state.pos));
+    const numbers = (state.env as { footnotes?: Map<string, number> }).footnotes;
+    const n = m ? numbers?.get(m[1] ?? '') : undefined;
+    if (!m || n === undefined) return false;
+    if (!silent) state.push('footnote_ref', '', 0).meta = { id: m[1], n };
+    state.pos += m[0].length;
+    return true;
+}
+
 const TAG_BODY = /^#([^\s!"#$%&'()*+,.:;<=>?@^`{|}~[\]\\\u3000-\u303F]+)/u;
 
 function tag(state: StateInline, silent: boolean): boolean {
@@ -155,6 +166,11 @@ function escape(s: string): string {
 function createMarkdownIt(): MarkdownItInstance {
     const md = new MarkdownIt({ html: true, linkify: true, breaks: true });
     md.inline.ruler.before('link', 'obsidian_wikilink', wikilink);
+    md.inline.ruler.before('link', 'footnote_ref', footnoteRef);
+    md.renderer.rules['footnote_ref'] = (tokens, i) => {
+        const n = String((tokens[i]?.meta as { n: number } | undefined)?.n ?? '');
+        return `<sup class="footnote-ref" data-footnote-id="fnref-${n}"><a href="#fn-${n}" class="footnote-link">${n}</a></sup>`;
+    };
     md.inline.ruler.before('emphasis', 'obsidian_highlight', delimited('obsidian_highlight', '=='));
     md.inline.ruler.before('emphasis', 'obsidian_comment', delimited('obsidian_comment', '%%'));
     md.inline.ruler.after('backticks', 'math_inline', inlineMath);
@@ -180,6 +196,20 @@ function createMarkdownIt(): MarkdownItInstance {
     md.renderer.rules['obsidian_highlight'] = (tokens, i) => `<mark>${md.renderInline(tokens[i]?.content ?? '')}</mark>`;
     md.renderer.rules['obsidian_comment'] = () => '';
     md.renderer.rules['math_inline'] = (tokens, i) => `<span class="math math-inline" data-tex="${escape(tokens[i]?.content ?? '')}"></span>`;
+    // `![alt|width]` or `![alt|widthxheight]` sizes an image.
+    const defaultImage = md.renderer.rules['image'];
+    md.renderer.rules['image'] = (tokens, i, options, env, self) => {
+        const token = tokens[i];
+        const size = token ? /^(.*?)\|(\d+)(?:x(\d+))?$/.exec(token.content) : null;
+        if (token && size) {
+            token.content = size[1] ?? '';
+            const last = token.children?.at(-1);
+            if (last?.type === 'text') last.content = last.content.replace(/\|\d+(?:x\d+)?$/, '');
+            token.attrSet('width', size[2] ?? '');
+            if (size[3]) token.attrSet('height', size[3]);
+        }
+        return defaultImage ? defaultImage(tokens, i, options, env, self) : self.renderToken(tokens, i, options);
+    };
     const defaultLinkOpen = md.renderer.rules['link_open'];
     md.renderer.rules['link_open'] = (tokens, i, options, env, self) => {
         const token = tokens[i];
@@ -216,13 +246,28 @@ function finishSection(app: App | null, el: HTMLElement, sourcePath: string): vo
         const m = first instanceof HTMLParagraphElement ? /^\[!([^\]]+)\]([+-]?)[ \t]*([^\n]*)/.exec(first.textContent ?? '') : null;
         if (!m || !first) continue;
         const type = (m[1] ?? 'note').toLowerCase();
-        const callout = createDiv({ cls: 'callout', attr: { 'data-callout': type, 'data-callout-metadata': '', 'data-callout-fold': m[2] ?? '' } });
+        const fold = m[2] ?? '';
+        const callout = createDiv({ cls: 'callout', attr: { 'data-callout': type, 'data-callout-metadata': '', 'data-callout-fold': fold } });
         const title = callout.createDiv('callout-title');
         const icon = title.createDiv('callout-icon');
         const svg = getIcon(CALLOUT_ICONS[type] ?? 'lucide-pencil');
         if (svg) icon.appendChild(svg);
         title.createDiv({ cls: 'callout-title-inner', text: m[3] || type.charAt(0).toUpperCase() + type.slice(1) });
         const content = callout.createDiv('callout-content');
+        // `-` folds the callout, `+` keeps it open; either way the title toggles it.
+        if (fold) {
+            callout.addClass('is-collapsible');
+            const chevron = title.createDiv('callout-fold');
+            const chevronSvg = getIcon('lucide-chevron-down');
+            if (chevronSvg) chevron.appendChild(chevronSvg);
+            const setFolded = (folded: boolean) => {
+                callout.toggleClass('is-collapsed', folded);
+                chevron.toggleClass('is-collapsed', folded);
+                content.style.display = folded ? 'none' : '';
+            };
+            setFolded(fold === '-');
+            title.addEventListener('click', () => setFolded(!callout.hasClass('is-collapsed')));
+        }
         const firstText = first.innerHTML.split(/<br>\n?/);
         firstText.shift();
         if (firstText.join('').trim()) content.createEl('p').innerHTML = firstText.join('<br>');
@@ -347,11 +392,34 @@ export async function renderMarkdownInto(app: App | null, markdown: string, el: 
             return null;
         },
     });
+    // Footnotes are numbered by their first reference and listed after the last section, where the index puts the
+    // two empty sections a note with footnotes ends with.
+    const footnotes = new Map<string, number>();
+    for (const ref of cache.footnoteRefs ?? []) if (!footnotes.has(ref.id)) footnotes.set(ref.id, footnotes.size + 1);
+    const definitions = new Map<string, string>();
+    for (const f of cache.footnotes ?? []) {
+        definitions.set(f.id, markdown.slice(f.position.start.offset, f.position.end.offset).replace(/^\[\^[^\]]+\]:[ \t]*/, ''));
+    }
+    const env = { footnotes };
     const pending: Promise<unknown>[] = [];
     for (const section of sections) {
         const from = section.position.start.line;
         const to = section.position.end.line;
         const text = lines.slice(from, to + 1).join('\n');
+        if (section.type === 'footnoteDefinition' || section.type === 'text') continue;
+        if (section.type === 'element') {
+            if (!footnotes.size) continue;
+            const list = el.createDiv('el-section').createEl('section', { cls: 'footnotes' });
+            list.createEl('hr', { cls: 'footnotes-sep' });
+            const ol = list.createEl('ol', { cls: 'footnotes-list' });
+            for (const [id, n] of footnotes) {
+                const li = ol.createEl('li', { cls: 'footnote-item', attr: { id: `fn-${n}`, 'data-footnote-id': `fn-${n}` } });
+                li.replaceChildren(DOMPurify.sanitize(md.renderInline(definitions.get(id) ?? '', env), { RETURN_DOM_FRAGMENT: true, ADD_ATTR: ['target'] }));
+                li.createEl('a', { cls: 'footnote-backref footnote-link', href: `#fnref-${n}`, text: '↩︎' });
+                finishSection(app, li, sourcePath);
+            }
+            continue;
+        }
         const div = el.createDiv();
         sectionInfo.set(div, { text: markdown, lineStart: from, lineEnd: to });
         const fence = section.type === 'code' ? /^(\s*)(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n]*\n([\s\S]*?)(?:\n\s*\2[`~]*\s*)?$/.exec(text) : null;
@@ -372,7 +440,7 @@ export async function renderMarkdownInto(app: App | null, markdown: string, el: 
             div.addClass('el-div');
             div.appendChild(renderMath(text.replace(/^\s*\$\$|\$\$\s*$/g, ''), true));
         } else {
-            div.replaceChildren(DOMPurify.sanitize(md.render(text), { RETURN_DOM_FRAGMENT: true, ADD_ATTR: ['target'] }));
+            div.replaceChildren(DOMPurify.sanitize(md.render(text, env), { RETURN_DOM_FRAGMENT: true, ADD_ATTR: ['target'] }));
             const first = div.firstElementChild;
             div.addClass(`el-${first ? first.tagName.toLowerCase() : sectionTag(section)}`);
             finishSection(app, div, sourcePath);

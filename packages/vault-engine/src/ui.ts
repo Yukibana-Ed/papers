@@ -74,6 +74,10 @@ export class Keymap {
         this.root = root;
     }
 
+    getRootScope(): Scope {
+        return this.root;
+    }
+
     /** Makes `scope` the innermost. */
     pushScope(scope: Scope): void {
         this.scopes.remove(scope);
@@ -204,6 +208,12 @@ export class Modal {
         void Promise.resolve(this.onOpen()).catch((e: unknown) => console.error(e));
     }
 
+    /** Back navigation (Android's back button); closes the dialog. Returns whether it handled it. */
+    onHistoryBack(): boolean {
+        this.close();
+        return true;
+    }
+
     /** Hides the dialog and calls onClose. */
     close(): void {
         if (!this.containerEl.isConnected) return;
@@ -324,6 +334,11 @@ export abstract class SuggestModal<T> extends Modal {
         this.instructionsEl = this.modalEl.createDiv('prompt-instructions');
         this.contentEl.detach();
         this.chooser = new SuggestionList<T>(this.resultContainerEl, this);
+    }
+
+    /** Chooses the highlighted suggestion, as Enter does. */
+    selectActiveSuggestion(evt: MouseEvent | KeyboardEvent): void {
+        this.chooser.useSelectedItem(evt as KeyboardEvent);
     }
 
     override open(): void {
@@ -447,6 +462,11 @@ export abstract class PopoverSuggest<T> {
         this.isOpen = true;
         document.body.appendChild(this.suggestEl);
         this.app.keymap.pushScope(this.scope);
+    }
+
+    onHistoryBack(): boolean {
+        this.close();
+        return true;
     }
 
     /** Hides the list. */
@@ -662,6 +682,16 @@ export class Menu extends Component {
         this.unload();
         for (const cb of this.hideCallbacks) cb();
         return this;
+    }
+
+    /** The element the menu is attached to, for focus return; the engine attaches menus to the body. */
+    setParentElement(_parent: HTMLElement): this {
+        return this;
+    }
+
+    onHistoryBack(): boolean {
+        this.hide();
+        return true;
     }
 
     close(): void {

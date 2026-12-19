@@ -134,6 +134,14 @@ export class MemoryAdapter implements DataAdapter {
         this.put(path, encoder.encode(before + data), options);
     }
 
+    async appendBinary(path: string, data: ArrayBuffer, options?: DataWriteOptions): Promise<void> {
+        const before = this.files.get(path)?.data ?? new Uint8Array();
+        const next = new Uint8Array(before.length + data.byteLength);
+        next.set(before);
+        next.set(new Uint8Array(data), before.length);
+        this.put(path, next, options);
+    }
+
     async process(path: string, fn: (data: string) => string, options?: DataWriteOptions): Promise<string> {
         const next = fn(await this.read(path));
         this.put(path, encoder.encode(next), options);
@@ -252,12 +260,32 @@ export class MemoryAdapter implements DataAdapter {
     }
 }
 
-/** Obsidian's desktop adapter. The engine never makes one; plugins only test `instanceof` against it. */
-export class FileSystemAdapterStub {
+/** Obsidian's desktop adapter. The engine never makes one; plugins test `instanceof` against it, so it has the adapter's members. */
+export class FileSystemAdapterStub extends MemoryAdapter {
     getBasePath(): string {
         return '';
     }
+
+    getFilePath(normalizedPath: string): string {
+        return normalizedPath;
+    }
+
+    getFullPath(normalizedPath: string): string {
+        return normalizedPath;
+    }
+
+    static readLocalFile(_path: string): Promise<ArrayBuffer> {
+        return Promise.reject(new Error('There is no local file system here.'));
+    }
+
+    static mkdir(_path: string): Promise<void> {
+        return Promise.reject(new Error('There is no local file system here.'));
+    }
 }
 
-/** Obsidian's mobile adapter. The engine never makes one; plugins only test `instanceof` against it. */
-export class CapacitorAdapterStub {}
+/** Obsidian's mobile adapter. The engine never makes one; plugins test `instanceof` against it. */
+export class CapacitorAdapterStub extends MemoryAdapter {
+    getFullPath(normalizedPath: string): string {
+        return normalizedPath;
+    }
+}

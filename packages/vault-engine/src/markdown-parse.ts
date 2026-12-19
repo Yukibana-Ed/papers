@@ -133,6 +133,7 @@ function trimEnd(text: string, from: number, to: number): number {
 /** The display text Obsidian derives from link text: the alias, or the target with `#` shown as ` > `. */
 function displayOf(target: string, alias: string | undefined): string {
     if (alias !== undefined) return alias;
+    if (target.startsWith('#')) return target.slice(1);
     return target.replace('#', ' > ');
 }
 
@@ -152,22 +153,50 @@ interface Scan {
     footnoteRefs: FootnoteCache[];
 }
 
-/** Finds links, embeds, tags and footnote references in `text` between `from` and `to`; `text` has code masked out. */
-function scanInline(text: string, lines: Lines, from: number, to: number, out: Scan, tree: Tree): void {
+const MD_LINK = /(!?)\[([^\]\n]*)\]\(([^()\s]+)\)/g;
+
+/** Where text is scanned: a table row cuts a wiki link at an unescaped `|`; a comment has no block structure. */
+type Context = 'block' | 'table' | 'comment';
+
+/**
+ * Finds links, embeds, tags and footnote references in `text` between `from` and `to`; `text` has code masked out.
+ * In a comment, Markdown links are found by their shape, as Obsidian reads a comment's text without blocks.
+ */
+function scanInline(text: string, lines: Lines, from: number, to: number, out: Scan, tree: Tree | undefined, context: Context = 'block'): void {
     const part = text.slice(from, to);
     let masked = part;
     for (const m of part.matchAll(WIKI)) {
         const at = from + (m.index ?? 0);
         const inner = m[2] ?? '';
+        if (context === 'table' && /(?<!\\)\|/.test(inner)) continue;
         const bar = inner.indexOf('|');
-        const target = (bar === -1 ? inner : inner.slice(0, bar)).trim();
+        // In a table the bar is written escaped, `\|`; the backslash belongs to the bar, not to the target.
+        const head = bar === -1 ? inner : inner.slice(0, bar);
+        const target = (context === 'table' && head.endsWith('\\') ? head.slice(0, -1) : head).trim();
         const alias = bar === -1 ? undefined : inner.slice(bar + 1);
         const entry: LinkCache = { link: target, original: m[0], displayText: displayOf(target, alias), position: lines.pos(at, at + m[0].length) };
         if (target === '' && alias === undefined) continue;
         (m[1] === '!' ? out.embeds : out.links).push(entry);
         masked = mask(masked, m.index ?? 0, (m.index ?? 0) + m[0].length);
     }
-    tree.iterate({
+    const external = (url: string) => /^[a-z][a-z0-9+.-]*:/i.test(url);
+    const decoded = (url: string) => {
+        try {
+            return decodeURI(url);
+        } catch {
+            return url;
+        }
+    };
+    if (!tree) {
+        for (const m of masked.matchAll(MD_LINK)) {
+            const url = m[3] ?? '';
+            if (external(url)) continue;
+            const at = from + (m.index ?? 0);
+            (m[1] === '!' ? out.embeds : out.links).push({ link: decoded(url), original: m[0], displayText: m[2] ?? '', position: lines.pos(at, at + m[0].length) });
+            masked = mask(masked, m.index ?? 0, (m.index ?? 0) + m[0].length);
+        }
+    }
+    tree?.iterate({
         from,
         to,
         enter: node => {
@@ -175,16 +204,10 @@ function scanInline(text: string, lines: Lines, from: number, to: number, out: S
             const urlNode = node.node.getChild('URL');
             if (!urlNode) return true;
             const url = text.slice(urlNode.from, urlNode.to).replace(/^<|>$/g, '');
-            if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return false;
+            if (external(url)) return false;
             const original = text.slice(node.from, node.to);
             const label = /^!?\[([^\]]*)\]/.exec(original)?.[1] ?? '';
-            let link = url;
-            try {
-                link = decodeURI(url);
-            } catch {
-                link = url;
-            }
-            (node.name === 'Image' ? out.embeds : out.links).push({ link, original, displayText: label, position: lines.pos(node.from, node.to) });
+            (node.name === 'Image' ? out.embeds : out.links).push({ link: decoded(url), original, displayText: label, position: lines.pos(node.from, node.to) });
             masked = mask(masked, node.from - from, node.to - from);
             return false;
         },
@@ -256,7 +279,7 @@ export function parseMetadata(text: string): CachedMetadata {
                 result.frontmatterPosition = position;
                 const fl: FrontmatterLinkCache[] = [];
                 for (const [k, v] of Object.entries(data)) frontmatterLinks(v, k, fl);
-                if (fl.length > 0) result.frontmatterLinks = fl;
+                result.frontmatterLinks = fl;
             }
         } catch {
             // Obsidian keeps the yaml section and drops the values of front matter it cannot read.
@@ -269,6 +292,42 @@ export function parseMetadata(text: string): CachedMetadata {
         const from = m.index ?? 0;
         sections.push({ type: 'math', position: lines.pos(from, from + m[0].trimEnd().length) });
         body = mask(body, from, from + m[0].length);
+    }
+
+    // Comment blocks: a line that starts with `%%` and does not close it on the same line opens a comment that runs to
+    // the next `%%` (or to the end), even mid-line; what follows the close on its line starts a new block. Links and tags
+    // inside still count. The region becomes blank lines for the Markdown parser, so offsets stay put.
+    const comments: { from: number; to: number }[] = [];
+    const fences = parser.parse(body);
+    const inCode = (offset: number) => {
+        let found = false;
+        fences.iterate({
+            from: offset,
+            to: offset + 1,
+            enter: n => {
+                if (n.name === 'FencedCode' || n.name === 'CodeBlock') found = true;
+            },
+        });
+        return found;
+    };
+    for (let at = 0; at < body.length;) {
+        const lineEnd = body.indexOf('\n', at) === -1 ? body.length : body.indexOf('\n', at);
+        if (body.startsWith('%%', at) && !body.slice(at + 2, lineEnd).includes('%%') && !inCode(at)) {
+            const close = body.indexOf('%%', at + 2);
+            const end = close === -1 ? text.length : close + 2;
+            comments.push({ from: at, to: end });
+            sections.push({ type: 'comment', position: lines.pos(at, end) });
+            body = body.slice(0, at) + body.slice(at, end).replace(/[^\n]/g, '\n') + body.slice(end);
+            at = end;
+            continue;
+        }
+        at = lineEnd + 1;
+    }
+
+    // A maths block inside a comment is part of the comment.
+    for (let i = sections.length - 1; i >= 0; i--) {
+        const s = sections[i];
+        if (s?.type === 'math' && comments.some(c => c.from <= s.position.start.offset && s.position.start.offset < c.to)) sections.splice(i, 1);
     }
 
     const tree = parser.parse(body);
@@ -296,18 +355,32 @@ export function parseMetadata(text: string): CachedMetadata {
             }
         }
         ownEnd = trimEnd(body, item.from, ownEnd);
+        // Any one character between the brackets marks a task, not only a space or `x`.
+        task ??= /^(?:[-*+]|\d+[.)])[ \t]+\[([^\]\n])\](?:[ \t]|$)/.exec(body.slice(item.from, ownEnd))?.[1];
         const entry: ListItemCache = { parent, position: lines.pos(item.from, ownEnd) };
         if (task !== undefined) entry.task = task;
         const lastLine = body.slice(lines.lineStart(ownEnd), ownEnd);
         const id = BLOCK_ID.exec(lastLine)?.[1];
         if (id) {
             entry.id = id;
-            blocks[id] = { id, position: entry.position };
+            blocks[id.toLowerCase()] = { id, position: entry.position };
         }
         listItems.push(entry);
         const line = lines.loc(item.from).line;
         for (const list of nested) for (let c = list.firstChild; c; c = c.nextSibling) if (c.name === 'ListItem') listItem(c, line);
         nested = [];
+    };
+
+    const topList = (list: SyntaxNode): void => {
+        const line = lines.loc(list.from).line;
+        for (let c = list.firstChild; c; c = c.nextSibling) if (c.name === 'ListItem') listItem(c, -line);
+    };
+    // Lists inside quotes and callouts are listed as top-level lists.
+    const quoteLists = (quote: SyntaxNode): void => {
+        for (let c = quote.firstChild; c; c = c.nextSibling) {
+            if (c.name === 'BulletList' || c.name === 'OrderedList') topList(c);
+            else if (c.name === 'Blockquote') quoteLists(c);
+        }
     };
 
     for (let node = tree.topNode.firstChild; node; node = node.nextSibling) {
@@ -357,15 +430,30 @@ export function parseMetadata(text: string): CachedMetadata {
             const id = BLOCK_ID.exec(body.slice(lines.lineStart(to), to))?.[1];
             if (id) {
                 section.id = id;
-                blocks[id] = { id, position: section.position };
+                blocks[id.toLowerCase()] = { id, position: section.position };
             }
         }
         sections.push(section);
-        if (type === 'list') {
-            const line = lines.loc(from).line;
-            for (let c = node.firstChild; c; c = c.nextSibling) if (c.name === 'ListItem') listItem(c, -line);
+        if (type === 'list') topList(node);
+        if (type === 'blockquote' || type === 'callout') quoteLists(node);
+        if (type !== 'code' && type !== 'html') scanInline(code, lines, from, to, scan, tree, type === 'table' ? 'table' : 'block');
+    }
+
+    for (const c of comments) {
+        const raw = text.slice(c.from, c.to).replace(/`[^`\n]*`/g, m => ' '.repeat(m.length));
+        scanInline(text.slice(0, c.from) + raw + text.slice(c.to), lines, c.from, c.to, scan, undefined, 'comment');
+    }
+
+    // Footnote references count only when the footnote is defined; a note with both gets two empty sections at its end,
+    // after the last block, where Obsidian renders the footnotes.
+    const defined = new Set(footnotes.map(f => f.id));
+    scan.footnoteRefs = scan.footnoteRefs.filter(r => defined.has(r.id));
+    if (scan.footnoteRefs.length > 0) {
+        const last = sortByOffset(sections).at(-1)?.position.end;
+        if (last) {
+            const at: Loc = { line: last.line + 1, col: 0, offset: last.offset };
+            sections.push({ type: 'text', position: { start: at, end: at } }, { type: 'element', position: { start: { ...at }, end: { ...at } } });
         }
-        if (type !== 'code' && type !== 'html') scanInline(code, lines, from, to, scan, tree);
     }
 
     if (scan.links.length > 0) result.links = sortByOffset(scan.links);

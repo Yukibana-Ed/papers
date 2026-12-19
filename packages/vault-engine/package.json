@@ -10,8 +10,10 @@
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit -p .",
-    "lint": "oxlint --type-aware --deny-warnings"
+    "test:browser": "playwright test",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p compat",
+    "lint": "oxlint --type-aware --deny-warnings",
+    "compat": "node compat/run.ts"
   },
   "dependencies": {
     "@codemirror/autocomplete": "catalog:",
@@ -36,6 +38,9 @@
     "yaml": "catalog:"
   },
   "devDependencies": {
+    "@playwright/test": "catalog:",
+    "@types/node": "catalog:",
+    "fast-check": "catalog:",
     "happy-dom": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"

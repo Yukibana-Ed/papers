@@ -5,15 +5,18 @@
 import moment from 'moment';
 
 import type { DataAdapter } from './adapter.ts';
-import { createObsidianModule, createRequire, setRequestTransport, type RequestTransport } from './api.ts';
+import { createObsidianModule, createRequire } from './api.ts';
+import { setRequestTransport, type RequestTransport } from './network.ts';
 import { App } from './app.ts';
 import { installDomExtensions } from './dom.ts';
+import { installLegacyGlobals } from './legacy.ts';
 import type { ModuleRunner } from './plugin.ts';
 import { MarkdownRenderer } from './render.ts';
 import { TFile } from './vault.ts';
 
 export { MemoryAdapter, type AdapterChange, type DataAdapter, type Stat } from './adapter.ts';
-export { createObsidianModule, createRequire, setRequestTransport, type RequestTransport } from './api.ts';
+export { createObsidianModule, createRequire } from './api.ts';
+export { setRequestTransport, type RequestTransport } from './network.ts';
 export { App, type Command } from './app.ts';
 export { Component, Events } from './events.ts';
 export { setIcon } from './icons.ts';
@@ -34,7 +37,7 @@ export interface EngineOptions {
     requestTransport?: RequestTransport;
     /** Load the plugins listed in `.obsidian/community-plugins.json`; default true. */
     loadPlugins?: boolean;
-    /** The note to open first; default the first Markdown file by path. */
+    /** The note to open first; by default none, as in a vault Obsidian opens for the first time. */
     openPath?: string;
 }
 
@@ -54,6 +57,7 @@ declare global {
  */
 export async function createEngine(options: EngineOptions): Promise<App> {
     installDomExtensions(window);
+    installLegacyGlobals(window);
     window.moment = moment;
     if (options.requestTransport) setRequestTransport(options.requestTransport);
     const app = new App({ adapter: options.adapter, containerEl: options.containerEl });
@@ -69,7 +73,7 @@ export async function createEngine(options: EngineOptions): Promise<App> {
     await app.plugins.loadManifests();
     if (options.loadPlugins !== false) await app.plugins.loadEnabledFromConfig();
 
-    const first = options.openPath ? app.vault.getAbstractFileByPath(options.openPath) : app.vault.getMarkdownFiles().toSorted((a, b) => a.path.localeCompare(b.path))[0];
+    const first = options.openPath ? app.vault.getAbstractFileByPath(options.openPath) : null;
     const leaf = app.workspace.getLeaf(false);
     if (first instanceof TFile) await leaf.openFile(first);
     app.workspace.setActiveLeaf(leaf, { focus: false });

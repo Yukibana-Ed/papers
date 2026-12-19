@@ -168,9 +168,26 @@ export class WorkspaceTabs extends WorkspaceParent {
     }
 }
 
+/** A ribbon button: its id (`plugin-id:title`), icon, title, callback, element, and whether it is hidden. */
+export interface RibbonItem {
+    id: string;
+    icon: string;
+    title: string;
+    callback: (evt: MouseEvent) => unknown;
+    buttonEl: HTMLElement;
+    hidden: boolean;
+}
+
 /** A ribbon of icon buttons beside a dock. */
 export class WorkspaceRibbon {
     containerEl: HTMLElement;
+    /** The buttons in order; after changing `hidden`, call `onChange`. */
+    items: RibbonItem[] = [];
+
+    /** The element that holds the buttons. */
+    get ribbonItemsEl(): HTMLElement {
+        return this.containerEl;
+    }
 
     constructor(side: 'left' | 'right') {
         this.containerEl = createDiv(`workspace-ribbon side-dock-ribbon mod-${side}`);
@@ -184,12 +201,23 @@ export class WorkspaceRibbon {
         });
         setIcon(el, icon);
         el.addEventListener('click', e => void Promise.resolve(callback(e)).catch((err: unknown) => console.error(err)));
+        this.items.push({ id, icon, title, callback, buttonEl: el, hidden: false });
         return el;
+    }
+
+    /** Shows the items as `items` says: hidden ones are hidden. `_save` asks to keep the change; the engine keeps none. */
+    onChange(_save?: boolean): void {
+        for (const item of this.items) item.buttonEl.toggle(!item.hidden);
     }
 }
 
 /** A pane that shows one view. */
 export class WorkspaceLeaf extends WorkspaceItem {
+    /** Whether the leaf waits to load its view until shown; the engine loads every view at once. */
+    get isDeferred(): boolean {
+        return false;
+    }
+
     id: string;
     view: View;
     tabHeaderEl: HTMLElement;
@@ -197,7 +225,6 @@ export class WorkspaceLeaf extends WorkspaceItem {
     tabHeaderInnerIconEl: HTMLElement;
     pinned = false;
     group: string | null = null;
-    isDeferred = false;
     working = false;
     private ephemeral: Record<string, unknown> = {};
 
@@ -519,6 +546,20 @@ export class MarkdownPreviewView extends Component {
         this.containerEl = containerEl;
     }
 
+    /** The text the view shows. */
+    get(): string {
+        return this.view.getViewData();
+    }
+
+    /** Shows `data` (the view's text is the source; this re-renders it). */
+    set(_data: string, _clear: boolean): void {
+        this.rerender(true);
+    }
+
+    clear(): void {
+        this.containerEl.empty();
+    }
+
     get file(): TFile | null {
         return this.view.file;
     }
@@ -548,7 +589,7 @@ export class MarkdownPreviewView extends Component {
 
 /** Obsidian's Markdown view: the CodeMirror 6 editor and the reading view. */
 export class MarkdownView extends TextFileView implements MarkdownFileInfo {
-    editor: Editor;
+    private readonly editorInstance: Editor;
     previewMode: MarkdownPreviewView;
     currentMode: { type: 'source' | 'preview' };
     hoverPopover = null;
@@ -580,11 +621,16 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
             },
         );
         app.workspace.editorViews.add(this.cmView);
-        this.editor = new Editor(this.cmView);
+        this.editorInstance = new Editor(this.cmView);
         updateEditorInfo(this.cmView, this);
         this.previewMode = new MarkdownPreviewView(this, this.previewEl);
         this.currentMode = { type: 'source' };
         this.modeButton = this.addAction('lucide-book-open', 'Reading view', () => this.setMode(this.currentMode.type === 'source' ? 'preview' : 'source'));
+    }
+
+    /** The note's editor. */
+    get editor(): Editor {
+        return this.editorInstance;
     }
 
     get app_(): App {
@@ -908,6 +954,80 @@ export class Workspace extends Events {
     getActiveViewOfType<T extends View>(type: abstract new (...args: never[]) => T): T | null {
         const view = this.activeLeaf?.view;
         return view instanceof type ? view : null;
+    }
+
+    /** The active view if it shows a file. */
+    getActiveFileView(): FileView | null {
+        return this.getActiveViewOfType(FileView);
+    }
+
+    /** Hover link sources by id (plugins also register through Plugin.registerHoverLinkSource). */
+    hoverLinkSources: Record<string, { display: string; defaultMod: boolean }> = {};
+
+    registerHoverLinkSource(id: string, info: { display: string; defaultMod: boolean }): void {
+        this.hoverLinkSources[id] = info;
+    }
+
+    unregisterHoverLinkSource(id: string): void {
+        delete this.hoverLinkSources[id];
+    }
+
+    /** Obsidian's `obsidian://` dispatcher; handlers are on the App. */
+    get protocolHandler(): { handlers: Map<string, (params: Record<string, string>) => unknown> } {
+        return { handlers: this.app.protocolHandlers };
+    }
+
+    /** The editor suggesters, as Obsidian keeps them (`workspace.editorSuggest.suggests`). */
+    get editorSuggest(): { suggests: { trigger(editor: Editor, file: TFile): Promise<void> }[] } {
+        return { suggests: this.editorSuggests };
+    }
+
+    /** Popout windows' split; the engine has one window, so it stays empty. */
+    get floatingSplit(): WorkspaceFloating {
+        this.floating ??= new WorkspaceFloating(this.app, createDiv('workspace-split mod-floating'));
+        return this.floating;
+    }
+
+    private floating: WorkspaceFloating | undefined;
+
+    /** A new leaf as child `index` of `parent`. */
+    createLeafInParent(parent: WorkspaceParent, index: number): WorkspaceLeaf {
+        const leaf = new WorkspaceLeaf(this.app);
+        parent.insertChild(index, leaf);
+        return leaf;
+    }
+
+    /** Popouts open as tabs: the engine has one window. */
+    openPopoutLeaf(_data?: unknown): WorkspaceLeaf {
+        return this.getLeaf('tab');
+    }
+
+    moveLeafToPopout(_leaf: WorkspaceLeaf, _data?: unknown): WorkspaceWindow | null {
+        return null;
+    }
+
+    onDragLeaf(_evt: DragEvent, _leaf: WorkspaceLeaf): void {}
+
+    updateTitle(): void {
+        const file = this.getActiveFile();
+        document.title = file ? `${file.basename} - ${this.app.vault.getName()}` : this.app.vault.getName();
+    }
+
+    /** Calls `cb` with every open CodeMirror editor. */
+    iterateCodeMirrors(cb: (cm: EditorView) => unknown): void {
+        for (const view of this.editorViews) cb(view);
+    }
+
+    /** Fills `menu` with the actions for a link, and fires `file-menu` for its target if it exists. */
+    handleLinkContextMenu(menu: Menu, linktext: string, sourcePath: string): void {
+        const file = this.app.metadataCache.getFirstLinkpathDest(parseLinktext(linktext).path, sourcePath);
+        menu.addItem(item =>
+            item
+                .setTitle('Open in new tab')
+                .setIcon('lucide-file-plus')
+                .onClick(() => void this.openLinkText(linktext, sourcePath, 'tab')),
+        );
+        if (file) this.trigger('file-menu', menu, file, 'link-context-menu');
     }
 
     /** The file of the active file view. */

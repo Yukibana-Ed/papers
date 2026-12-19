@@ -32,7 +32,7 @@ export function stripHeading(heading: string): string {
 /** Heading text as a link to it is written. */
 export function stripHeadingForLink(heading: string): string {
     return heading
-        .replace(/[#|^\\%[\]:]/g, ' ')
+        .replace(/[#|^\\:]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
 }
@@ -112,7 +112,7 @@ export function parseYaml(yaml: string): unknown {
 
 /** Writes `obj` as YAML, as Obsidian's front matter writer does. */
 export function stringifyYaml(obj: unknown): string {
-    return stringifyYamlText(obj, { lineWidth: 0 });
+    return stringifyYamlText(obj, { lineWidth: 0, nullStr: '' });
 }
 
 /** Obsidian's `FrontMatterInfo`. */
@@ -130,9 +130,10 @@ export function getFrontMatterInfo(content: string): FrontMatterInfo {
     const open = /^---\r?\n/.exec(content);
     if (!m || !open) return { exists: false, frontmatter: '', from: 0, to: 0, contentStart: 0 };
     const from = open[0].length;
-    const body = m[1] ?? '';
-    const to = from + body.length;
-    return { exists: true, frontmatter: body, from, to, contentStart: m[0].length };
+    // The front matter text runs to the start of the closing fence, so it keeps its last line break.
+    const close = m[0].lastIndexOf('---');
+    const body = m[0].slice(from, close);
+    return { exists: true, frontmatter: body, from, to: from + body.length, contentStart: m[0].length };
 }
 
 /** Front matter as a record of values. */
@@ -141,21 +142,21 @@ export type FrontMatter = Record<string, unknown>;
 /** The values of `key` (comma or space separated text, or a list), as strings. */
 export function parseFrontMatterStringArray(frontmatter: FrontMatter | null | undefined, key: string | RegExp, nospaces = false): string[] | null {
     if (!frontmatter) return null;
-    const keys = Object.keys(frontmatter).filter(k => (typeof key === 'string' ? k.toLowerCase() === key.toLowerCase() : key.test(k)));
+    const name = typeof key === 'string' ? key : Object.keys(frontmatter).find(k => key.test(k));
+    const v = name === undefined ? undefined : frontmatter[name];
+    if (v === null || v === undefined) return null;
+    const list = Array.isArray(v) ? v : [v];
     const out: string[] = [];
-    for (const k of keys) {
-        const v = frontmatter[k];
-        const list = Array.isArray(v) ? v : typeof v === 'string' ? v.split(nospaces ? /[,\s]+/ : /,/) : v === null || v === undefined ? [] : [v];
-        for (const item of list) {
-            if (typeof item !== 'string' && typeof item !== 'number') continue;
-            const s = String(item).trim();
-            if (s) out.push(s);
-        }
+    for (const item of list) {
+        if (typeof item !== 'string' && typeof item !== 'number') continue;
+        const s = String(item);
+        if (nospaces && (s === '' || /[\s,]/.test(s))) continue;
+        out.push(s);
     }
-    return out.length > 0 ? out : null;
+    return out;
 }
 
-/** The value of `key` in `frontmatter`, matched case-insensitively, or by a pattern. */
+/** The value of `key` in `frontmatter`, or of the first key matching a pattern. */
 export function parseFrontMatterEntry(frontmatter: FrontMatter | null | undefined, key: string | RegExp): unknown {
     if (!frontmatter) return null;
     for (const k of Object.keys(frontmatter)) {
@@ -164,13 +165,13 @@ export function parseFrontMatterEntry(frontmatter: FrontMatter | null | undefine
     return null;
 }
 
-/** The note's aliases from `aliases` or `alias`. */
+/** The note's aliases, from `aliases`. */
 export function parseFrontMatterAliases(frontmatter: FrontMatter | null | undefined): string[] | null {
-    return parseFrontMatterStringArray(frontmatter, /^alias(es)?$/i);
+    return parseFrontMatterStringArray(frontmatter, 'aliases');
 }
 
-/** The note's tags from `tags` or `tag`, each with a leading `#`. */
+/** The note's tags, from `tags`, each with a leading `#`; values with spaces or commas are not tags. */
 export function parseFrontMatterTags(frontmatter: FrontMatter | null | undefined): string[] | null {
-    const tags = parseFrontMatterStringArray(frontmatter, /^tags?$/i, true);
+    const tags = parseFrontMatterStringArray(frontmatter, 'tags', true);
     return tags ? tags.map(t => (t.startsWith('#') ? t : `#${t}`)) : null;
 }

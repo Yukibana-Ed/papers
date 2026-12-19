@@ -144,6 +144,41 @@ export class Vault extends Events {
         return this.byPath.get(path === '' ? '/' : normalizePath(path)) ?? null;
     }
 
+    /** The file or folder whose path equals `path` ignoring case, or null. */
+    getAbstractFileByPathInsensitive(path: string): TAbstractFile | null {
+        const exact = this.getAbstractFileByPath(path);
+        if (exact) return exact;
+        const want = normalizePath(path).toLowerCase();
+        for (const [p, f] of this.byPath) if (p.toLowerCase() === want) return f;
+        return null;
+    }
+
+    /** Whether a file or folder exists at `path` in the vault's adapter. */
+    exists(path: string, sensitive = true): Promise<boolean> {
+        return this.adapter.exists(normalizePath(path), sensitive);
+    }
+
+    /** `base.extension`, or `base 1.extension`, `base 2.extension`… : the first that is free. */
+    getAvailablePath(base: string, extension: string): string {
+        const ext = extension ? `.${extension}` : '';
+        let path = normalizePath(`${base}${ext}`);
+        for (let i = 1; this.getAbstractFileByPathInsensitive(path); i++) path = normalizePath(`${base} ${i}${ext}`);
+        return path;
+    }
+
+    /** A free path for an attachment called `filename.extension`, in the attachment folder for `sourceFile`. */
+    async getAvailablePathForAttachments(filename: string, extension: string, sourceFile: TFile | null): Promise<string> {
+        const setting = this.getConfig('attachmentFolderPath');
+        const folder = typeof setting === 'string' ? setting : '/';
+        const parent =
+            folder === '/' || folder === ''
+                ? ''
+                : folder.startsWith('./')
+                  ? `${sourceFile?.parent?.isRoot() === false ? `${sourceFile.parent.path}/` : ''}${folder.slice(2)}`
+                  : folder;
+        return this.getAvailablePath(parent ? `${parent}/${filename}` : filename, extension);
+    }
+
     /** The file at `path`, or null. */
     getFileByPath(path: string): TFile | null {
         const f = this.getAbstractFileByPath(path);
@@ -259,6 +294,15 @@ export class Vault extends Events {
         this.contentCache.delete(file.path);
         await this.refreshStat(file);
         this.trigger('modify', file);
+    }
+
+    /** Appends `data` to the bytes of `file`. */
+    async appendBinary(file: TFile, data: ArrayBuffer, options?: DataWriteOptions): Promise<void> {
+        const old = new Uint8Array(await this.readBinary(file));
+        const next = new Uint8Array(old.length + data.byteLength);
+        next.set(old);
+        next.set(new Uint8Array(data), old.length);
+        await this.modifyBinary(file, next.buffer, options);
     }
 
     /** Appends `data` to the text of `file`. */

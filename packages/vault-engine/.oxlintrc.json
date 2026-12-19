@@ -12,5 +12,17 @@
     /* Classes plugins extend or test with instanceof, some empty or static-only, as Obsidian declares them. */
     "typescript/no-extraneous-class": "off"
   },
+  "overrides": [
+    {
+      /* Probes run inside both Obsidian and the engine on objects neither world types: plain JavaScript by design. */
+      "files": ["compat/probes.js"],
+      "rules": {
+        "typescript/no-unsafe-member-access": "off",
+        "typescript/no-unsafe-call": "off",
+        "typescript/no-unsafe-return": "off",
+        "typescript/no-unsafe-argument": "off"
+      }
+    }
+  ],
   "ignorePatterns": ["node_modules/**"]
 }

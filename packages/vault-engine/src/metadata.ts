@@ -90,6 +90,54 @@ export class MetadataCache extends Events {
         return this.caches.get(file.path) ?? null;
     }
 
+    /** Per-file block caches, filled by Obsidian on demand; plugins read it as an object. */
+    blockCache: { cache: Record<string, unknown> } = { cache: {} };
+
+    /** Every value the front matter key `key` has across the vault, distinct. */
+    getFrontmatterPropertyValuesForKey(key: string): unknown[] {
+        const values = new Set<string>();
+        const out: unknown[] = [];
+        for (const cache of this.caches.values()) {
+            const v = cache.frontmatter?.[key];
+            for (const item of Array.isArray(v) ? v : v === undefined ? [] : [v]) {
+                const k = JSON.stringify(item);
+                if (!values.has(k)) {
+                    values.add(k);
+                    out.push(item);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Whether `path` matches the person's excluded files (`userIgnoreFilters`). */
+    isUserIgnored(path: string): boolean {
+        const filters = this.vault.getConfig('userIgnoreFilters');
+        if (!Array.isArray(filters)) return false;
+        return filters.some(f => {
+            if (typeof f !== 'string') return false;
+            if (f.startsWith('/') && f.endsWith('/') && f.length > 1) {
+                try {
+                    return new RegExp(f.slice(1, -1)).test(path);
+                } catch {
+                    return false;
+                }
+            }
+            return path.startsWith(f);
+        });
+    }
+
+    /** Runs `callback` once the cache is built (now, if it is). */
+    onCleanCache(callback: () => unknown): void {
+        if (this.initialized) callback();
+        else {
+            const ref = this.on('resolved', () => {
+                this.offref(ref);
+                callback();
+            });
+        }
+    }
+
     /** The metadata of the file at `path`. */
     getCache(path: string): CachedMetadata | null {
         return this.caches.get(path) ?? null;

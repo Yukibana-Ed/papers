@@ -5,6 +5,13 @@ import { setIcon, setTooltip } from './icons.ts';
 import type { Plugin } from './plugin.ts';
 
 /** Something with a `disabled` state. */
+/** A stored setting value as control text: strings, numbers and booleans as written, anything else as `fallback`. */
+function shown(value: unknown, fallback: string): string {
+    if (typeof value === 'string') return value;
+    if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+    return fallback;
+}
+
 export class BaseComponent {
     disabled = false;
 
@@ -256,6 +263,16 @@ export class ButtonComponent extends BaseComponent {
         return this;
     }
 
+    setDestructive(): this {
+        this.buttonEl.addClass('mod-destructive');
+        return this;
+    }
+
+    removeDestructive(): this {
+        this.buttonEl.removeClass('mod-destructive');
+        return this;
+    }
+
     setCta(): this {
         this.buttonEl.addClass('mod-cta');
         return this;
@@ -341,10 +358,18 @@ export class SliderComponent extends ValueComponent<number> {
         return this;
     }
 
+    /** How the value is shown beside the slider; an empty string hides it. */
+    setDisplayFormat(format: (value: number) => string): this {
+        this.displayFormat = format;
+        return this;
+    }
+
+    displayFormat: ((value: number) => string) | undefined;
+
     showTooltip(): void {}
 
     getValuePretty(): string {
-        return String(this.getValue());
+        return this.displayFormat ? this.displayFormat(this.getValue()) : String(this.getValue());
     }
 
     getValue(): number {
@@ -390,6 +415,27 @@ export class ColorComponent extends ValueComponent<string> {
         return this.setValue(`#${[rgb.r, rgb.g, rgb.b].map(n => n.toString(16).padStart(2, '0')).join('')}`);
     }
 
+    /** The colour as hue (0-360), saturation and lightness (0-1). */
+    getValueHsl(): { h: number; s: number; l: number } {
+        const { r, g, b } = this.getValueRgb();
+        const [rr, gg, bb] = [r / 255, g / 255, b / 255];
+        const max = Math.max(rr, gg, bb);
+        const min = Math.min(rr, gg, bb);
+        const l = (max + min) / 2;
+        if (max === min) return { h: 0, s: 0, l };
+        const d = max - min;
+        const sat = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+        const h = max === rr ? (gg - bb) / d + (gg < bb ? 6 : 0) : max === gg ? (bb - rr) / d + 2 : (rr - gg) / d + 4;
+        return { h: h * 60, s: sat, l };
+    }
+
+    setValueHsl(hsl: { h: number; s: number; l: number }): this {
+        const k = (n: number) => (n + hsl.h / 30) % 12;
+        const a = hsl.s * Math.min(hsl.l, 1 - hsl.l);
+        const f = (n: number) => Math.round(255 * (hsl.l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))));
+        return this.setValueRgb({ r: f(0), g: f(8), b: f(4) });
+    }
+
     onChange(callback: (value: string) => unknown): this {
         this.changeCallback = callback;
         return this;
@@ -421,6 +467,14 @@ export class ProgressBarComponent extends ValueComponent<number> {
 export class SecretComponent extends AbstractTextComponent<HTMLInputElement> {
     constructor(_app: App, containerEl: HTMLElement) {
         super(containerEl.createEl('input', { type: 'password' }));
+    }
+
+    override setValue(value: string): this {
+        return super.setValue(value);
+    }
+
+    override onChange(callback: (value: string) => unknown): this {
+        return super.onChange(callback);
     }
 }
 
@@ -537,6 +591,24 @@ export class Setting {
         this.components = [];
         return this;
     }
+
+    /** Shows `message` under the setting as an error; null clears it. */
+    setErrorMessage(message: string | null): this {
+        this.settingEl.toggleClass('mod-error', message !== null);
+        let el = this.infoEl.querySelector<HTMLElement>('.setting-item-error');
+        if (message === null) el?.remove();
+        else {
+            el ??= this.infoEl.createDiv('setting-item-error');
+            el.setText(message);
+        }
+        return this;
+    }
+
+    /** Adds a read-only value display (Bases). */
+    addDisplayValue(cb: (el: HTMLElement) => unknown): this {
+        cb(this.controlEl.createDiv('display-value'));
+        return this;
+    }
 }
 
 /** A titled group of settings (Obsidian 1.11). */
@@ -565,7 +637,48 @@ export class SettingGroup {
         cb(new Setting(this.listEl));
         return this;
     }
+
+    /** A search field in the group's header. */
+    addSearch(cb: (component: SearchComponent) => unknown): this {
+        cb(new SearchComponent(this.headerEl.createDiv('setting-item-control')));
+        return this;
+    }
+
+    addExtraButton(cb: (component: ExtraButtonComponent) => unknown): this {
+        cb(new ExtraButtonComponent(this.headerEl.createDiv('setting-item-control')));
+        return this;
+    }
 }
+
+/** One control of a declarative setting (Obsidian 1.13 setting definitions). */
+interface ControlDefinition {
+    type: string;
+    key: string;
+    defaultValue?: unknown;
+    options?: Record<string, string>;
+    placeholder?: string;
+    min?: number;
+    max?: number;
+    step?: number;
+    displayFormat?: (value: number) => string;
+    disabled?: boolean | (() => boolean);
+}
+
+/** A declarative setting or group, as getSettingDefinitions returns them; read loosely, since plugins hand them over. */
+interface DefinitionItem {
+    type?: string;
+    name?: string;
+    desc?: string | DocumentFragment;
+    heading?: string;
+    cls?: string;
+    items?: DefinitionItem[];
+    control?: ControlDefinition;
+    action?: (el: HTMLElement, index: number) => void;
+    render?: (setting: Setting, group: SettingGroup) => unknown;
+    visible?: boolean | (() => boolean);
+}
+
+const isTrue = (v: boolean | (() => boolean) | undefined, fallback: boolean) => (v === undefined ? fallback : typeof v === 'function' ? v() : v);
 
 /** A page of the settings dialog. */
 export abstract class SettingTab {
@@ -574,16 +687,133 @@ export abstract class SettingTab {
     id = '';
     name = '';
     icon = 'lucide-settings';
+    settingItems: unknown[] = [];
 
     constructor(app: App) {
         this.app = app;
         this.containerEl = createDiv('vertical-tab-content');
     }
 
-    abstract display(): void;
+    /** Declarative settings; none unless a subclass overrides it. */
+    getSettingDefinitions(): unknown[] {
+        return [];
+    }
+
+    /** Re-reads the declarative settings into settingItems. */
+    update(): void {
+        this.settingItems = this.getSettingDefinitions();
+    }
+
+    /** A control's value: from the vault's app.json, as Obsidian's own tabs keep theirs. */
+    getControlValue(key: string): unknown {
+        return this.app.vault.getConfig(key);
+    }
+
+    setControlValue(key: string, value: unknown): void | Promise<void> {
+        this.app.vault.setConfig(key, value);
+    }
+
+    /** Re-applies `visible` and `disabled` by drawing the page again. */
+    refreshDomState(): void {
+        this.display();
+    }
+
+    /** Draws the declarative settings; tabs that draw themselves override this. */
+    display(): void {
+        this.containerEl.empty();
+        this.update();
+        const group = new SettingGroup(this.containerEl);
+        this.settingItems.forEach((item, i) => this.renderItem(item as DefinitionItem, group, i));
+    }
 
     hide(): void {
         this.containerEl.empty();
+    }
+
+    private renderItem(item: DefinitionItem, group: SettingGroup, index: number): void {
+        if (!isTrue(item.visible, true)) return;
+        if (item.items && (item.type === 'group' || item.type === 'list' || item.type === 'page')) {
+            const inner = new SettingGroup(this.containerEl);
+            if (item.heading ?? item.name) inner.setHeading(item.heading ?? item.name ?? '');
+            if (item.cls) inner.addClass(item.cls);
+            item.items.forEach((child, i) => this.renderItem(child, inner, i));
+            return;
+        }
+        group.addSetting(setting => {
+            if (item.name) setting.setName(item.name);
+            if (item.desc) setting.setDesc(item.desc);
+            if (item.render) {
+                item.render(setting, group);
+                return;
+            }
+            if (item.action) {
+                item.action(setting.controlEl, index);
+                return;
+            }
+            if (item.control) this.addControl(setting, item.control);
+        });
+    }
+
+    private addControl(setting: Setting, c: ControlDefinition): void {
+        const current = this.getControlValue(c.key) ?? c.defaultValue;
+        const save = (value: unknown) => void Promise.resolve(this.setControlValue(c.key, value)).catch((e: unknown) => console.error(e));
+        const disabled = isTrue(c.disabled, false);
+        switch (c.type) {
+            case 'toggle':
+                setting.addToggle(t =>
+                    t
+                        .setValue(current === true)
+                        .setDisabled(disabled)
+                        .onChange(save),
+                );
+                break;
+            case 'dropdown':
+                setting.addDropdown(d =>
+                    d
+                        .addOptions(c.options ?? {})
+                        .setValue(shown(current, ''))
+                        .setDisabled(disabled)
+                        .onChange(save),
+                );
+                break;
+            case 'textarea':
+                setting.addTextArea(t =>
+                    t
+                        .setPlaceholder(c.placeholder ?? '')
+                        .setValue(shown(current, ''))
+                        .setDisabled(disabled)
+                        .onChange(save),
+                );
+                break;
+            case 'number':
+                setting.addText(t => {
+                    t.inputEl.type = 'number';
+                    t.setValue(shown(current, ''))
+                        .setDisabled(disabled)
+                        .onChange(v => save(Number(v)));
+                });
+                break;
+            case 'slider':
+                setting.addSlider(sl => {
+                    sl.setLimits(c.min ?? 0, c.max ?? 100, c.step ?? 1)
+                        .setValue(Number(current ?? 0))
+                        .setDisabled(disabled)
+                        .onChange(save);
+                    if (c.displayFormat) sl.setDisplayFormat(c.displayFormat);
+                });
+                break;
+            case 'color':
+                setting.addColorPicker(cp => cp.setValue(shown(current, '#000000')).setDisabled(disabled).onChange(save));
+                break;
+            default:
+                setting.addText(t =>
+                    t
+                        .setPlaceholder(c.placeholder ?? '')
+                        .setValue(shown(current, ''))
+                        .setDisabled(disabled)
+                        .onChange(save),
+                );
+        }
     }
 }
 
@@ -596,5 +826,19 @@ export abstract class PluginSettingTab extends SettingTab {
         this.plugin = plugin;
         this.id = plugin.manifest.id;
         this.name = plugin.manifest.name;
+    }
+
+    /** Reads `this.plugin.settings[key]`. */
+    override getControlValue(key: string): unknown {
+        const settings = (this.plugin as unknown as { settings?: Record<string, unknown> }).settings;
+        return settings?.[key];
+    }
+
+    /** Sets `this.plugin.settings[key]` and saves the plugin's data. */
+    override async setControlValue(key: string, value: unknown): Promise<void> {
+        const holder = this.plugin as unknown as { settings?: Record<string, unknown> };
+        holder.settings ??= {};
+        holder.settings[key] = value;
+        await this.plugin.saveData(holder.settings);
     }
 }

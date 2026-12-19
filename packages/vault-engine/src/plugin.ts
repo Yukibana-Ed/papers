@@ -5,6 +5,7 @@ import type { App, Command } from './app.ts';
 import type { EditorSuggest } from './editor.ts';
 import { Component } from './events.ts';
 import { setIcon } from './icons.ts';
+import { requestUrl } from './network.ts';
 import { MarkdownPreviewRenderer, type MarkdownPostProcessor, type MarkdownPostProcessorContext } from './render.ts';
 import type { PluginSettingTab } from './settings.ts';
 import type { ViewCreator } from './workspace.ts';
@@ -46,7 +47,7 @@ export abstract class Plugin extends Component {
 
     /** Adds a status bar item; returns it. */
     addStatusBarItem(): HTMLElement {
-        const el = this.app.statusBar.createDiv('status-bar-item');
+        const el = this.app.statusBar.containerEl.createDiv('status-bar-item');
         el.addClass(`plugin-${this.manifest.id.toLowerCase().replace(/[^_a-z0-9-]/g, '-')}`);
         this.register(() => el.detach());
         return el;
@@ -129,8 +130,8 @@ export abstract class Plugin extends Component {
 
     /** Makes a view a source of hover link previews. */
     registerHoverLinkSource(id: string, info: { display: string; defaultMod: boolean }): void {
-        this.app.hoverLinkSources.set(id, info);
-        this.register(() => this.app.hoverLinkSources.delete(id));
+        this.app.workspace.registerHoverLinkSource(id, info);
+        this.register(() => this.app.workspace.unregisterHoverLinkSource(id));
     }
 
     /** Called when data.json changed outside the plugin. */
@@ -141,6 +142,14 @@ export abstract class Plugin extends Component {
     }
 
     /** The plugin's data.json, or null. */
+    /** Command-line handlers (Obsidian's CLI); the engine has no command line, so this only records nothing. */
+    registerCliHandler(_command: string, _handler: (...args: unknown[]) => unknown): void {}
+
+    /** Bases views; the engine has no Bases, so the view is never shown. */
+    registerBasesView(_viewId: string, _registration: unknown): boolean {
+        return false;
+    }
+
     async loadData(): Promise<unknown> {
         const path = this.dataPath();
         if (!(await this.app.vault.adapter.exists(path))) return null;
@@ -190,6 +199,9 @@ export class Plugins {
     requireModule: ((id: string) => unknown) | undefined;
     runModule: ModuleRunner = evalModule;
 
+    /** Updates found by checkForUpdates; the engine never finds any. */
+    updates: Record<string, unknown> = {};
+
     constructor(app: App) {
         this.app = app;
     }
@@ -204,6 +216,34 @@ export class Plugins {
     }
 
     /** Reads every plugin folder's manifest from the config folder. */
+    /** The folder plugins live in. */
+    getPluginFolder(): string {
+        return `${this.app.vault.configDir}/plugins`;
+    }
+
+    async checkForUpdates(): Promise<void> {}
+
+    /** Writes the enabled list to community-plugins.json. */
+    async requestSaveConfig(): Promise<void> {
+        await this.app.vault.adapter.write(`${this.app.vault.configDir}/community-plugins.json`, JSON.stringify([...this.enabledPlugins]));
+    }
+
+    /** Installs a plugin from a GitHub repository's release (Obsidian's community browser); needs network access through requestUrl. */
+    async installPlugin(repo: string, version: string, manifest: PluginManifest): Promise<void> {
+        const base = `https://github.com/${repo}/releases/download/${version}`;
+        const fetchText = async (name: string) => {
+            return (await requestUrl(`${base}/${name}`)).text;
+        };
+        const main = await fetchText('main.js');
+        let styles: string | undefined;
+        try {
+            styles = await fetchText('styles.css');
+        } catch {
+            styles = undefined;
+        }
+        await this.install(styles === undefined ? { manifest, main } : { manifest, main, styles });
+    }
+
     async loadManifests(): Promise<void> {
         const dir = `${this.app.vault.configDir}/plugins`;
         if (!(await this.app.vault.adapter.exists(dir))) return;

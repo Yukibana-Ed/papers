@@ -53,6 +53,11 @@ export class SecretStorage extends Events {
         this.trigger('changed', id);
     }
 
+    deleteSecret(id: string): void {
+        window.localStorage.removeItem(this.prefix + id);
+        this.trigger('changed', id);
+    }
+
     getSecret(id: string): string | null {
         return window.localStorage.getItem(this.prefix + id);
     }
@@ -188,6 +193,26 @@ export class SettingDialog extends Modal {
     }
 
     /** Opens the dialog on the page of `id`; returns the tab. */
+    /** Settings pages (1.13) open as tabs in the engine. */
+    openPage(page: { rootEl: HTMLElement }): void {
+        this.tabContentContainer.empty();
+        this.tabContentContainer.appendChild(page.rootEl);
+    }
+
+    closePage(): void {
+        if (this.activeTab) this.openTab(this.activeTab);
+    }
+
+    /** Scrolls the open tab to the setting with `id`. */
+    scrollToDefinition(id: string): void {
+        this.tabContentContainer.querySelector(`[data-setting-id="${CSS.escape(id)}"]`)?.scrollIntoView();
+    }
+
+    /** Redraws the list of plugin tabs. */
+    updatePluginSection(): void {
+        if (this.containerEl.isConnected) this.onOpen();
+    }
+
     openTabById(id: string): SettingTab | undefined {
         const tab = [...this.pluginTabs, ...this.settingTabs].find(t => t.id === id);
         if (!this.containerEl.isConnected) {
@@ -401,6 +426,186 @@ export class FileManager {
         await this.trashFile(file);
         return true;
     }
+
+    promptForFileDeletion(file: TFile): Promise<boolean> {
+        return this.promptForDeletion(file);
+    }
+
+    promptForFolderDeletion(folder: TFolder): Promise<boolean> {
+        return this.promptForDeletion(folder);
+    }
+
+    /** Obsidian asks for a new name in place; the engine has no inline rename, so the file keeps its name. */
+    async promptForFileRename(_file: TAbstractFile): Promise<void> {}
+
+    /** Creates `<name>.<extension>` (numbered if taken) in `folder` with `data`. */
+    async createNewFile(folder: TFolder | null, name = 'Untitled', extension = 'md', data = ''): Promise<TFile> {
+        const parent = folder ?? this.getNewFileParent('');
+        return this.app.vault.create(this.app.vault.getAvailablePath(parent.isRoot() ? name : `${parent.path}/${name}`, extension), data);
+    }
+}
+
+/** Command hotkeys: plugin defaults and the person's own (`app.hotkeyManager`). */
+export class HotkeyManager {
+    app: App;
+    defaultKeys: Record<string, Hotkey[]> = {};
+    customKeys: Record<string, Hotkey[]> = {};
+
+    constructor(app: App) {
+        this.app = app;
+    }
+
+    addDefaultHotkeys(id: string, hotkeys: Hotkey[]): void {
+        this.defaultKeys[id] = hotkeys;
+    }
+
+    removeDefaultHotkeys(id: string): void {
+        delete this.defaultKeys[id];
+    }
+
+    getDefaultHotkeys(id: string): Hotkey[] | undefined {
+        return this.defaultKeys[id];
+    }
+
+    getHotkeys(id: string): Hotkey[] | undefined {
+        return this.customKeys[id];
+    }
+
+    setHotkeys(id: string, hotkeys: Hotkey[]): void {
+        this.customKeys[id] = hotkeys;
+    }
+
+    /** The hotkeys that run command `id`: the person's, else the default. */
+    getHotkeysForCommand(id: string): Hotkey[] {
+        return this.customKeys[id] ?? this.defaultKeys[id] ?? this.app.commands.findCommand(id)?.hotkeys ?? [];
+    }
+
+    /** The first hotkey of command `id` as text, e.g. "Ctrl + P"; empty without one. */
+    printHotkeyForCommand(id: string): string {
+        const hk = this.getHotkeysForCommand(id)[0];
+        return hk ? [...hk.modifiers, hk.key.length === 1 ? hk.key.toUpperCase() : hk.key].join(' + ') : '';
+    }
+}
+
+/** CSS snippets and themes (`app.customCss`); the engine reads snippets from `.obsidian/snippets`. */
+/** A property name with its type, as plugins read it from the property type registry. */
+export interface PropertyInfo {
+    name: string;
+    type: string;
+    count?: number;
+}
+
+/** The type a property value suggests, by the kinds the Help names: list, number, checkbox, date, date & time, text. */
+function inferPropertyType(key: string, value: unknown): string {
+    const k = key.toLowerCase();
+    if (k === 'tags' || k === 'aliases') return k;
+    if (Array.isArray(value)) return 'multitext';
+    if (typeof value === 'number') return 'number';
+    if (typeof value === 'boolean') return 'checkbox';
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return 'datetime';
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return 'date';
+    return 'text';
+}
+
+/**
+ * The vault's property types: one type per property name across the vault (Help: Properties). Names are compared
+ * lowercased. A type someone set wins; otherwise the type is read from the first value seen.
+ */
+export class MetadataTypeManager extends Events {
+    /** Types set by name (lowercased). */
+    types: Record<string, PropertyInfo> = {};
+    private readonly app: App;
+
+    constructor(app: App) {
+        super();
+        this.app = app;
+    }
+
+    /** Every property used in the vault's front matter, by lowercased name, with its type and how many notes use it. */
+    getAllProperties(): Record<string, PropertyInfo> {
+        const out: Record<string, PropertyInfo> = {};
+        for (const file of this.app.vault.getMarkdownFiles()) {
+            const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+            if (!fm) continue;
+            for (const [name, value] of Object.entries(fm)) {
+                const key = name.toLowerCase();
+                const known = out[key];
+                if (known) known.count = (known.count ?? 0) + 1;
+                else out[key] = { name, type: this.types[key]?.type ?? inferPropertyType(name, value), count: 1 };
+            }
+        }
+        return out;
+    }
+
+    /** The property `name` (any case) with its type; a property no note uses is `text` unless a type was set. */
+    getPropertyInfo(name: string): PropertyInfo {
+        const key = name.toLowerCase();
+        return this.getAllProperties()[key] ?? this.types[key] ?? { name, type: inferPropertyType(name, undefined) };
+    }
+
+    /** Sets the type of property `name` for the whole vault. */
+    setType(name: string, type: string): void {
+        this.types[name.toLowerCase()] = { name, type };
+        this.trigger('changed', name);
+    }
+}
+
+/** Folded headings and list items per file, as plugins copy them between notes. Kept per vault in local storage. */
+export class FoldManager {
+    private readonly app: App;
+
+    constructor(app: App) {
+        this.app = app;
+    }
+
+    /** The folds saved for `file`, or null. */
+    load(file: TFile): unknown {
+        return this.app.loadLocalStorage(`fold:${file.path}`);
+    }
+
+    /** Saves `info` as the folds of `file`. */
+    save(file: TFile, info: unknown): void {
+        this.app.saveLocalStorage(`fold:${file.path}`, info);
+    }
+}
+
+export class CustomCss {
+    app: App;
+    snippets: string[] = [];
+    enabledSnippets = new Set<string>();
+    theme = '';
+    themes: Record<string, unknown> = {};
+
+    constructor(app: App) {
+        this.app = app;
+    }
+
+    getSnippetsFolder(): string {
+        return `${this.app.vault.configDir}/snippets`;
+    }
+
+    getSnippetPath(name?: string): string {
+        return name ? `${this.getSnippetsFolder()}/${name}.css` : this.getSnippetsFolder();
+    }
+
+    getThemeFolder(): string {
+        return `${this.app.vault.configDir}/themes`;
+    }
+
+    setTheme(theme: string): void {
+        this.theme = theme;
+    }
+
+    setCssEnabledStatus(snippet: string, enabled: boolean): void {
+        if (enabled) this.enabledSnippets.add(snippet);
+        else this.enabledSnippets.delete(snippet);
+    }
+
+    async readSnippets(): Promise<void> {
+        const dir = this.getSnippetsFolder();
+        if (!(await this.app.vault.adapter.exists(dir))) return;
+        this.snippets = (await this.app.vault.adapter.list(dir)).files.filter(f => f.endsWith('.css')).map(f => f.slice(dir.length + 1, -4));
+    }
 }
 
 /** Options of an engine instance. */
@@ -424,13 +629,15 @@ export class App {
     setting: SettingDialog;
     viewRegistry: ViewRegistry;
     secretStorage: SecretStorage;
-    statusBar: HTMLElement;
+    statusBar: { containerEl: HTMLElement };
+    hotkeyManager: HotkeyManager;
     dom: { appContainerEl: HTMLElement; workspaceEl: HTMLElement; statusBarEl: HTMLElement };
-    customCss: { snippets: string[]; enabledSnippets: Set<string>; theme: string; setTheme(theme: string): void; readSnippets(): Promise<void> };
+    customCss: CustomCss;
+    metadataTypeManager: MetadataTypeManager;
+    foldManager: FoldManager;
     isMobile = false;
     appId: string;
     protocolHandlers = new Map<string, (params: Record<string, string>) => unknown>();
-    hoverLinkSources = new Map<string, { display: string; defaultMod: boolean }>();
     title = 'Obsidian';
     private readonly localStorageKey: string;
 
@@ -439,8 +646,9 @@ export class App {
         container.addClass('app-container');
         const main = container.createDiv('horizontal-main-container');
         const workspaceEl = main.createDiv('workspace');
-        this.statusBar = container.createDiv('status-bar');
-        this.dom = { appContainerEl: container, workspaceEl, statusBarEl: this.statusBar };
+        const statusBarEl = container.createDiv('status-bar');
+        this.statusBar = { containerEl: statusBarEl };
+        this.dom = { appContainerEl: container, workspaceEl, statusBarEl };
         this.vault = new Vault(options.adapter);
         this.appId = options.adapter.getName();
         this.localStorageKey = `vault-engine:${this.appId}:`;
@@ -457,7 +665,10 @@ export class App {
         this.plugins = new Plugins(this);
         this.setting = new SettingDialog(this);
         this.secretStorage = new SecretStorage(`${this.localStorageKey}secret:`);
-        this.customCss = { snippets: [], enabledSnippets: new Set(), theme: '', setTheme: () => undefined, readSnippets: () => Promise.resolve() };
+        this.customCss = new CustomCss(this);
+        this.hotkeyManager = new HotkeyManager(this);
+        this.metadataTypeManager = new MetadataTypeManager(this);
+        this.foldManager = new FoldManager(this);
         this.vault.on('rename', (file: TAbstractFile) => this.workspace.onFileRename(file));
     }
 
@@ -476,6 +687,11 @@ export class App {
     saveLocalStorage(key: string, data: unknown): void {
         if (data === null || data === undefined) window.localStorage.removeItem(this.localStorageKey + key);
         else window.localStorage.setItem(this.localStorageKey + key, JSON.stringify(data));
+    }
+
+    /** Whether the dark colour scheme is on. */
+    isDarkMode(): boolean {
+        return document.body.hasClass('theme-dark');
     }
 
     /** The colour scheme: 'obsidian' (dark) or 'moonstone' (light). */
