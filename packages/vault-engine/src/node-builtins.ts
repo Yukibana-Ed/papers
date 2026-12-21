@@ -117,7 +117,7 @@ export interface PathModule {
     posix: PathModule;
 }
 
-const pathModule = {
+const pathModule: PathModule = {
     sep: '/',
     delimiter: ':',
     normalize,
@@ -131,8 +131,10 @@ const pathModule = {
     parse,
     format,
     toNamespacedPath: (p: string) => p,
-} as PathModule;
-pathModule.posix = pathModule;
+    get posix() {
+        return pathModule;
+    },
+};
 
 /** Node's built-in module names (Node 24's `builtinModules`) and Electron, whose modules are empty here. */
 const EMPTY_BUILTINS = new Set([

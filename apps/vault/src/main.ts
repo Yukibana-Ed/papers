@@ -5,7 +5,18 @@ import '@yukibana/design/tokens.css';
 import '@yukibana/papers-vault-engine/styles.css';
 import './app.css';
 
-import { createEngine, FILE_DRAG_TYPE, ItemView, Keymap, MemoryAdapter, Notice, type App, type PluginManifest, type WorkspaceLeaf } from '@yukibana/papers-vault-engine';
+import {
+    createEngine,
+    FILE_DRAG_TYPE,
+    ItemView,
+    Keymap,
+    MemoryAdapter,
+    Notice,
+    readManifest,
+    type App,
+    type PluginManifest,
+    type WorkspaceLeaf,
+} from '@yukibana/papers-vault-engine';
 
 import { DEMO_VAULT } from './demo.ts';
 import { openStoredVault } from './storage.ts';
@@ -81,23 +92,6 @@ function notify(message: string): Notice {
     return new Notice(message);
 }
 
-/** The manifest in `json`, or null without a string id and name. */
-function readManifest(json: unknown): PluginManifest | null {
-    if (typeof json !== 'object' || json === null) return null;
-    const m: Record<string, unknown> = { ...json };
-    const str = (key: string) => (typeof m[key] === 'string' ? m[key] : '');
-    if (!str('id') || !str('name')) return null;
-    return {
-        id: str('id'),
-        name: str('name'),
-        version: str('version'),
-        minAppVersion: str('minAppVersion'),
-        description: str('description'),
-        author: str('author'),
-        isDesktopOnly: m['isDesktopOnly'] === true,
-    };
-}
-
 async function installFromFolder(app: App): Promise<void> {
     if (!(await app.plugins.askTrust())) return;
     const files = await pickFolder();
@@ -115,7 +109,7 @@ async function installFromFolder(app: App): Promise<void> {
         manifest = null;
     }
     if (!manifest || !code) {
-        notify('The folder needs manifest.json (with id and name) and main.js.');
+        notify('The folder needs manifest.json (with id, name and version) and main.js.');
         return;
     }
     const styles = text('styles.css');

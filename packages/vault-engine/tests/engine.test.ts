@@ -1,9 +1,13 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest';
+import typings from 'obsidian/package.json' with { type: 'json' };
+import { afterEach, describe, expect, it } from 'vitest';
 
-import { createEngine, MemoryAdapter } from '../src/index.ts';
+import { createEngine, MemoryAdapter, stopEngine } from '../src/index.ts';
+import { apiVersion } from '../src/api.ts';
 import { MarkdownRenderer } from '../src/render.ts';
 import { Component } from '../src/events.ts';
+
+afterEach(stopEngine);
 
 const pluginCode = `
 const { Plugin, PluginSettingTab, Setting, Notice } = require('obsidian');
@@ -45,6 +49,10 @@ function vault(): MemoryAdapter {
 }
 
 describe('engine', () => {
+    it('answers as the Obsidian version of the typings it implements', () => {
+        expect(typings.version).toBe(apiVersion);
+    });
+
     it('loads a vault and a plugin, and runs its command, code block and settings', async () => {
         const containerEl = document.createElement('div');
         document.body.appendChild(containerEl);
@@ -70,5 +78,21 @@ describe('engine', () => {
         app.setting.open();
         app.setting.openTabById('hello');
         expect(document.querySelector('.setting-item-name')?.textContent).toBe('Greeting');
+    });
+
+    it('runs one engine per window; a stopped one saves what was typed and leaves nothing running', async () => {
+        const containerEl = document.body.createDiv();
+        const adapter = vault();
+        const app = await createEngine({ adapter, containerEl, openPath: 'Beta.md', trustPlugins: true, restoreLayout: false });
+        await expect(createEngine({ adapter: vault(), containerEl: document.body.createDiv() })).rejects.toThrow('already runs');
+        const plugin = app.plugins.getPlugin('hello');
+        app.workspace.activeEditor?.editor?.replaceRange('typed ', { line: 0, ch: 0 });
+        await stopEngine();
+        expect(await adapter.read('Beta.md')).toMatch(/^typed # Beta/);
+        expect(plugin?._loaded).toBe(false);
+        expect(containerEl.childElementCount).toBe(0);
+        expect(window.app).toBeUndefined();
+        const next = await createEngine({ adapter, containerEl, trustPlugins: true });
+        expect(next.plugins.getPlugin('hello')).toBeTruthy();
     });
 });

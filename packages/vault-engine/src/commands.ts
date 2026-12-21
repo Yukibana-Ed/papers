@@ -9,7 +9,8 @@ import { isMac, printHotkey, type Hotkey, type Modifier } from './hotkeys.ts';
 import { renderResults } from './search.ts';
 import { FuzzySuggestModal, Keymap, type FuzzyMatch } from './ui.ts';
 import type { TFile } from './vault.ts';
-import { MarkdownView, TextFileView, WorkspaceLeaf, WorkspaceTabs } from './workspace.ts';
+import { MarkdownView, TextFileView } from './views.ts';
+import { WorkspaceLeaf, WorkspaceTabs } from './workspace.ts';
 
 /** Every command that can run now, with its hotkeys beside its name. */
 export class CommandPalette extends FuzzySuggestModal<Command> {

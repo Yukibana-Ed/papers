@@ -1,8 +1,11 @@
 // Settings: the Setting row builder, its components, and the setting tabs plugins add.
 
+import moment from 'moment';
+
 import type { App } from './app.ts';
 import { setIcon, setTooltip } from './icons.ts';
 import type { Plugin } from './plugin.ts';
+import { isRecord } from './util.ts';
 
 /** Something with a `disabled` state. */
 /** A stored setting value as control text: strings, numbers and booleans as written, anything else as `fallback`. */
@@ -26,8 +29,21 @@ export class BaseComponent {
     }
 }
 
-/** A component with a value. */
+/** A component with a value, and a callback for when the user changes it. */
 export abstract class ValueComponent<T> extends BaseComponent {
+    private changeCallback: ((value: T) => unknown) | undefined;
+
+    /** Calls `callback` with the new value each time the user changes it; a rejection is logged. */
+    onChange(callback: (value: T) => unknown): this {
+        this.changeCallback = callback;
+        return this;
+    }
+
+    /** Tells the onChange callback the current value. */
+    protected changed(): void {
+        void Promise.resolve(this.changeCallback?.(this.getValue())).catch((e: unknown) => console.error(e));
+    }
+
     registerOptionListener(listeners: Record<string, (value?: T) => T>, key: string): this {
         listeners[key] = (value?: T) => {
             if (value !== undefined) this.setValue(value);
@@ -43,7 +59,6 @@ export abstract class ValueComponent<T> extends BaseComponent {
 /** A text input. */
 export abstract class AbstractTextComponent<E extends HTMLInputElement | HTMLTextAreaElement> extends ValueComponent<string> {
     inputEl: E;
-    private changeCallback: ((value: string) => unknown) | undefined;
 
     constructor(inputEl: E) {
         super();
@@ -72,12 +87,7 @@ export abstract class AbstractTextComponent<E extends HTMLInputElement | HTMLTex
     }
 
     onChanged(): void {
-        void Promise.resolve(this.changeCallback?.(this.getValue())).catch((e: unknown) => console.error(e));
-    }
-
-    onChange(callback: (value: string) => unknown): this {
-        this.changeCallback = callback;
-        return this;
+        this.changed();
     }
 }
 
@@ -154,15 +164,13 @@ export class MomentFormatComponent extends TextComponent {
     }
 
     updateSample(): void {
-        const m = (window as unknown as { moment?: () => { format(f: string): string } }).moment;
-        if (this.sampleEl && m) this.sampleEl.setText(m().format(this.getValue() || this.defaultFormat));
+        this.sampleEl?.setText(moment().format(this.getValue() || this.defaultFormat));
     }
 }
 
 export class ToggleComponent extends ValueComponent<boolean> {
     toggleEl: HTMLElement;
     private value = false;
-    private changeCallback: ((value: boolean) => unknown) | undefined;
 
     constructor(containerEl: HTMLElement) {
         super();
@@ -192,12 +200,7 @@ export class ToggleComponent extends ValueComponent<boolean> {
         e?.preventDefault();
         if (this.disabled) return;
         this.setValue(!this.value);
-        void Promise.resolve(this.changeCallback?.(this.value)).catch((err: unknown) => console.error(err));
-    }
-
-    onChange(callback: (value: boolean) => unknown): this {
-        this.changeCallback = callback;
-        return this;
+        this.changed();
     }
 
     override setDisabled(disabled: boolean): this {
@@ -209,12 +212,11 @@ export class ToggleComponent extends ValueComponent<boolean> {
 
 export class DropdownComponent extends ValueComponent<string> {
     selectEl: HTMLSelectElement;
-    private changeCallback: ((value: string) => unknown) | undefined;
 
     constructor(containerEl: HTMLElement) {
         super();
         this.selectEl = containerEl.createEl('select', 'dropdown');
-        this.selectEl.addEventListener('change', () => void Promise.resolve(this.changeCallback?.(this.selectEl.value)).catch((e: unknown) => console.error(e)));
+        this.selectEl.addEventListener('change', () => this.changed());
     }
 
     addOption(value: string, display: string): this {
@@ -233,11 +235,6 @@ export class DropdownComponent extends ValueComponent<string> {
 
     setValue(value: string): this {
         this.selectEl.value = value;
-        return this;
-    }
-
-    onChange(callback: (value: string) => unknown): this {
-        this.changeCallback = callback;
         return this;
     }
 
@@ -347,12 +344,11 @@ export class ExtraButtonComponent extends BaseComponent {
 
 export class SliderComponent extends ValueComponent<number> {
     sliderEl: HTMLInputElement;
-    private changeCallback: ((value: number) => unknown) | undefined;
 
     constructor(containerEl: HTMLElement) {
         super();
         this.sliderEl = containerEl.createEl('input', { type: 'range', cls: 'slider' });
-        this.sliderEl.addEventListener('input', () => void Promise.resolve(this.changeCallback?.(this.getValue())).catch((e: unknown) => console.error(e)));
+        this.sliderEl.addEventListener('input', () => this.changed());
     }
 
     setLimits(min: number | null, max: number | null, step: number | 'any'): this {
@@ -392,21 +388,15 @@ export class SliderComponent extends ValueComponent<number> {
         this.sliderEl.value = String(value);
         return this;
     }
-
-    onChange(callback: (value: number) => unknown): this {
-        this.changeCallback = callback;
-        return this;
-    }
 }
 
 export class ColorComponent extends ValueComponent<string> {
     colorPickerEl: HTMLInputElement;
-    private changeCallback: ((value: string) => unknown) | undefined;
 
     constructor(containerEl: HTMLElement) {
         super();
         this.colorPickerEl = containerEl.createEl('input', { type: 'color' });
-        this.colorPickerEl.addEventListener('change', () => void Promise.resolve(this.changeCallback?.(this.getValue())).catch((e: unknown) => console.error(e)));
+        this.colorPickerEl.addEventListener('change', () => this.changed());
     }
 
     getValue(): string {
@@ -447,11 +437,6 @@ export class ColorComponent extends ValueComponent<string> {
         const f = (n: number) => Math.round(255 * (hsl.l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1))));
         return this.setValueRgb({ r: f(0), g: f(8), b: f(4) });
     }
-
-    onChange(callback: (value: string) => unknown): this {
-        this.changeCallback = callback;
-        return this;
-    }
 }
 
 export class ProgressBarComponent extends ValueComponent<number> {
@@ -479,14 +464,6 @@ export class ProgressBarComponent extends ValueComponent<number> {
 export class SecretComponent extends AbstractTextComponent<HTMLInputElement> {
     constructor(_app: App, containerEl: HTMLElement) {
         super(containerEl.createEl('input', { type: 'password' }));
-    }
-
-    override setValue(value: string): this {
-        return super.setValue(value);
-    }
-
-    override onChange(callback: (value: string) => unknown): this {
-        return super.onChange(callback);
     }
 }
 
@@ -736,6 +713,7 @@ export abstract class SettingTab {
         this.containerEl.empty();
         this.update();
         const group = new SettingGroup(this.containerEl);
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Plugins' declarative settings; renderItem reads each field by its type.
         this.settingItems.forEach((item, i) => this.renderItem(item as DefinitionItem, group, i));
     }
 
@@ -850,15 +828,49 @@ export abstract class PluginSettingTab extends SettingTab {
 
     /** Reads `this.plugin.settings[key]`. */
     override getControlValue(key: string): unknown {
-        const settings = (this.plugin as unknown as { settings?: Record<string, unknown> }).settings;
-        return settings?.[key];
+        const settings: unknown = Reflect.get(this.plugin, 'settings');
+        return isRecord(settings) ? settings[key] : undefined;
     }
 
     /** Sets `this.plugin.settings[key]` and saves the plugin's data. */
     override async setControlValue(key: string, value: unknown): Promise<void> {
-        const holder = this.plugin as unknown as { settings?: Record<string, unknown> };
-        holder.settings ??= {};
-        holder.settings[key] = value;
-        await this.plugin.saveData(holder.settings);
+        const current: unknown = Reflect.get(this.plugin, 'settings');
+        const settings: Record<string, unknown> = isRecord(current) ? current : {};
+        settings[key] = value;
+        Reflect.set(this.plugin, 'settings', settings);
+        await this.plugin.saveData(settings);
+    }
+}
+
+/** A button that asks for a second click before it acts. */
+export class ConfirmationButton extends ButtonComponent {
+    private armed = false;
+
+    setInitialFocus(): this {
+        this.buttonEl.focus();
+        return this;
+    }
+
+    setSecondary(): this {
+        this.buttonEl.addClass('mod-secondary');
+        return this;
+    }
+
+    setCancel(): this {
+        this.buttonEl.addClass('mod-cancel');
+        return this;
+    }
+
+    override onClick(handler: (evt: MouseEvent) => unknown): this {
+        return super.onClick(evt => {
+            if (!this.armed) {
+                this.armed = true;
+                this.buttonEl.addClass('mod-warning');
+                return;
+            }
+            this.armed = false;
+            this.buttonEl.removeClass('mod-warning');
+            handler(evt);
+        });
     }
 }

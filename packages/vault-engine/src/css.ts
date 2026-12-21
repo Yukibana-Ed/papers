@@ -6,7 +6,7 @@
 
 import type { App } from './app.ts';
 import { requestUrl } from './network.ts';
-import { isFolderName } from './util.ts';
+import { isFolderName, isRecord, isRepoName } from './util.ts';
 
 /** A theme's manifest.json. */
 export interface ThemeManifest {
@@ -15,6 +15,12 @@ export interface ThemeManifest {
     minAppVersion?: string;
     author?: string;
     authorUrl?: string;
+}
+
+/** The theme manifest `data` describes, or null when it has no string name and version. Other fields are kept as given. */
+function readThemeManifest(data: unknown): ThemeManifest | null {
+    if (!isRecord(data) || typeof data['name'] !== 'string' || typeof data['version'] !== 'string') return null;
+    return { ...data, name: data['name'], version: data['version'] };
 }
 
 /** Obsidian's public list of community themes (obsidianmd/obsidian-releases). */
@@ -50,6 +56,14 @@ export class CustomCss {
         this.themeEl.id = 'css-theme';
     }
 
+    /** Takes the theme's and the snippets' styles off the page (when the engine stops). */
+    removeStyles(): void {
+        this.snippetGeneration++;
+        this.themeEl.remove();
+        for (const el of this.snippetEls.values()) el.remove();
+        this.snippetEls.clear();
+    }
+
     getSnippetsFolder(): string {
         return `${this.app.vault.configDir}/snippets`;
     }
@@ -78,7 +92,8 @@ export class CustomCss {
         const adapter = this.app.vault.adapter;
         if (await adapter.exists(this.appearancePath)) {
             try {
-                this.appearance = JSON.parse(await adapter.read(this.appearancePath)) as Appearance;
+                const appearance: unknown = JSON.parse(await adapter.read(this.appearancePath));
+                if (isRecord(appearance)) this.appearance = appearance;
             } catch (e) {
                 console.error(e);
             }
@@ -102,9 +117,10 @@ export class CustomCss {
         for (const folder of (await adapter.list(dir)).folders) {
             const name = folder.slice(dir.length + 1);
             try {
-                const manifest = (await adapter.exists(`${folder}/manifest.json`))
-                    ? (JSON.parse(await adapter.read(`${folder}/manifest.json`)) as ThemeManifest)
-                    : { name, version: '' };
+                const manifest = ((await adapter.exists(`${folder}/manifest.json`)) ? readThemeManifest(JSON.parse(await adapter.read(`${folder}/manifest.json`))) : null) ?? {
+                    name,
+                    version: '',
+                };
                 if (await adapter.exists(`${folder}/theme.css`)) this.themes[name] = { ...manifest, name };
             } catch (e) {
                 console.error(e);
@@ -142,7 +158,7 @@ export class CustomCss {
 
     /** Writes `manifest` and `css` as installed theme `manifest.name`. Requires: the name is a folder name (see isFolderName); throws otherwise. */
     async installTheme(manifest: ThemeManifest, css: string): Promise<void> {
-        if (typeof manifest.name !== 'string' || !isFolderName(manifest.name)) throw new Error(`Not a theme name: ${manifest.name}`);
+        if (!isFolderName(manifest.name)) throw new Error(`Not a theme name: ${manifest.name}`);
         const adapter = this.app.vault.adapter;
         const dir = this.getThemePath(manifest.name);
         if (!(await adapter.exists(this.getThemeFolder()))) await adapter.mkdir(this.getThemeFolder());
@@ -159,7 +175,8 @@ export class CustomCss {
      */
     async downloadTheme(repo: string): Promise<ThemeManifest> {
         const fetchPair = async (base: string) => {
-            const manifest = (await requestUrl(`${base}/manifest.json`)).json as ThemeManifest;
+            const manifest = readThemeManifest(await requestUrl(`${base}/manifest.json`).json);
+            if (!manifest) throw new Error(`${base}/manifest.json has no name and version`);
             const css = (await requestUrl(`${base}/theme.css`)).text;
             return { manifest, css };
         };
@@ -179,11 +196,14 @@ export class CustomCss {
      */
     async resolveThemeRepo(query: string): Promise<string> {
         const trimmed = query.trim();
-        if (/^[\w.-]+\/[\w.-]+$/.test(trimmed)) return trimmed;
-        const list = (await requestUrl(THEME_LIST)).json as { name: string; repo: string }[];
-        const found = list.find(t => t.name.toLowerCase() === trimmed.toLowerCase());
-        if (!found) throw new Error(`No community theme is named ${trimmed}`);
-        return found.repo;
+        if (isRepoName(trimmed)) return trimmed;
+        const list: unknown = await requestUrl(THEME_LIST).json;
+        const found = Array.isArray(list)
+            ? list.find((t: unknown) => isRecord(t) && typeof t['name'] === 'string' && t['name'].toLowerCase() === trimmed.toLowerCase())
+            : undefined;
+        const repo: unknown = isRecord(found) ? found['repo'] : undefined;
+        if (typeof repo !== 'string' || !isRepoName(repo)) throw new Error(`No community theme is named ${trimmed}`);
+        return repo;
     }
 
     /** Removes installed theme `name`; the default look returns if it was chosen. */

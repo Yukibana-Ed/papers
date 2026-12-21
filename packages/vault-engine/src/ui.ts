@@ -146,11 +146,7 @@ export class Notice {
         el.addEventListener('click', () => el.detach());
         const ms = duration ?? 5000;
         if (ms > 0) window.setTimeout(() => el.detach(), ms);
-        Notice.shown.push(typeof message === 'string' ? message : (message.textContent ?? ''));
     }
-
-    /** Every notice message shown since the engine started, for tests. */
-    static shown: string[] = [];
 
     /** Replaces the message. */
     setMessage(message: string | DocumentFragment): this {
@@ -196,12 +192,12 @@ export class Modal {
         this.containerEl.addEventListener('keydown', e => this.keepFocusInside(e));
     }
 
-    /** Shows the dialog, takes the keyboard (so typing no longer reaches the note behind it) and calls onOpen. */
+    /** Shows the dialog, takes the keyboard (so typing no longer reaches the note behind it) and calls onOpen; does nothing when it is open. */
     open(): void {
+        if (this.containerEl.isConnected) return;
         this.focusBefore = document.activeElement;
         document.body.appendChild(this.containerEl);
         this.app.keymap.pushScope(this.scope);
-        Modal.open.push(this);
         void Promise.resolve(this.onOpen()).catch((e: unknown) => console.error(e));
         if (!this.modalEl.contains(document.activeElement)) this.modalEl.focus();
     }
@@ -236,7 +232,6 @@ export class Modal {
         if (!this.containerEl.isConnected) return;
         this.app.keymap.popScope(this.scope);
         this.containerEl.detach();
-        Modal.open.remove(this);
         if (this.shouldRestoreSelection && this.focusBefore instanceof HTMLElement && this.focusBefore.isConnected) this.focusBefore.focus();
         this.focusBefore = null;
         void Promise.resolve(this.onClose()).catch((e: unknown) => console.error(e));
@@ -268,9 +263,6 @@ export class Modal {
         this.closeCallback = callback;
         return this;
     }
-
-    /** The open modals, innermost last, for tests. */
-    static open: Modal[] = [];
 }
 
 /** Keeps one item of a list selected and renders the list. */
@@ -320,7 +312,7 @@ class SuggestionList<T> {
         this.setSelectedItem(this.selectedItem + 1);
     }
 
-    useSelectedItem(evt: KeyboardEvent): boolean {
+    useSelectedItem(evt: MouseEvent | KeyboardEvent): boolean {
         const v = this.values[this.selectedItem];
         if (v === undefined) return false;
         this.owner.selectSuggestion(v, evt);
@@ -364,7 +356,7 @@ export abstract class SuggestModal<T> extends Modal {
 
     /** Chooses the highlighted suggestion, as Enter does. */
     selectActiveSuggestion(evt: MouseEvent | KeyboardEvent): void {
-        this.chooser.useSelectedItem(evt as KeyboardEvent);
+        this.chooser.useSelectedItem(evt);
     }
 
     override open(): void {
@@ -694,11 +686,10 @@ export class Menu extends Component {
         this.dom.setCssStyles({ position: 'fixed', left: `${position.x}px`, top: `${position.y}px` });
         this.load();
         const away = (e: MouseEvent): void => {
-            if (!this.dom.contains(e.target as Node)) this.hide();
+            if (!(e.target instanceof Node && this.dom.contains(e.target))) this.hide();
         };
         window.setTimeout(() => document.addEventListener('mousedown', away), 0);
         this.register(() => document.removeEventListener('mousedown', away));
-        Menu.lastShown = this;
         return this;
     }
 
@@ -735,9 +726,6 @@ export class Menu extends Component {
         m.showAtMouseEvent = () => show(evt);
         return m;
     }
-
-    /** The last menu shown, for tests. */
-    static lastShown: Menu | null = null;
 }
 
 /** A hover preview container. */
@@ -752,5 +740,41 @@ export class HoverPopover extends Component {
         this.parent = parent;
         this.targetEl = targetEl;
         this.hoverEl = createDiv('popover hover-popover');
+    }
+}
+
+/** A modal with a button row, for confirmations. */
+export class ConfirmationModal extends Modal {
+    buttonContainerEl: HTMLElement;
+
+    constructor(app: App) {
+        super(app);
+        this.buttonContainerEl = this.modalEl.createDiv('modal-button-container');
+    }
+
+    /** Adds a button that runs `callback`; returns the modal. */
+    addButton(cls: string, text: string, callback: (evt: MouseEvent) => unknown): this {
+        this.buttonContainerEl.createEl('button', { cls, text }).addEventListener('click', evt => {
+            callback(evt);
+        });
+        return this;
+    }
+
+    addClass(cls: string): this {
+        this.modalEl.addClass(cls);
+        return this;
+    }
+
+    /** Adds a checkbox with `label` before the buttons; `callback` gets its state on change. */
+    addCheckbox(label: string, callback: (checked: boolean) => unknown): this {
+        const row = this.contentEl.createEl('label', { cls: 'mod-checkbox' });
+        const box = row.createEl('input', { type: 'checkbox' });
+        row.appendText(` ${label}`);
+        box.addEventListener('change', () => callback(box.checked));
+        return this;
+    }
+
+    addCancelButton(): this {
+        return this.addButton('', 'Cancel', () => this.close());
     }
 }

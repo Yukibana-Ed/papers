@@ -52,6 +52,7 @@ const setView = StateEffect.define<EditorView>();
 
 /** The file and editor an editor state belongs to. */
 export const editorInfoField = StateField.define<MarkdownFileInfo>({
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Set by createEditorView before any extension reads it.
     create: () => ({ app: null as unknown as App, file: null }),
     update: (value, tr) => {
         for (const e of tr.effects) if (e.is(setInfo)) return e.value;
@@ -64,6 +65,7 @@ export const editorViewField = editorInfoField;
 
 /** The EditorView an editor state is shown in. */
 export const editorEditorField = StateField.define<EditorView>({
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Set by createEditorView before any extension reads it.
     create: () => null as unknown as EditorView,
     update: (value, tr) => {
         for (const e of tr.effects) if (e.is(setView)) return e.value;

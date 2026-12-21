@@ -2,11 +2,13 @@
 // What a vault folder, a link or a path can make the engine do before anyone trusts it (the security review of
 // 2026-12-21): a vault's plugins wait for this browser's yes, editor clicks open only web and mail links, and no path
 // leaves the vault. Rendering attacks are in browser/security.spec.ts, since the sanitizer needs a real browser.
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { linkAt } from '../src/editor.ts';
-import { createEngine, MemoryAdapter } from '../src/index.ts';
+import { createEngine, MemoryAdapter, stopEngine } from '../src/index.ts';
 import { resolveRelative } from '../src/util.ts';
+
+afterEach(stopEngine);
 
 const PLUGIN = `module.exports = class extends require('obsidian').Plugin { onload() { window.ranPlugin = (window.ranPlugin || 0) + 1; } };`;
 
@@ -60,6 +62,7 @@ describe('restricted mode', () => {
         await vi.waitFor(() => expect(app.plugins.getPlugin('runs')).toBeTruthy());
         expect(prompt()).toBeNull();
 
+        await stopEngine();
         const again = await start(vault('restricted-yes'));
         expect(again.plugins.getPlugin('runs')).toBeTruthy();
         await Promise.resolve();
@@ -86,6 +89,7 @@ describe('restricted mode', () => {
         expect(app.plugins.getPlugin('runs')).toBeNull();
         expect(app.plugins.isEnabled()).toBe(false);
 
+        await stopEngine();
         await start(vault('restricted-no'));
         await vi.waitFor(() => expect(prompt()).toBeTruthy());
         document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

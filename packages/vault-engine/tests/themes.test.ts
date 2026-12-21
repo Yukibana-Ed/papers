@@ -1,7 +1,9 @@
 // @vitest-environment happy-dom
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
-import { createEngine, MemoryAdapter } from '../src/index.ts';
+import { createEngine, MemoryAdapter, stopEngine } from '../src/index.ts';
+
+afterEach(stopEngine);
 
 const THEME = '/* @settings\nname: Sample\nid: sample\nsettings: []\n*/\nbody { --background-primary: rgb(1, 2, 3); }';
 

@@ -9,15 +9,16 @@ import { EmbedRegistry } from './embed.ts';
 import { Component, Events } from './events.ts';
 import { setIcon } from './icons.ts';
 import { MetadataCache } from './metadata.ts';
-import { Plugins } from './plugin.ts';
+import { Plugins, type ModuleRunner } from './plugin.ts';
 import type { SettingTab } from './settings.ts';
 import { HotkeyManager, type Hotkey } from './hotkeys.ts';
 import { HotkeysTab } from './hotkeys-tab.ts';
 import { registerCoreCommands } from './commands.ts';
 import { Keymap, Modal, Scope } from './ui.ts';
-import { normalizePath, parseYaml, stringifyYaml, getFrontMatterInfo, parseLinktext } from './util.ts';
+import { normalizePath, parseYaml, stringifyYaml, getFrontMatterInfo, parseLinktext, isRecord } from './util.ts';
 import { TFile, TFolder, Vault, type TAbstractFile } from './vault.ts';
-import { MarkdownView, Workspace, type ViewCreator } from './workspace.ts';
+import { MarkdownView } from './views.ts';
+import { Workspace, type ViewCreator } from './workspace.ts';
 
 import type { ReferenceCache } from 'obsidian';
 
@@ -404,12 +405,8 @@ export class FileManager {
     }
 
     /** A new note in `folder` (the vault's default when null), named `name` or "Untitled", numbered to be unique. */
-    async createNewMarkdownFile(folder: TFolder | null, name = 'Untitled', content = ''): Promise<TFile> {
-        const parent = folder ?? this.getNewFileParent('');
-        const base = parent.isRoot() ? '' : `${parent.path}/`;
-        let path = `${base}${name}.md`;
-        for (let i = 1; this.app.vault.getAbstractFileByPath(path); i++) path = `${base}${name} ${i}.md`;
-        return this.app.vault.create(path, content);
+    createNewMarkdownFile(folder: TFolder | null, name = 'Untitled', content = ''): Promise<TFile> {
+        return this.createNewFile(folder, name, 'md', content);
     }
 
     /**
@@ -470,13 +467,15 @@ export class FileManager {
         return `${embed}[[${linktext}${subpath}${alias ? `|${alias}` : ''}]]`;
     }
 
-    /** Reads the front matter of `file`, lets `fn` change it in place, writes it back. */
+    /** Reads the front matter of `file`, lets `fn` change it in place, writes it back. Rejects, writing nothing, when the front matter is YAML but not a map. */
     async processFrontMatter(file: TFile, fn: (frontmatter: Record<string, unknown>) => void, options?: { ctime?: number; mtime?: number }): Promise<void> {
         await this.app.vault.process(
             file,
             text => {
                 const info = getFrontMatterInfo(text);
-                const data = (info.exists ? (parseYaml(info.frontmatter) as Record<string, unknown> | null) : null) ?? {};
+                const parsed: unknown = info.exists ? parseYaml(info.frontmatter) : null;
+                if (parsed !== null && !isRecord(parsed)) throw new Error(`The front matter of ${file.path} is not a list of properties.`);
+                const data = parsed ?? {};
                 fn(data);
                 const yaml = Object.keys(data).length > 0 ? stringifyYaml(data) : '';
                 const body = info.exists ? text.slice(info.contentStart) : text;
@@ -486,22 +485,11 @@ export class FileManager {
         );
     }
 
-    /** A free path for a new attachment named `filename`, beside the vault's attachment setting. */
-    async getAvailablePathForAttachment(filename: string, sourcePath?: string): Promise<string> {
-        const setting = configString(this.app.vault.getConfig('attachmentFolderPath'), '/');
-        let folder = setting === '/' ? '' : setting;
-        if (setting.startsWith('./')) {
-            const parent = sourcePath ? this.app.vault.getAbstractFileByPath(sourcePath)?.parent : null;
-            folder = normalizePath(`${parent && !parent.isRoot() ? parent.path : ''}/${setting.slice(2)}`);
-            if (folder === '/') folder = '';
-        }
+    /** A free path for a new attachment named `filename`, where the vault's attachment setting puts it for the note at `sourcePath`. */
+    getAvailablePathForAttachment(filename: string, sourcePath?: string): Promise<string> {
         const dot = filename.lastIndexOf('.');
-        const base = dot > 0 ? filename.slice(0, dot) : filename;
-        const ext = dot > 0 ? filename.slice(dot) : '';
-        const prefix = folder ? `${folder}/` : '';
-        let path = `${prefix}${base}${ext}`;
-        for (let i = 1; await this.app.vault.adapter.exists(path); i++) path = `${prefix}${base} ${i}${ext}`;
-        return path;
+        const source = sourcePath === undefined ? null : this.app.vault.getFileByPath(sourcePath);
+        return this.app.vault.getAvailablePathForAttachments(dot > 0 ? filename.slice(0, dot) : filename, dot > 0 ? filename.slice(dot + 1) : '', source);
     }
 
     /** Moves `file` to the trash the vault's settings name. */
@@ -734,6 +722,10 @@ export class FoldManager {
 export interface AppOptions {
     adapter: DataAdapter;
     containerEl: HTMLElement;
+    /** The module table plugins `require` from. */
+    requireModule: (id: string) => unknown;
+    /** How plugin code runs; defaults to indirect eval, as in Obsidian. */
+    runModule?: ModuleRunner;
 }
 
 /** Obsidian's App. */
@@ -786,7 +778,7 @@ export class App {
         this.hotkeyManager = new HotkeyManager(this);
         this.commands = new Commands(this);
         this.internalPlugins = new InternalPlugins(this);
-        this.plugins = new Plugins(this);
+        this.plugins = new Plugins(this, options.requireModule, options.runModule);
         this.setting = new SettingDialog(this);
         this.setting.settingTabs.push(new AppearanceTab(this), new HotkeysTab(this));
         this.secretStorage = new SecretStorage(`${this.localStorageKey}secret:`);

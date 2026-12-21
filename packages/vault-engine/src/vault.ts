@@ -2,7 +2,7 @@
 
 import type { DataAdapter, DataWriteOptions, Stat } from './adapter.ts';
 import { Events } from './events.ts';
-import { normalizePath } from './util.ts';
+import { isRecord, normalizePath } from './util.ts';
 
 /** `path` normalized, for a file or folder the vault makes or moves. Requires: no `.` or `..` segment, so it stays inside the vault; throws otherwise. */
 function pathInVault(path: string): string {
@@ -82,7 +82,8 @@ export class Vault extends Events {
     async load(): Promise<void> {
         await this.loadFolder('');
         try {
-            this.config = JSON.parse(await this.adapter.read(`${this.configDir}/app.json`)) as Record<string, unknown>;
+            const config: unknown = JSON.parse(await this.adapter.read(`${this.configDir}/app.json`));
+            this.config = isRecord(config) ? config : {};
         } catch {
             this.config = {};
         }
@@ -345,10 +346,12 @@ export class Vault extends Events {
             await this.adapter.copy(file.path, p);
             const copy = this.addFile(p, await this.adapter.stat(p));
             this.trigger('create', copy);
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Obsidian types copy by its argument: a file's copy is a file, a folder's a folder.
             return copy as unknown as T;
         }
         const folder = await this.createFolder(p);
         if (file instanceof TFolder) for (const c of file.children) await this.copy(c, `${p}/${c.name}`);
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Obsidian types copy by its argument: a file's copy is a file, a folder's a folder.
         return folder as unknown as T;
     }
 

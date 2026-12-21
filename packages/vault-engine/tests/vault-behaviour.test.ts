@@ -2,16 +2,18 @@
 // What the review of the engine found unguarded: writes plugins make to an open note, concurrent Vault.process calls,
 // deleting folders, front matter whose values contain `---`, links to note names with dots, block ids in any case,
 // ES5 subclasses whose base constructor closes over `this`, and what a disabled plugin leaves behind.
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
-import { MemoryAdapter, createEngine, type AdapterChange, type App } from '../src/index.ts';
+import { MemoryAdapter, createEngine, stopEngine, type AdapterChange, type App } from '../src/index.ts';
 import { getFrontMatterInfo } from '../src/util.ts';
 import { resolveSubpath } from '../src/metadata.ts';
 import { parseMetadata } from '../src/markdown-parse.ts';
-import { MarkdownView } from '../src/workspace.ts';
+import { MarkdownView } from '../src/views.ts';
 import { MarkdownPreviewRenderer } from '../src/render.ts';
 import { TextComponent } from '../src/settings.ts';
 import { es5Callable } from '../src/events.ts';
+
+afterEach(stopEngine);
 
 const PLUGIN = `
 const { Plugin } = require('obsidian');
@@ -153,6 +155,15 @@ describe('renames (Help: Internal links, "Automatically update internal links")'
     });
 });
 
+describe('new files', () => {
+    it('are numbered past taken names in any case, and attachments go where the setting says for their note', async () => {
+        const { app } = await engine({ 'Untitled.md': '', 'untitled 1.md': '', 'N/n.md': '', 'N/img/p.png': '', '.obsidian/app.json': '{"attachmentFolderPath":"./img"}' });
+        expect((await app.fileManager.createNewMarkdownFile(null)).path).toBe('Untitled 2.md');
+        expect(await app.fileManager.getAvailablePathForAttachment('p.png', 'N/n.md')).toBe('N/img/p 1.png');
+        expect(await app.fileManager.getAvailablePathForAttachment('p.png')).toBe('img/p.png');
+    });
+});
+
 describe('saving', () => {
     it('writes what was typed at once when the page is hidden or left, not two seconds later', async () => {
         const { app } = await engine({ 'a.md': 'one\n' });
@@ -165,6 +176,23 @@ describe('saving', () => {
         view.editor.replaceRange('X', { line: 0, ch: 0 });
         view.requestSave();
         window.dispatchEvent(new Event('pagehide'));
+        await new Promise(r => setTimeout(r, 0));
+        expect(await app.vault.adapter.read('a.md')).toBe('Xone\n');
+    });
+
+    it('writes what was typed when the tab closes, and nothing after', async () => {
+        const { app } = await engine({ 'a.md': 'one\n' });
+        const file = app.vault.getFileByPath('a.md');
+        if (!file) throw new Error('no a.md');
+        const leaf = app.workspace.getLeaf(false);
+        await leaf.openFile(file);
+        const view = leaf.view;
+        if (!(view instanceof MarkdownView)) throw new Error('not a MarkdownView');
+        view.editor.replaceRange('X', { line: 0, ch: 0 });
+        view.requestSave();
+        await view.close();
+        expect(await app.vault.adapter.read('a.md')).toBe('Xone\n');
+        await view.requestSave.run();
         await new Promise(r => setTimeout(r, 0));
         expect(await app.vault.adapter.read('a.md')).toBe('Xone\n');
     });

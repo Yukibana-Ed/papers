@@ -41,6 +41,7 @@ async function performRequest(param: RequestUrlParam | string): Promise<RequestU
 export function requestUrl(param: RequestUrlParam | string): RequestUrlResponsePromise {
     const promise = performRequest(param);
     // Made on first read, so a body that is not JSON, or a failed request, rejects only the promises someone awaits.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The getters defined here are the properties RequestUrlResponsePromise adds.
     return Object.defineProperties(promise, {
         arrayBuffer: { get: () => promise.then(r => r.arrayBuffer) },
         json: { get: (): Promise<unknown> => promise.then((r): unknown => r.json) },

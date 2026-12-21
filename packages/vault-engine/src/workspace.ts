@@ -1,19 +1,18 @@
-// The workspace: leaves in tab groups in the root split and two side docks, the views they show (Markdown, empty, and
-// plugins' own), and Obsidian's workspace events.
+// The workspace: leaves in tab groups in the root split and two side docks, layout save and restore, dragging and
+// resizing, and Obsidian's workspace events. What a leaf shows is in views.ts.
 
-import { Compartment } from '@codemirror/state';
+import { Compartment, type Extension } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import type { App } from './app.ts';
-import { createEditorView, Editor, modClickLinks, updateEditorInfo, type EditorPosition, type MarkdownFileInfo } from './editor.ts';
-import { Component, Events } from './events.ts';
+import { Editor, type MarkdownFileInfo } from './editor.ts';
+import { Events } from './events.ts';
 import { setIcon, setTooltip } from './icons.ts';
-import { resolveSubpath } from './metadata.ts';
-import { MarkdownRenderer, renderMarkdownInto } from './render.ts';
-import { Menu, Scope } from './ui.ts';
-import { debounce, parseLinktext, resolveRelative, type Debouncer } from './util.ts';
+import { Menu } from './ui.ts';
+import { debounce, isRecord, parseLinktext, resolveRelative, type Debouncer } from './util.ts';
 import { TFile, type TAbstractFile } from './vault.ts';
+import { EmptyView, FileView, ItemView, MarkdownView, View } from './views.ts';
 
-import type { PaneType, SplitDirection, ViewState, ViewStateResult } from 'obsidian';
+import type { PaneType, SplitDirection, ViewState } from 'obsidian';
 export type { ViewState, ViewStateResult } from 'obsidian';
 
 export interface OpenViewState {
@@ -507,449 +506,6 @@ export class WorkspaceLeaf extends WorkspaceItem {
     }
 }
 
-/** What a leaf shows. */
-export abstract class View extends Component {
-    app: App;
-    icon = 'lucide-file';
-    navigation = false;
-    leaf: WorkspaceLeaf;
-    containerEl: HTMLElement;
-    scope: Scope | null = null;
-
-    constructor(leaf: WorkspaceLeaf) {
-        super();
-        this.app = leaf.app;
-        this.leaf = leaf;
-        this.containerEl = createDiv('workspace-leaf-content');
-    }
-
-    /** Called once the view is in its leaf. */
-    onOpen(): Promise<void> {
-        return Promise.resolve();
-    }
-
-    /** Called before the view leaves its leaf. */
-    onClose(): Promise<void> {
-        return Promise.resolve();
-    }
-
-    /** Unloads the view after onClose. */
-    async close(): Promise<void> {
-        if (!this._loaded) return;
-        try {
-            await this.onClose();
-        } finally {
-            this.unload();
-        }
-    }
-
-    abstract getViewType(): string;
-    abstract getDisplayText(): string;
-
-    getState(): Record<string, unknown> {
-        return {};
-    }
-
-    setState(_state: unknown, _result: ViewStateResult): Promise<void> {
-        return Promise.resolve();
-    }
-
-    getEphemeralState(): Record<string, unknown> {
-        return {};
-    }
-
-    setEphemeralState(_state: unknown): void {}
-
-    getIcon(): string {
-        return this.icon;
-    }
-
-    onResize(): void {}
-
-    onPaneMenu(_menu: Menu, _source: string): void {}
-
-    onTabMenu(_menu: Menu): void {}
-}
-
-/** A view with a header and a content element. */
-export abstract class ItemView extends View {
-    headerEl: HTMLElement;
-    titleEl: HTMLElement;
-    actionsEl: HTMLElement;
-    contentEl: HTMLElement;
-
-    constructor(leaf: WorkspaceLeaf) {
-        super(leaf);
-        this.headerEl = this.containerEl.createDiv('view-header');
-        this.titleEl = this.headerEl.createDiv('view-header-title-container').createDiv('view-header-title');
-        this.actionsEl = this.headerEl.createDiv('view-actions');
-        this.contentEl = this.containerEl.createDiv('view-content');
-    }
-
-    private navButtons: [HTMLElement, HTMLElement] | null = null;
-
-    /** Loads the view; a view with `navigation` gets back and forward buttons in its header. */
-    override load(): void {
-        this.containerEl.setAttr('data-type', this.getViewType());
-        this.titleEl.setText(this.getDisplayText());
-        if (this.navigation && !this.navButtons) {
-            const nav = createDiv('view-header-nav-buttons');
-            this.headerEl.prepend(nav);
-            const button = (step: -1 | 1, icon: string, name: string, id: string) => {
-                const el = nav.createDiv('clickable-icon');
-                setIcon(el, icon);
-                el.addEventListener('mouseenter', () => setTooltip(el, this.app.workspace.describeCommand(name, id)));
-                el.addEventListener('click', () => void this.leaf.navigate(step).catch((e: unknown) => console.error(e)));
-                return el;
-            };
-            this.navButtons = [button(-1, 'lucide-arrow-left', 'Navigate back', 'app:go-back'), button(1, 'lucide-arrow-right', 'Navigate forward', 'app:go-forward')];
-            this.updateNavButtons();
-        }
-        super.load();
-    }
-
-    /** Greys out the back and forward buttons when the leaf's history has nothing that way. */
-    updateNavButtons(): void {
-        if (!this.navButtons) return;
-        const { backHistory, forwardHistory } = this.leaf.history;
-        this.navButtons[0].toggleClass('is-disabled', !backHistory.length);
-        this.navButtons[1].toggleClass('is-disabled', !forwardHistory.length);
-    }
-
-    /** Adds an icon button to the header; returns it. */
-    addAction(icon: string, title: string, callback: (evt: MouseEvent) => unknown): HTMLElement {
-        const el = this.actionsEl.createEl('a', { cls: 'view-action clickable-icon' });
-        setIcon(el, icon);
-        setTooltip(el, title);
-        el.addEventListener('click', e => void Promise.resolve(callback(e)).catch((err: unknown) => console.error(err)));
-        return el;
-    }
-}
-
-/** The view of a new, empty leaf: actions to create a note or open one. */
-export class EmptyView extends ItemView {
-    getViewType(): string {
-        return 'empty';
-    }
-
-    getDisplayText(): string {
-        return 'New tab';
-    }
-
-    override onOpen(): Promise<void> {
-        const list = this.contentEl.createDiv('empty-state').createDiv('empty-state-action-list');
-        for (const [name, id] of [
-            ['Create new note', 'file-explorer:new-file'],
-            ['Go to file', 'switcher:open'],
-        ] as const) {
-            const action = list.createDiv({ cls: 'empty-state-action tappable', text: name });
-            const keys = this.app.hotkeyManager.printHotkeyForCommand(id);
-            if (keys) action.createSpan({ cls: 'empty-state-action-hotkey', text: keys });
-            action.addEventListener('click', () => this.app.commands.executeCommandById(id));
-        }
-        return Promise.resolve();
-    }
-}
-
-/** A view of one file. */
-export abstract class FileView extends ItemView {
-    allowNoFile = false;
-    file: TFile | null = null;
-    override navigation = true;
-
-    getDisplayText(): string {
-        return this.file?.basename ?? 'No file';
-    }
-
-    override getState(): Record<string, unknown> {
-        return this.file ? { file: this.file.path } : {};
-    }
-
-    override async setState(state: unknown, result: ViewStateResult): Promise<void> {
-        const path = state && typeof state === 'object' && 'file' in state ? state.file : undefined;
-        if (typeof path === 'string') {
-            const file = this.app.vault.getFileByPath(path);
-            if (file && file !== this.file) await this.loadFile(file);
-        }
-        await super.setState(state, result);
-    }
-
-    /** Swaps in `file`. */
-    async loadFile(file: TFile): Promise<void> {
-        if (this.file) await this.onUnloadFile(this.file);
-        this.file = file;
-        this.titleEl.setText(this.getDisplayText());
-        await this.onLoadFile(file);
-        this.leaf.updateHeader();
-        if (this.app.workspace.activeLeaf === this.leaf) this.app.workspace.trigger('file-open', file);
-    }
-
-    onLoadFile(_file: TFile): Promise<void> {
-        return Promise.resolve();
-    }
-
-    onUnloadFile(_file: TFile): Promise<void> {
-        return Promise.resolve();
-    }
-
-    onRename(_file: TFile): Promise<void> {
-        this.leaf.updateHeader();
-        return Promise.resolve();
-    }
-
-    canAcceptExtension(_extension: string): boolean {
-        return false;
-    }
-}
-
-/** A file view that can be edited. */
-export abstract class EditableFileView extends FileView {}
-
-/** A file view over the file's text: getViewData and setViewData, saved two seconds after a change, and at once when the page is hidden or left. */
-export abstract class TextFileView extends EditableFileView {
-    data = '';
-    requestSave: Debouncer<[], Promise<void>>;
-
-    constructor(leaf: WorkspaceLeaf) {
-        super(leaf);
-        this.requestSave = debounce(() => this.save(), 2000, true);
-        // A tab switched away from or closed may never run its timers again: what was typed is written now.
-        const flush = () => void this.requestSave.run()?.catch((e: unknown) => console.error(e));
-        this.registerDomEvent(document, 'visibilitychange', () => {
-            if (document.visibilityState === 'hidden') flush();
-        });
-        this.registerDomEvent(window, 'pagehide', flush);
-        this.registerEvent(this.app.vault.on('modify', (f: TAbstractFile) => void this.reloadIfChanged(f).catch((e: unknown) => console.error(e))));
-    }
-
-    /** Shows what a plugin wrote to this view's file, unless the view has edits of its own not saved yet. */
-    private async reloadIfChanged(file: TAbstractFile): Promise<void> {
-        if (file !== this.file || !(file instanceof TFile) || this.getViewData() !== this.data) return;
-        const text = await this.app.vault.read(file);
-        if (text === this.data || this.getViewData() !== this.data) return;
-        this.data = text;
-        this.setViewData(text, false);
-    }
-
-    override async onLoadFile(file: TFile): Promise<void> {
-        this.data = await this.app.vault.read(file);
-        this.setViewData(this.data, true);
-    }
-
-    override async onUnloadFile(_file: TFile): Promise<void> {
-        await this.save();
-        this.clear();
-    }
-
-    /** Writes the view's text to the file when it changed. */
-    async save(_clear?: boolean): Promise<void> {
-        if (!this.file) return;
-        const data = this.getViewData();
-        if (data === this.data) return;
-        this.data = data;
-        await this.app.vault.modify(this.file, data);
-    }
-
-    abstract getViewData(): string;
-    abstract setViewData(data: string, clear: boolean): void;
-    abstract clear(): void;
-}
-
-/** The reading view of a Markdown view. */
-export class MarkdownPreviewView extends MarkdownRenderer {
-    private readonly view: MarkdownView;
-    private scroll = 0;
-
-    constructor(view: MarkdownView, containerEl: HTMLElement) {
-        super(view.app, containerEl);
-        this.view = view;
-    }
-
-    /** The text the view shows. */
-    get(): string {
-        return this.view.getViewData();
-    }
-
-    /** Shows `data` (the view's text is the source; this re-renders it). */
-    set(_data: string, _clear: boolean): void {
-        this.rerender(true);
-    }
-
-    clear(): void {
-        this.containerEl.empty();
-    }
-
-    get file(): TFile | null {
-        return this.view.file;
-    }
-
-    /** Renders the view's text again. */
-    rerender(_full?: boolean): void {
-        void this.render().catch((e: unknown) => console.error(e));
-    }
-
-    /** Renders the view's text; resolves when post-processors finish. */
-    async render(): Promise<void> {
-        this.containerEl.empty();
-        const sizer = this.containerEl.createDiv('markdown-preview-sizer markdown-preview-section');
-        for (const c of this._children.slice()) this.removeChild(c);
-        await renderMarkdownInto(this.view.app, this.view.getViewData(), sizer, this.view.file?.path ?? '', this);
-    }
-
-    getScroll(): number {
-        return this.scroll;
-    }
-
-    applyScroll(scroll: number): void {
-        this.scroll = scroll;
-        this.containerEl.scrollTop = scroll;
-    }
-}
-
-/** Obsidian's Markdown view: the CodeMirror 6 editor and the reading view. */
-export class MarkdownView extends TextFileView implements MarkdownFileInfo {
-    private readonly editorInstance: Editor;
-    previewMode: MarkdownPreviewView;
-    currentMode: { type: 'source' | 'preview' };
-    hoverPopover = null;
-    private readonly sourceEl: HTMLElement;
-    private readonly previewEl: HTMLElement;
-    private settingData = false;
-    private readonly modeButton: HTMLElement;
-    readonly cmView: EditorView;
-
-    constructor(leaf: WorkspaceLeaf) {
-        super(leaf);
-        this.icon = 'lucide-file-text';
-        this.contentEl.addClass('markdown-source-view-container');
-        this.sourceEl = this.contentEl.createDiv('markdown-source-view cm-s-obsidian mod-cm6 is-live-preview');
-        this.previewEl = this.contentEl.createDiv('markdown-reading-view').createDiv('markdown-preview-view markdown-rendered');
-        this.previewEl.parentElement?.hide();
-        const app = leaf.app;
-        this.cmView = createEditorView(
-            this.sourceEl,
-            '',
-            () => ({ app, file: null }),
-            app.workspace.editorExtensionCompartment,
-            app.workspace.editorExtensions(),
-            update => {
-                if (!update.docChanged || this.settingData) return;
-                this.requestSave();
-                app.workspace.trigger('editor-change', this.editor, this);
-                if (this.file && update.transactions.some(t => t.isUserEvent('input'))) app.workspace.triggerEditorSuggest(this.editor, this.file);
-            },
-            // Mod+click follows a link: here, in a new tab with Shift, beside this group with Alt.
-            [
-                modClickLinks((link, evt) => {
-                    if (link.external) window.open(link.target, '_blank', 'noopener');
-                    else
-                        void app.workspace
-                            .openLinkText(link.target, this.file?.path ?? '', evt.altKey ? 'split' : evt.shiftKey ? 'tab' : false)
-                            .catch((e: unknown) => console.error(e));
-                }),
-            ],
-        );
-        app.workspace.editorViews.add(this.cmView);
-        this.editorInstance = new Editor(this.cmView);
-        updateEditorInfo(this.cmView, this);
-        this.previewMode = new MarkdownPreviewView(this, this.previewEl);
-        this.currentMode = { type: 'source' };
-        this.modeButton = this.addAction('lucide-book-open', 'Reading view', () => this.setMode(this.currentMode.type === 'source' ? 'preview' : 'source'));
-    }
-
-    /** The note's editor. */
-    get editor(): Editor {
-        return this.editorInstance;
-    }
-
-    get app_(): App {
-        return this.app;
-    }
-
-    getViewType(): string {
-        return 'markdown';
-    }
-
-    override getIcon(): string {
-        return 'lucide-file-text';
-    }
-
-    override onload(): void {
-        this.addChild(this.previewMode);
-    }
-
-    override onunload(): void {
-        this.app.workspace.editorViews.delete(this.cmView);
-        this.cmView.destroy();
-    }
-
-    getViewData(): string {
-        return this.cmView.state.doc.toString();
-    }
-
-    setViewData(data: string, _clear: boolean): void {
-        this.settingData = true;
-        try {
-            this.cmView.dispatch({ changes: { from: 0, to: this.cmView.state.doc.length, insert: data } });
-        } finally {
-            this.settingData = false;
-        }
-        updateEditorInfo(this.cmView, this);
-        if (this.currentMode.type === 'preview') this.previewMode.rerender(true);
-    }
-
-    clear(): void {
-        this.setViewData('', true);
-    }
-
-    /** 'source' or 'preview'. */
-    getMode(): 'source' | 'preview' {
-        return this.currentMode.type;
-    }
-
-    override getState(): Record<string, unknown> {
-        return { ...super.getState(), mode: this.currentMode.type, source: false };
-    }
-
-    override async setState(state: unknown, result: ViewStateResult): Promise<void> {
-        await super.setState(state, result);
-        const mode = state && typeof state === 'object' && 'mode' in state ? state.mode : undefined;
-        if (mode === 'preview' || mode === 'source') await this.setMode(mode);
-    }
-
-    /** Switches between editing and reading. */
-    async setMode(mode: 'source' | 'preview'): Promise<void> {
-        this.currentMode = { type: mode };
-        setIcon(this.modeButton, mode === 'source' ? 'lucide-book-open' : 'lucide-pencil');
-        setTooltip(this.modeButton, this.app.workspace.describeCommand(mode === 'source' ? 'Reading view' : 'Editing view', 'markdown:toggle-preview'));
-        this.sourceEl.toggle(mode === 'source');
-        this.previewEl.parentElement?.toggle(mode === 'preview');
-        if (mode === 'preview') await this.previewMode.render();
-    }
-
-    showSearch(_replace?: boolean): void {}
-
-    override getEphemeralState(): Record<string, unknown> {
-        return { cursor: { from: this.editor.getCursor('from'), to: this.editor.getCursor('to') } };
-    }
-
-    override setEphemeralState(state: unknown): void {
-        if (!state || typeof state !== 'object') return;
-        const s = state as { line?: unknown; subpath?: unknown; cursor?: { from?: unknown; to?: unknown } };
-        if (isPosition(s.cursor?.from) && isPosition(s.cursor.to)) this.editor.setSelection(s.cursor.from, s.cursor.to);
-        if (typeof s.line === 'number') this.editor.setCursor({ line: s.line, ch: 0 });
-        if (typeof s.subpath === 'string' && this.file) {
-            const cache = this.app.metadataCache.getFileCache(this.file);
-            const target = cache ? resolveSubpath(cache, s.subpath) : null;
-            if (target) this.editor.setCursor({ line: target.start.line, ch: 0 });
-        }
-    }
-
-    override canAcceptExtension(extension: string): boolean {
-        return extension === 'md';
-    }
-}
-
 /** A workspace item as `getLayout` describes it: Obsidian's `workspace.json` shape. */
 export type LayoutItem =
     | { type: 'leaf'; id: string; state: ViewState; dimension?: number }
@@ -1000,14 +556,6 @@ interface DropTarget {
     rect: { left: number; top: number; width: number; height: number };
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isPosition(value: unknown): value is EditorPosition {
-    return isRecord(value) && typeof value['line'] === 'number' && typeof value['ch'] === 'number';
-}
-
 /** The view state `data` describes, or null when it names no view type. */
 function readViewState(data: unknown): ViewState | null {
     if (!isRecord(data) || typeof data['type'] !== 'string') return null;
@@ -1047,7 +595,7 @@ export class Workspace extends Events {
     editorExtensionCompartment = new Compartment();
     editorViews = new Set<EditorView>();
     editorSuggests: { trigger(editor: Editor, file: TFile): Promise<void> }[] = [];
-    readonly registeredEditorExtensions: unknown[][] = [];
+    readonly registeredEditorExtensions: (readonly Extension[])[] = [];
     /** The root tabs closed last, newest last, for `workspace:undo-close-pane`. */
     readonly closedLeaves: LeafHistoryEntry[] = [];
     private readonly layoutReadyCallbacks: (() => unknown)[] = [];
@@ -1090,8 +638,8 @@ export class Workspace extends Events {
     }
 
     /** The CodeMirror extensions plugins registered, flattened. */
-    editorExtensions(): never[] {
-        return this.registeredEditorExtensions.flat() as never[];
+    editorExtensions(): Extension[] {
+        return this.registeredEditorExtensions.flat();
     }
 
     /** Re-reads plugins' editor extensions into every open editor (plugins call this after changing their arrays). */
@@ -1618,12 +1166,23 @@ export class Workspace extends Events {
 
     /** Restores the layout this browser keeps for the vault and keeps it from now on; false when none was kept. */
     async loadLayout(): Promise<boolean> {
-        if (!this.keepsLayout) window.addEventListener('pagehide', () => this.requestSaveLayout.run());
+        if (!this.keepsLayout) window.addEventListener('pagehide', this.saveLayoutNow);
         this.keepsLayout = true;
         const saved = this.app.loadLocalStorage(LAYOUT_KEY);
         if (!isRecord(saved)) return false;
         await this.changeLayout(saved);
         return true;
+    }
+
+    private readonly saveLayoutNow = (): void => {
+        this.requestSaveLayout.run();
+    };
+
+    /** Saves a pending layout change now and stops keeping the layout (when the engine stops). */
+    stopKeepingLayout(): void {
+        this.requestSaveLayout.run();
+        this.keepsLayout = false;
+        window.removeEventListener('pagehide', this.saveLayoutNow);
     }
 
     private saveLayout(): void {

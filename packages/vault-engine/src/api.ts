@@ -11,7 +11,6 @@ import * as cmView from '@codemirror/view';
 import * as lezerCommon from '@lezer/common';
 import * as lezerHighlight from '@lezer/highlight';
 import * as lezerLr from '@lezer/lr';
-import DOMPurify from 'dompurify';
 import moment from 'moment';
 
 import { FileSystemAdapterStub, CapacitorAdapterStub } from './adapter.ts';
@@ -23,13 +22,15 @@ import type { CachedMetadata, LinkCache } from './markdown-parse.ts';
 import { MetadataCache, resolveSubpath } from './metadata.ts';
 import { request, requestUrl } from './network.ts';
 import { Plugin } from './plugin.ts';
-import { MarkdownPreviewRenderer, MarkdownRenderChild, MarkdownRenderer, NOTE_HTML, finishRenderMath, renderMath } from './render.ts';
+import { MarkdownPreviewRenderer, MarkdownRenderChild, MarkdownRenderer, finishRenderMath, renderMath } from './render.ts';
+import { htmlToMarkdown, sanitizeHTMLToDom } from './html.ts';
 import { fuzzySearch, prepareFuzzySearch, prepareSimpleSearch, renderMatches, renderResults, sortSearchResults } from './search.ts';
 import {
     AbstractTextComponent,
     BaseComponent,
     ButtonComponent,
     ColorComponent,
+    ConfirmationButton,
     DropdownComponent,
     ExtraButtonComponent,
     MomentFormatComponent,
@@ -46,7 +47,7 @@ import {
     ToggleComponent,
     ValueComponent,
 } from './settings.ts';
-import { AbstractInputSuggest, FuzzySuggestModal, HoverPopover, Keymap, Menu, MenuItem, Modal, Notice, PopoverSuggest, Scope, SuggestModal } from './ui.ts';
+import { AbstractInputSuggest, ConfirmationModal, FuzzySuggestModal, HoverPopover, Keymap, Menu, MenuItem, Modal, Notice, PopoverSuggest, Scope, SuggestModal } from './ui.ts';
 import {
     arrayBufferToBase64,
     arrayBufferToHex,
@@ -69,14 +70,8 @@ import {
 } from './util.ts';
 import { TAbstractFile, TFile, TFolder, Vault } from './vault.ts';
 import { nodeBuiltin } from './node-builtins.ts';
+import { EditableFileView, FileView, ItemView, MarkdownPreviewView, MarkdownView, TextFileView, View } from './views.ts';
 import {
-    EditableFileView,
-    FileView,
-    ItemView,
-    MarkdownPreviewView,
-    MarkdownView,
-    TextFileView,
-    View,
     Workspace,
     WorkspaceContainer,
     WorkspaceFloating,
@@ -95,8 +90,8 @@ import {
 import type { Reference } from 'obsidian';
 export type { Reference } from 'obsidian';
 
-/** The Obsidian version the engine answers as. */
-export const apiVersion = '1.15.1';
+/** The Obsidian version the engine answers as: the version of the `obsidian` typings it implements (a test keeps them equal). */
+export const apiVersion = '1.16.0';
 
 /** True when the engine's API version is at least `version` (dotted numbers). */
 export function requireApiVersion(version: string): boolean {
@@ -162,124 +157,6 @@ export function parsePropertyId(propertyId: string): { type: string; name: strin
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// HTML
-
-/** Parses HTML into a fragment with scripts, handlers, forms and other unsafe markup removed, as a note's HTML is, but keeping sandboxed iframes. */
-export function sanitizeHTMLToDom(html: string): DocumentFragment {
-    return DOMPurify.sanitize(html, { ...NOTE_HTML, ADD_TAGS: ['iframe'], ADD_ATTR: ['target', 'sandbox'] });
-}
-
-/** Links open in a new tab without the opener, and frames run sandboxed, as in Obsidian's sanitiser. */
-DOMPurify.addHook('afterSanitizeAttributes', node => {
-    if (node.tagName === 'A') {
-        node.setAttribute('target', '_blank');
-        node.setAttribute('rel', 'noopener nofollow');
-    } else if (node.tagName === 'IFRAME') {
-        node.setAttribute('sandbox', 'allow-forms allow-presentation allow-scripts allow-modals');
-    }
-});
-
-/** Converts HTML to Markdown: headings, paragraphs, emphasis, code, links, images, lists, quotes and rules. */
-export function htmlToMarkdown(html: string | HTMLElement | Document | DocumentFragment): string {
-    let root: Node;
-    if (typeof html === 'string') root = sanitizeHTMLToDom(html);
-    else if (html instanceof Document) root = html.body;
-    else root = html;
-    return blocksToMarkdown(root)
-        .replace(/\n{3,}/g, '\n\n')
-        .trim();
-}
-
-function inlineToMarkdown(node: Node): string {
-    if (node.nodeType === Node.TEXT_NODE) return (node.textContent ?? '').replace(/\s+/g, ' ');
-    if (!(node instanceof HTMLElement)) return '';
-    const inner = () => Array.from(node.childNodes, inlineToMarkdown).join('');
-    switch (node.tagName) {
-        case 'STRONG':
-        case 'B':
-            return `**${inner()}**`;
-        case 'EM':
-        case 'I':
-            return `_${inner()}_`;
-        case 'DEL':
-        case 'S':
-            return `~~${inner()}~~`;
-        case 'MARK':
-            return `==${inner()}==`;
-        case 'CODE':
-            return `\`${node.textContent ?? ''}\``;
-        case 'BR':
-            return '\n';
-        case 'A':
-            return `[${inner()}](${node.getAttribute('href') ?? ''})`;
-        case 'IMG':
-            return `![${node.getAttribute('alt') ?? ''}](${node.getAttribute('src') ?? ''})`;
-        default:
-            return inner();
-    }
-}
-
-function blocksToMarkdown(node: Node, indent = ''): string {
-    let out = '';
-    let inline = '';
-    const flush = () => {
-        if (inline.trim()) out += `${indent}${inline.trim()}\n\n`;
-        inline = '';
-    };
-    for (const child of Array.from(node.childNodes)) {
-        if (!(child instanceof HTMLElement)) {
-            inline += inlineToMarkdown(child);
-            continue;
-        }
-        const tag = child.tagName;
-        const heading = /^H([1-6])$/.exec(tag);
-        if (heading) {
-            flush();
-            out += `${indent}${'#'.repeat(Number(heading[1]))} ${inlineToMarkdown(child).trim()}\n\n`;
-        } else if (tag === 'P' || tag === 'DIV' || tag === 'SECTION' || tag === 'ARTICLE') {
-            flush();
-            out += blocksToMarkdown(child, indent);
-        } else if (tag === 'PRE') {
-            flush();
-            const lang = /language-(\S+)/.exec(child.querySelector('code')?.className ?? '')?.[1] ?? '';
-            out += `${indent}\`\`\`${lang}\n${(child.textContent ?? '').replace(/\n$/, '')}\n\`\`\`\n\n`;
-        } else if (tag === 'BLOCKQUOTE') {
-            flush();
-            const body = blocksToMarkdown(child).trim();
-            out += `${body
-                .split('\n')
-                .map(l => `${indent}> ${l}`.trimEnd())
-                .join('\n')}\n\n`;
-        } else if (tag === 'UL' || tag === 'OL') {
-            flush();
-            let n = 1;
-            for (const li of Array.from(child.children)) {
-                const marker = tag === 'OL' ? `${n++}. ` : '- ';
-                const body = blocksToMarkdown(li, '').trim().split('\n');
-                out += `${indent}${marker}${body[0] ?? ''}\n`;
-                for (const line of body.slice(1)) if (line.trim()) out += `${indent}${' '.repeat(tag === 'OL' ? marker.length : 4)}${line}\n`;
-            }
-            out += '\n';
-        } else if (tag === 'TABLE') {
-            flush();
-            const rows = Array.from(child.querySelectorAll('tr'), tr => Array.from(tr.children, cell => ({ head: cell.tagName === 'TH', text: inlineToMarkdown(cell).trim() })));
-            const width = Math.max(0, ...rows.map(r => r.length));
-            const first = rows[0];
-            const header = first?.every(c => c.head) ? (rows.shift() ?? []).map(c => c.text) : Array.from({ length: width }, () => '   ');
-            const line = (cells: string[]) => `${indent}|${cells.join('|')}|`;
-            out += `${[line(header), line(header.map(() => '---')), ...rows.map(r => line(r.map(c => c.text)))].join('\n')}\n\n`;
-        } else if (tag === 'HR') {
-            flush();
-            out += `${indent}---\n\n`;
-        } else {
-            inline += inlineToMarkdown(child);
-        }
-    }
-    flush();
-    return out;
-}
-
-// ---------------------------------------------------------------------------------------------------------------------
 // Loaders Obsidian bundles; the engine has none of these libraries.
 
 function unavailable(name: string): Promise<never> {
@@ -305,75 +182,6 @@ export class MenuSeparator {}
 export class TExternalFile extends TFile {
     getRealPath(): string {
         return this.path;
-    }
-}
-
-/** A modal with a button row, for confirmations. */
-export class ConfirmationModal extends Modal {
-    buttonContainerEl: HTMLElement;
-
-    constructor(app: App) {
-        super(app);
-        this.buttonContainerEl = this.modalEl.createDiv('modal-button-container');
-    }
-
-    /** Adds a button that runs `callback`; returns the modal. */
-    addButton(cls: string, text: string, callback: (evt: MouseEvent) => unknown): this {
-        this.buttonContainerEl.createEl('button', { cls, text }).addEventListener('click', evt => {
-            callback(evt);
-        });
-        return this;
-    }
-
-    addClass(cls: string): this {
-        this.modalEl.addClass(cls);
-        return this;
-    }
-
-    /** Adds a checkbox with `label` before the buttons; `callback` gets its state on change. */
-    addCheckbox(label: string, callback: (checked: boolean) => unknown): this {
-        const row = this.contentEl.createEl('label', { cls: 'mod-checkbox' });
-        const box = row.createEl('input', { type: 'checkbox' });
-        row.appendText(` ${label}`);
-        box.addEventListener('change', () => callback(box.checked));
-        return this;
-    }
-
-    addCancelButton(): this {
-        return this.addButton('', 'Cancel', () => this.close());
-    }
-}
-
-/** A button that asks for a second click before it acts. */
-export class ConfirmationButton extends ButtonComponent {
-    private armed = false;
-
-    setInitialFocus(): this {
-        this.buttonEl.focus();
-        return this;
-    }
-
-    setSecondary(): this {
-        this.buttonEl.addClass('mod-secondary');
-        return this;
-    }
-
-    setCancel(): this {
-        this.buttonEl.addClass('mod-cancel');
-        return this;
-    }
-
-    override onClick(handler: (evt: MouseEvent) => unknown): this {
-        return super.onClick(evt => {
-            if (!this.armed) {
-                this.armed = true;
-                this.buttonEl.addClass('mod-warning');
-                return;
-            }
-            this.armed = false;
-            this.buttonEl.removeClass('mod-warning');
-            handler(evt);
-        });
     }
 }
 

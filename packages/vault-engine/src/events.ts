@@ -14,6 +14,7 @@ export class Events {
 
     /** Adds `callback` for `name`; returns the ref that removes it. */
     on(name: string, callback: (...data: never[]) => unknown, ctx?: unknown): EventRef {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Events keeps callbacks of every signature and calls each with what trigger is given for its name.
         const ref: EventRef = { e: this, name, fn: callback as (...data: unknown[]) => unknown, ctx };
         (this._[name] ??= []).push(ref);
         return ref;
@@ -141,7 +142,9 @@ export function es5Callable<T extends abstract new (...args: never[]) => unknown
     return new Proxy(cls, {
         apply(target, thisArg: unknown, args: unknown[]) {
             if (typeof thisArg !== 'object' || thisArg === null) throw new TypeError(`Class constructor ${target.name} cannot be invoked without 'new'`);
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- ES5 subclasses call this with their own instance, whose constructor is the subclass.
             const ctor = (thisArg as { constructor: new (...a: unknown[]) => unknown }).constructor;
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- ES5 subclasses call this with their own instance, whose constructor is the subclass.
             const made = Reflect.construct(target as unknown as new (...a: unknown[]) => object, args, ctor);
             Object.defineProperties(thisArg, Object.getOwnPropertyDescriptors(made));
             return made;

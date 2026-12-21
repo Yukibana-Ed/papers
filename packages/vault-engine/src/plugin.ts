@@ -9,7 +9,7 @@ import { requestUrl } from './network.ts';
 import { MarkdownPreviewRenderer, type MarkdownPostProcessor, type MarkdownPostProcessorContext } from './render.ts';
 import type { PluginSettingTab } from './settings.ts';
 import { Modal } from './ui.ts';
-import { isFolderName } from './util.ts';
+import { isFolderName, isRecord, isRepoName } from './util.ts';
 import type { ViewCreator } from './workspace.ts';
 
 import type { PluginManifest } from 'obsidian';
@@ -98,7 +98,8 @@ export abstract class Plugin extends Component {
 
     /** Adds CodeMirror 6 extensions to every editor; the array may be changed later, followed by workspace.updateOptions(). */
     registerEditorExtension(extension: Extension): void {
-        const list = Array.isArray(extension) ? (extension as unknown[]) : [extension];
+        // A plugin's own array is kept, not copied: plugins change it later and call workspace.updateOptions().
+        const list = Array.isArray(extension) ? extension : [extension];
         this.app.workspace.registeredEditorExtensions.push(list);
         this.app.workspace.updateOptions();
         this.register(() => {
@@ -171,7 +172,8 @@ export type ModuleRunner = (code: string, require: (id: string) => unknown, sour
 export const evalModule: ModuleRunner = (code, require, sourceUrl) => {
     const module = { exports: {} as Record<string, unknown> };
     const wrapped = `(function anonymous(require,module,exports){${code}\n})\n//# sourceURL=${sourceUrl}`;
-    // oxlint-disable-next-line no-eval -- running plugin code is the point; Obsidian evaluates main.js the same way.
+    // Running plugin code is the point; Obsidian evaluates main.js the same way, as the module function wrapped above.
+    // oxlint-disable-next-line no-eval, typescript/no-unsafe-type-assertion
     const fn = (0, eval)(wrapped) as (r: typeof require, m: typeof module, e: Record<string, unknown>) => void;
     fn(require, module, module.exports);
     return module.exports;
@@ -187,8 +189,9 @@ export class Plugins {
     private readonly styleEls = new Map<string, HTMLStyleElement>();
     /** Errors thrown while loading, by plugin id, for tests and the app. */
     loadErrors = new Map<string, unknown>();
-    requireModule: ((id: string) => unknown) | undefined;
-    runModule: ModuleRunner = evalModule;
+    /** The module table plugins `require` from. */
+    readonly requireModule: (id: string) => unknown;
+    private readonly runModule: ModuleRunner;
 
     /** Updates found by checkForUpdates; the engine never finds any. */
     updates: Record<string, unknown> = {};
@@ -196,8 +199,10 @@ export class Plugins {
     private asking: Promise<boolean> | null = null;
 
     /** Requires: `app.loadLocalStorage` works (the App sets its storage key before making its plugin manager). */
-    constructor(app: App) {
+    constructor(app: App, requireModule: (id: string) => unknown, runModule: ModuleRunner = evalModule) {
         this.app = app;
+        this.requireModule = requireModule;
+        this.runModule = runModule;
         this.trusted = app.loadLocalStorage(TRUST_KEY) === true;
     }
 
@@ -296,9 +301,8 @@ export class Plugins {
         if (!(await this.app.vault.adapter.exists(dir))) return;
         for (const folder of (await this.app.vault.adapter.list(dir)).folders) {
             try {
-                const manifest = JSON.parse(await this.app.vault.adapter.read(`${folder}/manifest.json`)) as PluginManifest;
-                if (typeof manifest.id !== 'string' || typeof manifest.name !== 'string' || !isFolderName(manifest.id))
-                    throw new Error(`${folder}/manifest.json has no valid id and name`);
+                const manifest = readManifest(JSON.parse(await this.app.vault.adapter.read(`${folder}/manifest.json`)));
+                if (!manifest) throw new Error(`${folder}/manifest.json has no valid id and name`);
                 manifest.dir = folder;
                 this.manifests[manifest.id] = manifest;
             } catch (e) {
@@ -401,9 +405,8 @@ export class Plugins {
             const code = bundle?.main ?? (await this.app.vault.adapter.read(`${dir}/main.js`));
             let styles = bundle?.styles;
             if (styles === undefined && (await this.app.vault.adapter.exists(`${dir}/styles.css`))) styles = await this.app.vault.adapter.read(`${dir}/styles.css`);
-            const require = this.requireModule;
-            if (!require) throw new Error('The engine has no module table.');
-            const exports = this.runModule(code, require, `plugin:${encodeURIComponent(id)}`);
+            const exports = this.runModule(code, this.requireModule, `plugin:${encodeURIComponent(id)}`);
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A plugin's export; checked to be a function next.
             const PluginClass = (exports['default'] ?? exports) as new (app: App, manifest: PluginManifest) => Plugin;
             if (typeof PluginClass !== 'function') throw new Error(`Plugin ${id} exports no class.`);
             if (styles) {
@@ -429,9 +432,23 @@ export class Plugins {
     private async loadComponent(plugin: Plugin): Promise<void> {
         if (plugin._loaded) return;
         plugin._loaded = true;
-        await (plugin.onload() as unknown as Promise<void> | undefined);
+        // Declared void, but most plugins' onload is async.
+        const loading: unknown = plugin.onload();
+        if (loading instanceof Promise) await loading;
         for (const c of plugin._children.slice()) c.load();
     }
+}
+
+/**
+ * The plugin manifest `data` describes, or null when it has no string id, name and version, or its id could not name a
+ * folder. Missing descriptive fields read as empty; any other field is kept as given.
+ */
+export function readManifest(data: unknown): PluginManifest | null {
+    if (!isRecord(data)) return null;
+    const { id, name, version, minAppVersion, author, description } = data;
+    if (typeof id !== 'string' || typeof name !== 'string' || typeof version !== 'string' || !isFolderName(id)) return null;
+    const text = (value: unknown) => (typeof value === 'string' ? value : '');
+    return { ...data, id, name, version, minAppVersion: text(minAppVersion), author: text(author), description: text(description) };
 }
 
 /** Where the App keeps whether this browser trusts the vault's plugins. */
@@ -439,9 +456,6 @@ const TRUST_KEY = 'trusted-plugins';
 
 /** Obsidian's public list of community plugins (obsidianmd/obsidian-releases): id, name, author and GitHub repository of each. */
 const PLUGIN_LIST = 'https://raw.githubusercontent.com/obsidianmd/obsidian-releases/HEAD/community-plugins.json';
-
-/** A GitHub repository as the community list names it, `owner/name`. */
-const REPO = /^[\w.-]+\/[\w.-]+$/;
 
 /**
  * Where an installed plugin comes from, by Obsidian's community list. 'unlisted': the list has no plugin with its id.
@@ -457,9 +471,9 @@ async function communityRepos(): Promise<Map<string, string> | null> {
         const repos = new Map<string, string>();
         if (!Array.isArray(list)) return null;
         for (const entry of list as unknown[]) {
-            if (typeof entry !== 'object' || entry === null) continue;
-            const { id, repo } = entry as Record<string, unknown>;
-            if (typeof id === 'string' && typeof repo === 'string' && REPO.test(repo)) repos.set(id, repo);
+            if (!isRecord(entry)) continue;
+            const { id, repo } = entry;
+            if (typeof id === 'string' && typeof repo === 'string' && isRepoName(repo)) repos.set(id, repo);
         }
         return repos;
     } catch {
@@ -467,7 +481,7 @@ async function communityRepos(): Promise<Map<string, string> | null> {
     }
 }
 
-/** The GitHub release page (`tag`) or asset folder (`download`) of `version` in `repo`. Requires: `repo` matches REPO. */
+/** The GitHub release page (`tag`) or asset folder (`download`) of `version` in `repo`. Requires: `isRepoName(repo)`. */
 function releaseUrl(repo: string, version: string, kind: 'tag' | 'download'): string {
     return `https://github.com/${repo}/releases/${kind}/${encodeURIComponent(version)}`;
 }

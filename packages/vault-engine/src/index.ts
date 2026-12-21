@@ -22,9 +22,10 @@ export { Component, Events } from './events.ts';
 export { setIcon } from './icons.ts';
 export { FuzzySuggestModal, Keymap, Notice } from './ui.ts';
 export { printHotkey, type Hotkey } from './hotkeys.ts';
-export { FILE_DRAG_TYPE, ItemView, type WorkspaceLeaf } from './workspace.ts';
+export { ItemView } from './views.ts';
+export { FILE_DRAG_TYPE, type WorkspaceLeaf } from './workspace.ts';
 export { parseMetadata, type CachedMetadata } from './markdown-parse.ts';
-export type { PluginBundle, PluginManifest, ModuleRunner } from './plugin.ts';
+export { readManifest, type PluginBundle, type PluginManifest, type ModuleRunner } from './plugin.ts';
 export { TFile, TFolder, type TAbstractFile } from './vault.ts';
 
 export interface EngineOptions {
@@ -55,36 +56,49 @@ declare global {
     }
 }
 
+/** The engine running in this window, and what stops its page listeners. */
+let running: { app: App; listeners: AbortController } | null = null;
+
 /**
  * Starts an engine in this window and resolves once its layout is ready: the vault is read, the metadata cache
  * resolved, enabled plugins loaded, and the layout restored or the first note open.
  *
- * Requires: no other engine runs in this window (plugins use the global `app`, as in Obsidian).
+ * Requires: no other engine runs in this window (plugins use the global `app`, as in Obsidian); see stopEngine.
  * Promises: `window.app` is the returned App; plugin load failures are in `app.plugins.loadErrors`, not thrown; a
  * vault's plugins run only once this browser trusts it (see `trustPlugins`).
  */
 export async function createEngine(options: EngineOptions): Promise<App> {
+    if (running) throw new Error('An engine already runs in this window; stopEngine() first.');
     installDomExtensions(window);
     installLegacyGlobals(window);
     window.moment = moment;
     if (options.requestTransport) setRequestTransport(options.requestTransport);
-    const app = new App({ adapter: options.adapter, containerEl: options.containerEl });
+    const app = new App({ ...options, requireModule: createRequire(createObsidianModule()) });
     window.app = app;
     MarkdownRenderer.defaultApp = app;
-    app.plugins.requireModule = createRequire(createObsidianModule());
-    if (options.runModule) app.plugins.runModule = options.runModule;
+    const listeners = new AbortController();
+    running = { app, listeners };
+    const { signal } = listeners;
     document.body.addClass('theme-light');
-    document.addEventListener('keydown', evt => app.handleKeydown(evt), true);
-    document.addEventListener('click', evt => app.handleLinkClick(evt));
-    document.addEventListener('auxclick', evt => {
-        if (evt.button === 1) app.handleLinkClick(evt);
-    });
+    document.addEventListener('keydown', evt => app.handleKeydown(evt), { capture: true, signal });
+    document.addEventListener('click', evt => app.handleLinkClick(evt), { signal });
+    document.addEventListener(
+        'auxclick',
+        evt => {
+            if (evt.button === 1) app.handleLinkClick(evt);
+        },
+        { signal },
+    );
     // The mouse's back and forward buttons go through the active tab's history; the browser would leave the page.
-    document.addEventListener('mouseup', evt => {
-        if (evt.button !== 3 && evt.button !== 4) return;
-        evt.preventDefault();
-        app.commands.executeCommandById(evt.button === 3 ? 'app:go-back' : 'app:go-forward');
-    });
+    document.addEventListener(
+        'mouseup',
+        evt => {
+            if (evt.button !== 3 && evt.button !== 4) return;
+            evt.preventDefault();
+            app.commands.executeCommandById(evt.button === 3 ? 'app:go-back' : 'app:go-forward');
+        },
+        { signal },
+    );
 
     await app.vault.load();
     await app.metadataCache.initialize();
@@ -103,4 +117,23 @@ export async function createEngine(options: EngineOptions): Promise<App> {
     app.workspace.markLayoutReady();
     if (!app.plugins.isEnabled() && (await app.plugins.listedIds()).length > 0) void app.plugins.askTrust();
     return app;
+}
+
+/**
+ * Stops the engine running in this window, so that another can start: saves the layout and what was typed, closes
+ * every view, unloads the plugins, and takes its listeners and styles off the page. Does nothing when none runs.
+ * Promises: the vault's files and this browser's choices (trust, layout) are kept for the next engine.
+ */
+export async function stopEngine(): Promise<void> {
+    if (!running) return;
+    const { app, listeners } = running;
+    running = null;
+    listeners.abort();
+    app.workspace.stopKeepingLayout();
+    for (const leaf of app.workspace.getAllLeaves()) await leaf.view.close().catch((e: unknown) => console.error(e));
+    for (const id of Object.keys(app.plugins.plugins)) await app.plugins.disablePlugin(id).catch((e: unknown) => console.error(e));
+    app.customCss.removeStyles();
+    app.dom.appContainerEl.empty();
+    if (window.app === app) delete window.app;
+    MarkdownRenderer.defaultApp = null;
 }

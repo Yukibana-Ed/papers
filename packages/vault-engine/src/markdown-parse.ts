@@ -66,12 +66,20 @@ function displayOf(target: string, alias: string | undefined): string {
     return target.replace('#', ' > ');
 }
 
-const TAG = /(?:^|(?<=[\s,;(]))#([^\s!"#$%&'()*+,.:;<=>?@^`{|}~[\]\\\u3000-\u303F]+)/gu;
-const WIKI = /(!?)\[\[([^\]\n]*?)\]\]/g;
-const BLOCK_ID = /\s\^([A-Za-z0-9-]+)\s*$/;
-const FOOTNOTE_REF = /\[\^([^\]\s]+)\](?!:)/g;
+// Obsidian's inline syntax, as the index reads it here and the reading view renders it (render.ts).
 
-function isTag(name: string): boolean {
+/** A tag at the start of the text: `#` and its name (group 1); a tag starts the line or follows whitespace, `,`, `;` or `(`. */
+export const TAG_AT = /^#([^\s!"#$%&'()*+,.:;<=>?@^`{|}~[\]\\\u3000-\u303F]+)/u;
+const TAG = new RegExp(`(?:^|(?<=[\\s,;(]))${TAG_AT.source.slice(1)}`, 'gu');
+const WIKI = /(!?)\[\[([^\]\n]*?)\]\]/g;
+/** A block id ending a line: ` ^id` (group 1). */
+export const BLOCK_ID = /\s\^([A-Za-z0-9-]+)\s*$/;
+/** A footnote reference at the start of the text: `[^id]`, not a definition's `[^id]:` (group 1). */
+export const FOOTNOTE_REF_AT = /^\[\^([^\]\s]+)\](?!:)/;
+const FOOTNOTE_REF = new RegExp(FOOTNOTE_REF_AT.source.slice(1), 'g');
+
+/** Whether a name `TAG_AT` matched is a tag: not only digits. */
+export function isTagName(name: string): boolean {
     return !/^[0-9]+$/.test(name);
 }
 
@@ -143,7 +151,7 @@ function scanInline(text: string, lines: Lines, from: number, to: number, out: S
     });
     for (const m of masked.matchAll(TAG)) {
         const name = m[1] ?? '';
-        if (!isTag(name)) continue;
+        if (!isTagName(name)) continue;
         const at = from + (m.index ?? 0) + m[0].indexOf('#');
         out.tags.push({ tag: `#${name}`, position: lines.pos(at, at + name.length + 1) });
     }

@@ -1,15 +1,15 @@
 // Reading view: Obsidian Flavored Markdown to DOM, section by section, with plugins' post-processors and code block
 // processors run on each section as Obsidian runs them.
 
-import DOMPurify, { type Config } from 'dompurify';
 import { render as renderToElement } from 'katex';
 import MarkdownIt, { type MarkdownIt as MarkdownItInstance, type StateInline } from 'markdown-it';
 import type { App } from './app.ts';
 import { Component } from './events.ts';
 import { getIcon } from './icons.ts';
-import { parseLinktext } from './util.ts';
-import { parseMetadata, type SectionCache } from './markdown-parse.ts';
+import { isRecord, parseLinktext } from './util.ts';
+import { BLOCK_ID, FOOTNOTE_REF_AT, isTagName, parseMetadata, TAG_AT, type SectionCache } from './markdown-parse.ts';
 import { resolveSubpath } from './metadata.ts';
+import { sanitizeNote } from './html.ts';
 import { TFile } from './vault.ts';
 
 /** What a post-processor is told about the section it runs on. */
@@ -90,23 +90,22 @@ function wikilink(state: StateInline, silent: boolean): boolean {
 
 /** `[^id]` for a footnote the note defines (env.footnotes maps ids to their numbers). */
 function footnoteRef(state: StateInline, silent: boolean): boolean {
-    const m = /^\[\^([^\]\s]+)\](?!:)/.exec(state.src.slice(state.pos));
-    const numbers = (state.env as { footnotes?: Map<string, number> }).footnotes;
-    const n = m ? numbers?.get(m[1] ?? '') : undefined;
-    if (!m || n === undefined) return false;
+    const m = FOOTNOTE_REF_AT.exec(state.src.slice(state.pos));
+    const env: unknown = state.env;
+    const numbers = isRecord(env) ? env['footnotes'] : undefined;
+    const n: unknown = m && numbers instanceof Map ? numbers.get(m[1] ?? '') : undefined;
+    if (!m || typeof n !== 'number') return false;
     if (!silent) state.push('footnote_ref', '', 0).meta = { id: m[1], n };
     state.pos += m[0].length;
     return true;
 }
 
-const TAG_BODY = /^#([^\s!"#$%&'()*+,.:;<=>?@^`{|}~[\]\\\u3000-\u303F]+)/u;
-
 function tag(state: StateInline, silent: boolean): boolean {
     if (state.src.charCodeAt(state.pos) !== 0x23) return false;
     const before = state.pos === 0 ? ' ' : state.src.charAt(state.pos - 1);
     if (!/[\s,;(]/.test(before)) return false;
-    const m = TAG_BODY.exec(state.src.slice(state.pos));
-    if (!m || /^[0-9]+$/.test(m[1] ?? '')) return false;
+    const m = TAG_AT.exec(state.src.slice(state.pos));
+    if (!m || !isTagName(m[1] ?? '')) return false;
     if (!silent) {
         const t = state.push('obsidian_tag', '', 0);
         t.content = m[0];
@@ -169,7 +168,8 @@ function createMarkdownIt(): MarkdownItInstance {
     md.inline.ruler.before('link', 'obsidian_wikilink', wikilink);
     md.inline.ruler.before('link', 'footnote_ref', footnoteRef);
     md.renderer.rules['footnote_ref'] = (tokens, i) => {
-        const n = String((tokens[i]?.meta as { n: number } | undefined)?.n ?? '');
+        const meta: unknown = tokens[i]?.meta;
+        const n = isRecord(meta) && typeof meta['n'] === 'number' ? String(meta['n']) : '';
         return `<sup class="footnote-ref" data-footnote-id="fnref-${n}"><a href="#fn-${n}" class="footnote-link">${n}</a></sup>`;
     };
     md.inline.ruler.before('emphasis', 'obsidian_highlight', delimited('obsidian_highlight', '=='));
@@ -240,17 +240,6 @@ function createMarkdownIt(): MarkdownItInstance {
 
 let markdownIt: MarkdownItInstance | undefined;
 
-/**
- * How a note's HTML is sanitized: as DOMPurify does by default, without forms (a note can't pose as a sign-in), and
- * with ids and names prefixed `user-content-`, so a note's element can't stand in for a global plugins read.
- */
-export const NOTE_HTML: Config & { RETURN_DOM_FRAGMENT: true } = {
-    RETURN_DOM_FRAGMENT: true,
-    ADD_ATTR: ['target'],
-    FORBID_TAGS: ['form', 'input', 'button', 'select', 'textarea'],
-    SANITIZE_NAMED_PROPS: true,
-};
-
 /** Tidies one rendered section into Obsidian's markup: callouts, task items, block ids, maths, resolved links. */
 function finishSection(app: App | null, el: HTMLElement, sourcePath: string): void {
     for (const bq of el.querySelectorAll('blockquote')) {
@@ -310,7 +299,7 @@ function finishSection(app: App | null, el: HTMLElement, sourcePath: string): vo
     const texts: Text[] = [];
     for (let n = walker.nextNode(); n; n = walker.nextNode()) if (n instanceof Text) texts.push(n);
     for (const t of texts) {
-        const m = /\s\^[A-Za-z0-9-]+\s*$/.exec(t.data);
+        const m = BLOCK_ID.exec(t.data);
         if (m && !t.parentElement?.closest('code, pre')) t.data = t.data.slice(0, m.index);
     }
     for (const span of el.querySelectorAll<HTMLElement>('span.math[data-tex]')) span.replaceWith(renderMath(span.dataset['tex'] ?? '', false));
@@ -432,7 +421,7 @@ export async function renderMarkdownInto(app: App | null, markdown: string, el: 
             const ol = list.createEl('ol', { cls: 'footnotes-list' });
             for (const [id, n] of footnotes) {
                 const li = ol.createEl('li', { cls: 'footnote-item', attr: { id: `fn-${n}`, 'data-footnote-id': `fn-${n}` } });
-                li.replaceChildren(DOMPurify.sanitize(md.renderInline(definitions.get(id) ?? '', env), NOTE_HTML));
+                li.replaceChildren(sanitizeNote(md.renderInline(definitions.get(id) ?? '', env)));
                 li.createEl('a', { cls: 'footnote-backref footnote-link', href: `#fnref-${n}`, text: '↩︎' });
                 finishSection(app, li, sourcePath);
             }
@@ -458,7 +447,7 @@ export async function renderMarkdownInto(app: App | null, markdown: string, el: 
             div.addClass('el-div');
             div.appendChild(renderMath(text.replace(/^\s*\$\$|\$\$\s*$/g, ''), true));
         } else {
-            div.replaceChildren(DOMPurify.sanitize(md.render(text, env), NOTE_HTML));
+            div.replaceChildren(sanitizeNote(md.render(text, env)));
             const first = div.firstElementChild;
             div.addClass(`el-${first ? first.tagName.toLowerCase() : sectionTag(section)}`);
             finishSection(app, div, sourcePath);

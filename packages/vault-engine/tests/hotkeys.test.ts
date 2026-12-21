@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 // Hotkey layers and the keys browsers keep: the vault's hotkeys.json over the commands' defaults, this browser's
 // overrides over both, and a key no page receives (Ctrl+N, Ctrl+W, Ctrl+Tab…) moved to a free one (Help: Hotkeys).
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { browserSubstitute, compileModifiers, isBrowserReserved, parseHotkeyMap, printHotkey } from '../src/hotkeys.ts';
-import { createEngine, MemoryAdapter } from '../src/index.ts';
+import { createEngine, MemoryAdapter, stopEngine } from '../src/index.ts';
+
+afterEach(stopEngine);
 
 describe('hotkeys', () => {
     it('compiles Ctrl to Mod off macOS and prints keys as people read them', () => {

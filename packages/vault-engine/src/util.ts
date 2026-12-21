@@ -26,6 +26,16 @@ export function resolveRelative(path: string, sourceFolder: string): string | nu
     return parts.join('/');
 }
 
+/** Whether `name` is a GitHub repository as Obsidian's community lists name one: `owner/name`. */
+export function isRepoName(name: string): boolean {
+    return /^[\w.-]+\/[\w.-]+$/.test(name);
+}
+
+/** Whether `value` is a plain object, such as JSON's `{…}`: not null and not an array. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /** Whether `name` can be one folder or file name in the vault: not empty, `.` or `..`, and without slashes or control characters. */
 export function isFolderName(name: string): boolean {
     if (name === '' || name === '.' || name === '..') return false;
@@ -82,21 +92,21 @@ export function debounce<T extends unknown[], V>(cb: (...args: T) => V, timeout 
         pending = undefined;
         if (args) return cb(...args);
     };
-    const debounced = ((...args: T) => {
+    const call = (...args: T): Debouncer<T, V> => {
         pending = args;
         if (timer === undefined || resetTimer) {
             if (timer !== undefined) clearTimeout(timer);
             timer = setTimeout(run, timeout);
         }
         return debounced;
-    }) as Debouncer<T, V>;
-    debounced.cancel = () => {
+    };
+    const cancel = (): Debouncer<T, V> => {
         if (timer !== undefined) clearTimeout(timer);
         timer = undefined;
         pending = undefined;
         return debounced;
     };
-    debounced.run = run;
+    const debounced: Debouncer<T, V> = Object.assign(call, { cancel, run });
     return debounced;
 }
 
