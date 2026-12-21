@@ -157,6 +157,37 @@ function cycleTab(app: App, step: number): boolean {
     return true;
 }
 
+/** A check callback that runs `run` on the active leaf, and is available while there is one. */
+function onActiveLeaf(app: App, run: (leaf: WorkspaceLeaf) => unknown): (checking: boolean) => boolean {
+    return checking => {
+        const leaf = app.workspace.activeLeaf;
+        if (!leaf) return false;
+        if (!checking) void Promise.resolve(run(leaf)).catch((e: unknown) => console.error(e));
+        return true;
+    };
+}
+
+/** A check callback that selects the tab `pick` chooses from the active group's tab count. */
+function goToTab(app: App, pick: (count: number) => number): (checking: boolean) => boolean {
+    return checking => {
+        const tabs = app.workspace.activeLeaf?.parent;
+        const target = tabs instanceof WorkspaceTabs ? tabs.children[pick(tabs.children.length)] : undefined;
+        if (!(target instanceof WorkspaceLeaf)) return false;
+        if (!checking) app.workspace.setActiveLeaf(target, { focus: true });
+        return true;
+    };
+}
+
+/** A check callback that moves the active tab back (-1) or forward (1) in its history, available when it can. */
+function navigate(app: App, step: -1 | 1): (checking: boolean) => boolean {
+    return checking => {
+        const leaf = app.workspace.activeLeaf;
+        if (!leaf?.history[step < 0 ? 'backHistory' : 'forwardHistory'].length) return false;
+        if (!checking) void leaf.navigate(step).catch((e: unknown) => console.error(e));
+        return true;
+    };
+}
+
 /** Saves every open note now, instead of when its save delay runs out. */
 async function saveAll(app: App): Promise<void> {
     const saves: Promise<void>[] = [];
@@ -195,13 +226,31 @@ export function registerCoreCommands(app: App): void {
             name: 'Close current tab',
             // Alt+E because browsers keep Ctrl+W; not on macOS, where Option+E types an accent.
             hotkeys: isMac ? key('W', 'Mod') : [...key('W', 'Mod'), ...key('E', 'Alt')],
+            checkCallback: onActiveLeaf(app, leaf => leaf.detach()),
+        },
+        { id: 'workspace:close-others', name: 'Close all other tabs', checkCallback: onActiveLeaf(app, leaf => ws.closeOthers(leaf)) },
+        {
+            id: 'workspace:undo-close-pane',
+            name: 'Undo close tab',
+            hotkeys: key('T', 'Mod', 'Shift'),
             checkCallback: checking => {
-                const leaf = ws.activeLeaf;
-                if (!leaf) return false;
-                if (!checking) leaf.detach();
+                if (!ws.closedLeaves.length) return false;
+                if (!checking) void ws.reopenClosedLeaf().catch((e: unknown) => console.error(e));
                 return true;
             },
         },
+        { id: 'workspace:split-vertical', name: 'Split right', checkCallback: onActiveLeaf(app, leaf => ws.splitLeaf(leaf, 'vertical')) },
+        { id: 'workspace:split-horizontal', name: 'Split down', checkCallback: onActiveLeaf(app, leaf => ws.splitLeaf(leaf, 'horizontal')) },
+        { id: 'workspace:toggle-pin', name: 'Toggle pin', checkCallback: onActiveLeaf(app, leaf => leaf.togglePinned()) },
+        ...Array.from({ length: 8 }, (_, i): Command => ({
+            id: `workspace:goto-tab-${i + 1}`,
+            name: `Go to tab #${i + 1}`,
+            hotkeys: key(String(i + 1), 'Mod'),
+            checkCallback: goToTab(app, () => i),
+        })),
+        { id: 'workspace:goto-last-tab', name: 'Go to last tab', hotkeys: key('9', 'Mod'), checkCallback: goToTab(app, count => count - 1) },
+        { id: 'app:go-back', name: 'Navigate back', hotkeys: key('ArrowLeft', 'Mod', 'Alt'), checkCallback: navigate(app, -1) },
+        { id: 'app:go-forward', name: 'Navigate forward', hotkeys: key('ArrowRight', 'Mod', 'Alt'), checkCallback: navigate(app, 1) },
         { id: 'workspace:next-tab', name: 'Go to next tab', hotkeys: key('Tab', 'Ctrl'), checkCallback: checking => (checking ? cycleTab(app, 0) : cycleTab(app, 1)) },
         {
             id: 'workspace:previous-tab',

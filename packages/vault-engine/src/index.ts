@@ -20,9 +20,9 @@ export { setRequestTransport, type RequestTransport } from './network.ts';
 export { App, type Command } from './app.ts';
 export { Component, Events } from './events.ts';
 export { setIcon } from './icons.ts';
-export { FuzzySuggestModal, Notice } from './ui.ts';
+export { FuzzySuggestModal, Keymap, Notice } from './ui.ts';
 export { printHotkey, type Hotkey } from './hotkeys.ts';
-export { ItemView, type WorkspaceLeaf } from './workspace.ts';
+export { FILE_DRAG_TYPE, ItemView, type WorkspaceLeaf } from './workspace.ts';
 export { parseMetadata, type CachedMetadata } from './markdown-parse.ts';
 export type { PluginBundle, PluginManifest, ModuleRunner } from './plugin.ts';
 export { TFile, TFolder, type TAbstractFile } from './vault.ts';
@@ -38,8 +38,10 @@ export interface EngineOptions {
     requestTransport?: RequestTransport;
     /** Load the plugins listed in `.obsidian/community-plugins.json`; default true. */
     loadPlugins?: boolean;
-    /** The note to open first; by default none, as in a vault Obsidian opens for the first time. */
+    /** The note to open first when no layout is restored; by default none, as in a vault Obsidian opens for the first time. */
     openPath?: string;
+    /** Restore the tabs and panes this browser had open for the vault, and keep them as they change; default true. */
+    restoreLayout?: boolean;
 }
 
 declare global {
@@ -51,7 +53,7 @@ declare global {
 
 /**
  * Starts an engine in this window and resolves once its layout is ready: the vault is read, the metadata cache
- * resolved, enabled plugins loaded and the first note open.
+ * resolved, enabled plugins loaded, and the layout restored or the first note open.
  *
  * Requires: no other engine runs in this window (plugins use the global `app`, as in Obsidian).
  * Promises: `window.app` is the returned App; plugin load failures are in `app.plugins.loadErrors`, not thrown.
@@ -69,6 +71,15 @@ export async function createEngine(options: EngineOptions): Promise<App> {
     document.body.addClass('theme-light');
     document.addEventListener('keydown', evt => app.handleKeydown(evt), true);
     document.addEventListener('click', evt => app.handleLinkClick(evt));
+    document.addEventListener('auxclick', evt => {
+        if (evt.button === 1) app.handleLinkClick(evt);
+    });
+    // The mouse's back and forward buttons go through the active tab's history; the browser would leave the page.
+    document.addEventListener('mouseup', evt => {
+        if (evt.button !== 3 && evt.button !== 4) return;
+        evt.preventDefault();
+        app.commands.executeCommandById(evt.button === 3 ? 'app:go-back' : 'app:go-forward');
+    });
 
     await app.vault.load();
     await app.metadataCache.initialize();
@@ -77,10 +88,12 @@ export async function createEngine(options: EngineOptions): Promise<App> {
     await app.plugins.loadManifests();
     if (options.loadPlugins !== false) await app.plugins.loadEnabledFromConfig();
 
-    const first = options.openPath ? app.vault.getAbstractFileByPath(options.openPath) : null;
-    const leaf = app.workspace.getLeaf(false);
-    if (first instanceof TFile) await leaf.openFile(first);
-    app.workspace.setActiveLeaf(leaf, { focus: false });
+    if (options.restoreLayout === false || !(await app.workspace.loadLayout())) {
+        const first = options.openPath ? app.vault.getAbstractFileByPath(options.openPath) : null;
+        const leaf = app.workspace.getLeaf(false);
+        if (first instanceof TFile) await leaf.openFile(first);
+        app.workspace.setActiveLeaf(leaf, { focus: false });
+    }
     app.workspace.markLayoutReady();
     return app;
 }

@@ -156,9 +156,28 @@ body {
     border-right: 1px solid var(--background-modifier-border);
 }
 
-.workspace-split {
+.workspace-ribbon.mod-right {
+    border-right: 0;
+    border-left: 1px solid var(--background-modifier-border);
+}
+
+/* The right ribbon only holds the right dock's toggle, so it shows only when the dock has something. */
+.workspace:not(:has(.mod-right-split .workspace-leaf)) > .workspace-ribbon.mod-right {
+    display: none;
+}
+
+.side-dock-actions {
     display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.workspace-split {
+    position: relative;
+    display: flex;
+    flex: 1;
     min-width: 0;
+    min-height: 0;
 }
 
 .workspace-split.mod-root {
@@ -175,6 +194,8 @@ body {
 
 .workspace-split.mod-left-split,
 .workspace-split.mod-right-split {
+    flex: none;
+    box-sizing: border-box;
     width: 260px;
     background: var(--background-secondary);
     border-right: 1px solid var(--background-modifier-border);
@@ -191,6 +212,7 @@ body {
 }
 
 .workspace-tabs {
+    position: relative;
     flex: 1;
     display: flex;
     flex-direction: column;
@@ -198,8 +220,56 @@ body {
     min-height: 0;
 }
 
-.workspace-tabs + .workspace-tabs {
+.workspace-split.mod-vertical > :not(hr) ~ :not(hr) {
     border-left: 1px solid var(--background-modifier-border);
+}
+
+.workspace-split.mod-horizontal > :not(hr) ~ :not(hr) {
+    border-top: 1px solid var(--background-modifier-border);
+}
+
+/* The edge that resizes an item against the next one, and a dock against the notes. */
+.workspace-leaf-resize-handle {
+    position: absolute;
+    z-index: 1;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    transition: background-color 0.1s 0.15s;
+}
+
+.workspace-leaf-resize-handle:hover {
+    background: color-mix(in oklch, var(--interactive-accent) 50%, transparent);
+}
+
+.workspace-split.mod-vertical > * > .workspace-leaf-resize-handle,
+.mod-sidedock > .workspace-leaf-resize-handle {
+    top: 0;
+    bottom: 0;
+    width: 5px;
+    cursor: col-resize;
+}
+
+.workspace-split.mod-vertical > * > .workspace-leaf-resize-handle,
+.mod-left-split > .workspace-leaf-resize-handle {
+    right: -3px;
+}
+
+.mod-right-split > .workspace-leaf-resize-handle {
+    left: -3px;
+}
+
+.workspace-split.mod-horizontal > * > .workspace-leaf-resize-handle {
+    left: 0;
+    right: 0;
+    bottom: -3px;
+    height: 5px;
+    cursor: row-resize;
+}
+
+.workspace-split > div:last-of-type > .workspace-leaf-resize-handle {
+    display: none;
 }
 
 .workspace-tab-header-container {
@@ -211,13 +281,15 @@ body {
 
 .workspace-tab-header-container-inner {
     display: flex;
+    min-width: 0;
     overflow-x: auto;
+    scrollbar-width: none;
 }
 
 .workspace-tab-header {
     display: flex;
     align-items: center;
-    padding: 0 12px;
+    padding: 0 6px 0 12px;
     font-size: var(--font-ui-small);
     color: var(--text-muted);
     cursor: pointer;
@@ -229,10 +301,102 @@ body {
     color: var(--text-normal);
 }
 
+/* The selected tab of the group being worked in is underlined. */
+.workspace-split.mod-root .workspace-tabs.mod-active .workspace-tab-header.is-active {
+    box-shadow: inset 0 -2px 0 var(--interactive-accent);
+}
+
 .workspace-tab-header-inner {
     display: flex;
     align-items: center;
     gap: 6px;
+}
+
+.workspace-tab-header-inner-title {
+    max-width: 180px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.workspace-tab-header-inner-close-button,
+.workspace-tab-header-status-icon,
+.workspace-tab-header-new-tab {
+    --icon-size: 14px;
+    padding: 2px;
+}
+
+.workspace-tab-header:not(:hover, .is-active) .workspace-tab-header-inner-close-button,
+.workspace-tab-header.is-pinned .workspace-tab-header-inner-close-button {
+    visibility: hidden;
+}
+
+.workspace-tab-header.is-pinned .workspace-tab-header-inner-close-button {
+    display: none;
+}
+
+.workspace-tab-header-new-tab {
+    align-self: center;
+    margin: 0 6px;
+}
+
+/* Side docks: tabs are icons named by their tooltips, and views show no header. */
+.mod-sidedock .workspace-tab-header {
+    padding: 0 8px;
+}
+
+.mod-sidedock .workspace-tab-header-inner-title,
+.mod-sidedock .workspace-tab-header-inner-close-button,
+.mod-sidedock .workspace-tab-header-new-tab,
+.mod-sidedock .view-header {
+    display: none;
+}
+
+.view-header-nav-buttons {
+    display: flex;
+    gap: 2px;
+}
+
+.view-header-nav-buttons > .is-disabled {
+    opacity: 0.4;
+    pointer-events: none;
+}
+
+.empty-state {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+}
+
+.empty-state-action-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.empty-state-action {
+    display: flex;
+    justify-content: space-between;
+    gap: 24px;
+    color: var(--text-accent);
+    cursor: pointer;
+}
+
+.empty-state-action:hover {
+    color: var(--text-accent-hover);
+}
+
+.empty-state-action-hotkey {
+    color: var(--text-faint);
+}
+
+.workspace-drop-overlay {
+    position: fixed;
+    z-index: var(--layer-popover);
+    pointer-events: none;
+    background: color-mix(in oklch, var(--interactive-accent) 15%, transparent);
+    border-radius: var(--radius-s);
 }
 
 .workspace-tab-container {
@@ -246,14 +410,6 @@ body {
     display: flex;
     flex-direction: column;
     min-width: 0;
-}
-
-.workspace-tabs .workspace-leaf:not(.mod-active) {
-    display: none;
-}
-
-.workspace-tabs:not(:has(.workspace-leaf.mod-active)) .workspace-leaf:first-child {
-    display: flex;
 }
 
 .workspace-leaf-content {

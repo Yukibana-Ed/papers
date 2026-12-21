@@ -237,13 +237,15 @@ export class SettingDialog extends Modal {
 }
 
 /** Which view shows which file extension, and how views are made (`app.viewRegistry`). */
-export class ViewRegistry {
+export class ViewRegistry extends Events {
     viewByType: Record<string, ViewCreator> = {};
     typeByExtension: Record<string, string> = {};
 
+    /** Registers `creator` for `type` and fires 'view-registered'. Requires: `type` is not registered. */
     registerView(type: string, creator: ViewCreator): void {
         if (this.viewByType[type]) throw new Error(`Attempting to register an existing view type "${type}"`);
         this.viewByType[type] = creator;
+        this.trigger('view-registered', type);
     }
 
     unregisterView(type: string): void {
@@ -767,6 +769,9 @@ export class App {
         this.metadataTypeManager = new MetadataTypeManager(this);
         this.foldManager = new FoldManager(this);
         this.vault.on('rename', (file: TAbstractFile) => this.workspace.onFileRename(file));
+        this.viewRegistry.on('view-registered', (type: string) => {
+            for (const leaf of this.workspace.getAllLeaves()) void leaf.showPending(type).catch((e: unknown) => console.error(e));
+        });
         registerCoreCommands(this);
     }
 

@@ -5,14 +5,14 @@ import '@yukibana/design/tokens.css';
 import '@yukibana/papers-vault-engine/styles.css';
 import './app.css';
 
-import { createEngine, ItemView, MemoryAdapter, Notice, type App, type PluginManifest, type WorkspaceLeaf } from '@yukibana/papers-vault-engine';
+import { createEngine, FILE_DRAG_TYPE, ItemView, Keymap, MemoryAdapter, Notice, type App, type PluginManifest, type WorkspaceLeaf } from '@yukibana/papers-vault-engine';
 
 import { DEMO_VAULT } from './demo.ts';
 import { openStoredVault } from './storage.ts';
 
 const EXPLORER = 'file-explorer';
 
-/** The vault's files as a list; a click opens the file. */
+/** The vault's files as a list: a click opens the file (Ctrl+click or a middle-click in a new tab), a drag places it. */
 class ExplorerView extends ItemView {
     getViewType(): string {
         return EXPLORER;
@@ -42,9 +42,14 @@ class ExplorerView extends ItemView {
         el.addClass('vault-files');
         const active = this.app.workspace.getActiveFile();
         for (const file of this.app.vault.getFiles().toSorted((a, b) => a.path.localeCompare(b.path))) {
-            const item = el.createDiv({ cls: 'vault-file', text: file.extension === 'md' ? file.path.slice(0, -3) : file.path });
+            const item = el.createDiv({ cls: 'vault-file', text: file.extension === 'md' ? file.path.slice(0, -3) : file.path, attr: { draggable: 'true' } });
             item.toggleClass('is-active', file === active);
-            item.addEventListener('click', evt => void this.app.workspace.getLeaf(evt.ctrlKey || evt.metaKey).openFile(file));
+            const open = (evt: MouseEvent) => void this.app.workspace.getLeaf(Keymap.isModEvent(evt)).openFile(file);
+            item.addEventListener('click', open);
+            item.addEventListener('auxclick', evt => {
+                if (evt.button === 1) open(evt);
+            });
+            item.addEventListener('dragstart', evt => evt.dataTransfer?.setData(FILE_DRAG_TYPE, file.path));
             item.addEventListener('contextmenu', evt => this.app.workspace.openFileMenu(evt, file));
         }
     }
@@ -119,9 +124,7 @@ function wireChrome(app: App, replace: (files: Record<string, Uint8Array>) => Pr
     const commandButton = (elId: string, commandId: string) => {
         const el = document.getElementById(elId);
         if (!el) return;
-        const name = el.getAttribute('aria-label') ?? '';
-        const keys = app.hotkeyManager.printHotkeyForCommand(commandId);
-        el.setAttribute('title', keys ? `${name} · ${keys}` : name);
+        el.setAttribute('title', app.workspace.describeCommand(el.getAttribute('aria-label') ?? '', commandId));
         el.addEventListener('click', () => app.commands.executeCommandById(commandId));
     };
     commandButton('commands', 'command-palette:open');
@@ -147,7 +150,7 @@ async function main(): Promise<void> {
             start: async files => {
                 const adapter = new MemoryAdapter('harness');
                 adapter.seed(files);
-                return createEngine({ adapter, containerEl, requestTransport: viaProxy });
+                return createEngine({ adapter, containerEl, requestTransport: viaProxy, restoreLayout: false });
             },
         };
         return;

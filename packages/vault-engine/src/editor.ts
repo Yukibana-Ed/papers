@@ -28,7 +28,7 @@ import { tags as t } from '@lezer/highlight';
 import { Compartment, EditorSelection, EditorState, type Extension, StateEffect, StateField } from '@codemirror/state';
 import { EditorView, keymap, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import type { App } from './app.ts';
-import { PopoverSuggest, type Instruction } from './ui.ts';
+import { Keymap, PopoverSuggest, type Instruction } from './ui.ts';
 import type { TFile } from './vault.ts';
 
 import type { EditorChange, EditorPosition, EditorRange, EditorSuggestTriggerInfo, EditorTransaction } from 'obsidian';
@@ -377,6 +377,50 @@ export function createEditorView(
     });
     view.dispatch({ effects: [setInfo.of(info()), setView.of(view)] });
     return view;
+}
+
+/** A link in a line of Markdown: the note or URL it points at, and whether it is a URL. */
+export interface LineLink {
+    target: string;
+    external: boolean;
+}
+
+const WIKILINK = /\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g;
+const MARKDOWN_LINK = /\[[^\]]*\]\((?:<([^>]*)>|([^)\s]*))(?:\s+"[^"]*")?\)/g;
+const BARE_URL = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>()[\]]+/gi;
+const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
+
+/** The link in `line` that column `ch` is on (a wikilink, a Markdown link or a bare URL), or null. */
+export function linkAt(line: string, ch: number): LineLink | null {
+    const at = (m: RegExpMatchArray) => m.index !== undefined && ch >= m.index && ch <= m.index + m[0].length;
+    const wiki = [...line.matchAll(WIKILINK)].find(at)?.[1];
+    if (wiki !== undefined) return { target: wiki, external: false };
+    const md = [...line.matchAll(MARKDOWN_LINK)].find(at);
+    const target = md ? (md[1] ?? md[2] ?? '') : [...line.matchAll(BARE_URL)].find(at)?.[0];
+    if (!target) return null;
+    if (SCHEME.test(target)) return { target, external: true };
+    try {
+        return { target: decodeURI(target), external: false };
+    } catch {
+        return { target, external: false };
+    }
+}
+
+/** Calls `open` on a Mod+click (Cmd on macOS) on a link, instead of adding a cursor there. */
+export function modClickLinks(open: (link: LineLink, evt: MouseEvent) => void): Extension {
+    return EditorView.domEventHandlers({
+        mousedown(evt, view) {
+            if (evt.button !== 0 || !Keymap.isModifier(evt, 'Mod')) return false;
+            const pos = view.posAtCoords({ x: evt.clientX, y: evt.clientY });
+            if (pos === null) return false;
+            const line = view.state.doc.lineAt(pos);
+            const link = linkAt(line.text, pos - line.from);
+            if (!link) return false;
+            evt.preventDefault();
+            open(link, evt);
+            return true;
+        },
+    });
 }
 
 /** Obsidian's editor token classes (cm-header-1, cm-strong, cm-link…), which themes and plugin styles target. */
