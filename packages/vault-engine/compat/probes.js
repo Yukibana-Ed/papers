@@ -38,39 +38,21 @@ export async function probeApi(arg) {
     return { exports, paths };
 }
 
-/** A rendered tree as JSON: tags, sorted classes, the attributes that carry meaning, and trimmed text. */
-function serialize(node) {
-    if (node.nodeType === 3) {
-        const t = node.textContent.replace(/\s+/g, ' ').trim();
-        return t ? t : null;
-    }
-    if (node.nodeType !== 1) return null;
-    const tag = node.tagName.toLowerCase();
-    if (tag === 'svg' || tag === 'style' || tag === 'script') return null;
-    const out = { t: tag };
-    const cls = [...node.classList].filter(c => !c.startsWith('is-hidden')).toSorted((a, b) => a.localeCompare(b));
-    if (cls.length) out.c = cls.join(' ');
-    for (const a of ['href', 'data-href', 'src', 'alt', 'data-callout', 'data-task', 'type', 'data-heading', 'colspan', 'start']) {
-        const v = node.getAttribute(a);
-        if (v !== null) out[a] = a === 'src' && v.startsWith('blob:') ? 'blob:' : v.replace(/^app:\/\/[^/]+\//, 'app://');
-    }
-    if (tag === 'input' && node.type === 'checkbox') out.checked = node.checked;
-    const kids = [];
-    for (const c of node.childNodes) {
-        const s = serialize(c);
-        if (s !== null) kids.push(s);
-    }
-    if (kids.length) out.k = kids;
-    return out;
-}
-
-/** Each note rendered as the reading view renders it, serialised, with the errors rendering raised. */
+/**
+ * Each note rendered as the reading view renders it, with the errors rendering raised, and for each code block language
+ * a plugin registered that the note uses: whether its processor ran and drew something (filled or replaced its element).
+ */
 export async function probeRender(arg) {
     const o = window.__obsidian;
+    const processors = o.MarkdownPreviewRenderer.codeBlockProcessors;
     const out = {};
     for (const path of arg.paths) {
         const file = app.vault.getAbstractFileByPath(path);
         const text = await app.vault.cachedRead(file);
+        const used = [...processors.keys()].filter(lang => new RegExp('^\\s*(```|~~~)\\s*' + lang.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*$', 'm').test(text));
+        const els = {};
+        const originals = new Map(used.map(lang => [lang, processors.get(lang)]));
+        for (const [lang, fn] of originals) processors.set(lang, (source, el, ctx) => ((els[lang] = el), fn(source, el, ctx)));
         const el = document.createElement('div');
         el.className = 'markdown-preview-view markdown-rendered';
         document.body.append(el);
@@ -80,10 +62,16 @@ export async function probeRender(arg) {
         try {
             await o.MarkdownRenderer.render(app, text, el, path, component);
             await new Promise(r => setTimeout(r, 300));
-            out[path] = { tree: serialize(el).k ?? [], errors: errors.stop() };
+            const blocks = {};
+            for (const lang of used) {
+                const b = els[lang];
+                blocks[lang] = !b ? 'not called' : !b.isConnected || b.childNodes.length > 0 ? 'drew' : 'empty';
+            }
+            out[path] = { blocks, errors: errors.stop() };
         } catch (e) {
             out[path] = { threw: String(e), errors: errors.stop() };
         }
+        for (const [lang, fn] of originals) if (processors.get(lang)) processors.set(lang, fn);
         component.unload();
         el.remove();
     }

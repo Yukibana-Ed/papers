@@ -1,12 +1,15 @@
 // The compatibility suite, without Obsidian: the engine is checked against the documented API (the MIT-licensed
 // obsidian.d.ts) and against the plugins themselves, which act as the judge: each must find what its code uses, register
-// what its code declares, and load, run its commands, open its settings and views and render without errors.
+// what its code declares, and load, run its commands, open its settings and views and render without errors, its views
+// and code blocks drawing something.
 //
-//   node compat/run.ts [--set dev|heldout|all] [--only <id,…>] [--cache <dir>] [--update-lock] [--update-baseline] [--check]
+//   node compat/run.ts [--set dev|heldout|all] [--only <id,…>] [--cache <dir>] [--update-lock] [--add-heldout <n>]
+//                      [--update-baseline] [--check]
 //
-// dev is the 30 most-downloaded plugins that run without Node, heldout the next 30, as plugins.lock.json pins them;
-// --update-lock re-ranks and re-pins all 60 first. --check fails on any check that passed in baseline.json and fails
-// now. The report goes to compat/report/ (report.md and report.json).
+// The sets are plugins.lock.json's (see plugins.ts). --update-lock re-pins every locked plugin to its current release;
+// --add-heldout adds the next n most-downloaded plugins to the held-out set. --check fails on any check that passed in
+// baseline.json (written from the development set) and fails now. The report goes to compat/report/ (report.md and
+// report.json).
 
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -15,8 +18,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
-import { documentedApi, emptyLayer, pluginUse, record, type Accepted, type LayerResult, type PluginUse } from './compare.ts';
-import { pluginSet, updateLock, type CachedPlugin } from './plugins.ts';
+import { STUBS, documentedApi, emptyLayer, pluginUse, record, type LayerResult, type PluginUse } from './compare.ts';
+import { addHeldout, pluginSet, updateLock, type CachedPlugin } from './plugins.ts';
 import * as probes from './probes.js';
 import { engineWorld, type Session, type VaultFiles, type World } from './worlds.ts';
 
@@ -27,6 +30,7 @@ const { values: opts } = parseArgs({
         only: { type: 'string' },
         cache: { type: 'string', default: join(here, '..', 'node_modules', '.cache', 'compat') },
         'update-lock': { type: 'boolean', default: false },
+        'add-heldout': { type: 'string' },
         'update-baseline': { type: 'boolean', default: false },
         check: { type: 'boolean', default: false },
         port: { type: 'string', default: '5191' },
@@ -70,8 +74,6 @@ Last line.
 /** Commands run per plugin, at most: past this, a plugin's commands are mostly variants of the same few. */
 const MAX_COMMANDS = 40;
 
-const sets: Record<string, [number, number]> = { dev: [0, 30], heldout: [30, 30], all: [0, 60] };
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Vaults
 
@@ -91,7 +93,7 @@ function vault(notes: VaultFiles, plugins: CachedPlugin[]): VaultFiles {
 // ---------------------------------------------------------------------------------------------------------------------
 // Running probes
 
-const helpers = ['serialize', 'closeOverlays', 'catchErrors'];
+const helpers = ['closeOverlays', 'catchErrors'];
 const probeSource = readFileSync(join(here, 'probes.js'), 'utf8');
 
 /** A function's source from probes.js, by name. Requires: it is declared there as `[export] [async] function name(`. */
@@ -111,10 +113,13 @@ async function run(session: Session, probe: string, arg: unknown, timeoutMs = 12
     if (process.env['COMPAT_TRACE']) console.log(`  ${probe} ${new Date().toISOString().slice(11, 19)}`);
     const prelude = helpers.map(sourceOf).join('\n');
     const expr = `(async () => { ${prelude}\n return (${sourceOf(probe)})(${JSON.stringify(arg ?? null)}); })()`;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-        return await Promise.race([session.page.evaluate(expr), new Promise((_r, reject) => setTimeout(() => reject(new Error('probe timed out')), timeoutMs))]);
+        return await Promise.race([session.page.evaluate(expr), new Promise((_r, reject) => (timer = setTimeout(() => reject(new Error('probe timed out')), timeoutMs)))]);
     } catch (e) {
         return { probeFailed: String(e).slice(0, 300) };
+    } finally {
+        clearTimeout(timer);
     }
 }
 
@@ -127,7 +132,7 @@ interface PluginAnswers {
     load: { loaded: boolean; commands: string[]; ribbon: string[]; settingTab: boolean; views: string[] };
     behave: { commands: Record<string, Outcome>; settings: (Outcome & { items: number }) | null } | ProbeFailed;
     views: Record<string, Outcome & { drew: boolean }> | ProbeFailed;
-    render: Record<string, { tree?: unknown; threw?: string; errors: string[] }> | ProbeFailed;
+    render: Record<string, { blocks?: Record<string, 'drew' | 'empty' | 'not called'>; threw?: string; errors: string[] }> | ProbeFailed;
     errors: string[];
     /** Hosts the plugin tried to reach (the world is offline). */
     offline: string[];
@@ -197,13 +202,12 @@ const failed = (o: Outcome | undefined): string => (o ? (o.threw ?? o.errors[0] 
 
 /**
  * The highest step a plugin reaches: it loads without errors; it registers what its code declares and finds every
- * name it uses; its commands, settings and views run without errors; the fixture renders without errors, and its code
- * blocks that a plugin owns are drawn.
+ * name it uses; its commands, settings and views run without errors and its views draw something; the fixture renders
+ * without errors, and each of the plugin's code blocks in it is drawn.
  */
-function judgePlugin(id: string, use: PluginUse, a: PluginAnswers, exports: Set<string>, accepted: Accepted[]): { ladder: Ladder; notes: string[] } {
+function judgePlugin(use: PluginUse, a: PluginAnswers, exports: Set<string>): { ladder: Ladder; notes: string[] } {
     const notes: string[] = a.offline?.length ? [`offline: tried ${a.offline.join(', ')}`] : [];
-    const skip = (step: string) => accepted.some(x => x.key === `plugin:${id} ${step}`);
-    if (!a.load?.loaded || (a.errors.length && !skip('loads'))) {
+    if (!a.load?.loaded || a.errors.length) {
         notes.push(`load: ${a.load?.loaded ? 'errors' : 'not loaded'}`, ...a.errors.slice(0, 3));
         return { ladder: 'fails to load', notes };
     }
@@ -215,7 +219,7 @@ function judgePlugin(id: string, use: PluginUse, a: PluginAnswers, exports: Set<
         d.views && !a.load.views.length && 'views',
         d.ribbon && !a.load.ribbon.length && 'ribbon icons',
     ].filter(Boolean);
-    if ((missingNames.length || missingKinds.length) && !skip('registers')) {
+    if (missingNames.length || missingKinds.length) {
         if (missingNames.length) notes.push(`uses names the module lacks: ${missingNames.join(', ')}`);
         if (missingKinds.length) notes.push(`its code declares, nothing registered: ${missingKinds.join(', ')}`);
         return { ladder: 'loads', notes };
@@ -243,37 +247,39 @@ function judgePlugin(id: string, use: PluginUse, a: PluginAnswers, exports: Set<
         notes.push(`views: ${a.views.probeFailed}`);
     } else {
         for (const [type, o] of Object.entries(a.views)) {
-            const f = failed(o);
+            const f = failed(o) || (o.drew ? '' : 'drew nothing');
             if (f) {
                 runs = false;
                 notes.push(`view ${type}: ${f}`);
             }
         }
     }
-    if (!runs && !skip('runs')) return { ladder: 'registers', notes };
+    if (!runs) return { ladder: 'registers', notes };
     const r = probeFailed(a.render) ? { threw: a.render.probeFailed, errors: [] } : a.render['fixture.md'];
-    const rf = !r ? 'missing' : (r.threw ?? r.errors[0] ?? '');
-    if (rf && !skip('renders')) {
+    const undrawn = Object.entries(r?.blocks ?? {}).filter(([, state]) => state !== 'drew');
+    const rf = !r ? 'missing' : (r.threw ?? r.errors[0] ?? undrawn.map(([lang, state]) => `code block ${lang}: ${state}`).join('; '));
+    if (rf) {
         notes.push(`render: ${rf}`);
         return { ladder: 'runs', notes };
     }
     return { ladder: 'renders', notes };
 }
 
-/** The api layer: every documented export exists with its kind, every documented method on its class. */
-function judgeApi(api: { exports: Record<string, { kind: string; members: string[] }> }, dts: string, accepted: Accepted[]): LayerResult {
+/** The api layer: every documented export exists with its kind, every documented method on its class; stubs fail. */
+function judgeApi(api: { exports: Record<string, { kind: string; members: string[] }> }, dts: string): LayerResult {
     const layer = emptyLayer();
     for (const [name, doc] of documentedApi(dts)) {
         const e = api.exports[name];
         const want = doc.kind === 'class' || doc.kind === 'function' ? 'function' : null;
-        record(layer, accepted, `api:${name}`, !e ? 'missing' : want && e.kind !== want ? `is ${e.kind}, documented as ${doc.kind}` : '');
-        for (const m of doc.methods) record(layer, accepted, `api:${name}.${m}`, e?.members.includes(m) ? '' : 'missing');
+        const stub = STUBS.has(name) ? 'stub' : '';
+        record(layer, `api:${name}`, !e ? 'missing' : want && e.kind !== want ? `is ${e.kind}, documented as ${doc.kind}` : stub);
+        for (const m of doc.methods) record(layer, `api:${name}.${m}`, e?.members.includes(m) ? stub : 'missing');
     }
     return layer;
 }
 
 /** The uses layer: every name and `app` path the plugins' code reads exists in the engine. */
-function judgeUses(uses: Map<string, PluginUse>, api: { exports: Record<string, unknown>; paths: Record<string, string> }, accepted: Accepted[]): LayerResult {
+function judgeUses(uses: Map<string, PluginUse>, api: { exports: Record<string, unknown>; paths: Record<string, string> }): LayerResult {
     const layer = emptyLayer();
     const names = new Map<string, string[]>();
     const paths = new Map<string, string[]>();
@@ -281,8 +287,8 @@ function judgeUses(uses: Map<string, PluginUse>, api: { exports: Record<string, 
         for (const n of u.exports) names.set(n, [...(names.get(n) ?? []), id]);
         for (const p of u.appPaths) paths.set(p, [...(paths.get(p) ?? []), id]);
     }
-    for (const [n, ids] of names) record(layer, accepted, `uses:${n}`, n in api.exports ? '' : `missing, used by ${ids.join(', ')}`);
-    for (const [p, ids] of paths) record(layer, accepted, `uses:${p}`, (api.paths[p] ?? 'undefined') !== 'undefined' ? '' : `undefined, used by ${ids.join(', ')}`);
+    for (const [n, ids] of names) record(layer, `uses:${n}`, n in api.exports ? '' : `missing, used by ${ids.join(', ')}`);
+    for (const [p, ids] of paths) record(layer, `uses:${p}`, (api.paths[p] ?? 'undefined') !== 'undefined' ? '' : `undefined, used by ${ids.join(', ')}`);
     return layer;
 }
 
@@ -308,15 +314,15 @@ async function startServer(port: string): Promise<() => void> {
 }
 
 async function main(): Promise<void> {
-    const [from, count] = sets[opts.set ?? 'dev'] ?? [0, 30];
+    const set = opts.set === 'heldout' || opts.set === 'all' ? opts.set : 'dev';
     const only = opts.only?.split(',');
     const reportDir = join(here, 'report');
     await mkdir(join(reportDir, 'plugins'), { recursive: true });
-    const accepted = JSON.parse(readFileSync(join(here, 'accepted.json'), 'utf8')) as Accepted[];
     const dts = join(here, '..', 'node_modules', 'obsidian', 'obsidian.d.ts');
 
-    if (opts['update-lock']) await updateLock(opts.cache ?? '', 60);
-    let plugins = await pluginSet(opts.cache ?? '', from, count);
+    if (opts['update-lock']) await updateLock(opts.cache ?? '');
+    if (opts['add-heldout']) await addHeldout(opts.cache ?? '', Number(opts['add-heldout']));
+    let plugins = await pluginSet(opts.cache ?? '', set);
     if (only) plugins = plugins.filter(p => only.includes(p.id));
     const documented = new Set(documentedApi(dts).keys());
     const uses = new Map(plugins.map(p => [p.id, pluginUse(p.main, documented)]));
@@ -328,14 +334,14 @@ async function main(): Promise<void> {
     try {
         console.log('engine: api');
         const { api, base } = await answerApi(world, allPaths);
-        report.core['api'] = judgeApi(api, dts, accepted);
-        report.core['uses'] = judgeUses(uses, api, accepted);
+        report.core['api'] = judgeApi(api, dts);
+        report.core['uses'] = judgeUses(uses, api);
         const exports = new Set(Object.keys(api.exports));
         for (const p of plugins) {
             console.log(`engine: ${p.id}`);
             const a = await answerPlugin(world, p, base);
             await writeFile(join(reportDir, 'plugins', `${p.id}.json`), JSON.stringify(a, null, 1));
-            report.plugins[p.id] = { rank: p.rank, ...judgePlugin(p.id, uses.get(p.id) ?? pluginUse('', documented), a, exports, accepted) };
+            report.plugins[p.id] = { rank: p.rank, ...judgePlugin(uses.get(p.id) ?? pluginUse('', documented), a, exports) };
         }
     } finally {
         await world.dispose();
@@ -348,7 +354,7 @@ async function main(): Promise<void> {
 
     const baselineFile = join(here, 'baseline.json');
     const passing = passingChecks(report);
-    if (opts['update-baseline']) await writeFile(baselineFile, `${JSON.stringify({ ...passing, plugins: passing.plugins.toSorted() }, null, 2)}\n`);
+    if (opts['update-baseline']) await writeFile(baselineFile, `${JSON.stringify({ ...passing, plugins: passing.plugins.toSorted() }, null, 1)}\n`);
     if (opts.check && existsSync(baselineFile)) {
         const regressed = regressions(JSON.parse(readFileSync(baselineFile, 'utf8')) as Passing, passing);
         if (regressed.length) {
@@ -364,32 +370,35 @@ interface Report {
     plugins: Record<string, { rank: number; ladder: Ladder; notes: string[] }>;
 }
 
-/** What passes: per core layer, how many checks (passed or accepted); per plugin, each ladder step it reaches. */
+/** What passes: per core layer, each passing check's key; per plugin, each ladder step it reaches. */
 interface Passing {
-    core: Record<string, number>;
+    core: Record<string, string[]>;
     plugins: string[];
 }
 
 function passingChecks(report: Report): Passing {
-    const core: Record<string, number> = {};
-    for (const [name, layer] of Object.entries(report.core)) core[name] = layer.passed + layer.accepted.length;
+    const core: Record<string, string[]> = {};
+    for (const [name, layer] of Object.entries(report.core)) core[name] = layer.passed.toSorted();
     const plugins: string[] = [];
     for (const [id, p] of Object.entries(report.plugins)) for (const step of LADDER.slice(1, LADDER.indexOf(p.ladder) + 1)) plugins.push(`plugin:${id} ${step}`);
     return { core, plugins };
 }
 
-/** What passed in `baseline` and does not now: a core layer passing fewer checks, a plugin step no longer reached. */
+/** What passed in `baseline` and does not now: a core check that fails or is no longer made, a plugin step no longer reached. */
 function regressions(baseline: Passing, now: Passing): string[] {
     const out: string[] = [];
-    for (const [name, count] of Object.entries(baseline.core)) if ((now.core[name] ?? 0) < count) out.push(`${name}: ${now.core[name] ?? 0} pass, baseline ${count}`);
+    for (const [name, keys] of Object.entries(baseline.core)) {
+        const passing = new Set(now.core[name] ?? []);
+        for (const key of keys) if (!passing.has(key)) out.push(key);
+    }
     const reached = new Set(now.plugins);
     for (const key of baseline.plugins) if (!reached.has(key)) out.push(key);
     return out;
 }
 
 function markdownReport(report: Report): string {
-    const lines = ['# Compatibility report', '', '| Layer | Pass | Accepted | Fail | Total |', '| --- | ---: | ---: | ---: | ---: |'];
-    for (const [name, l] of Object.entries(report.core)) lines.push(`| ${name} | ${l.passed} | ${l.accepted.length} | ${Object.keys(l.failed).length} | ${l.total} |`);
+    const lines = ['# Compatibility report', '', '| Layer | Pass | Fail | Total |', '| --- | ---: | ---: | ---: |'];
+    for (const [name, l] of Object.entries(report.core)) lines.push(`| ${name} | ${l.passed.length} | ${Object.keys(l.failed).length} | ${l.total} |`);
     lines.push('', '| Rank | Plugin | Ladder |', '| ---: | --- | --- |');
     for (const [id, p] of Object.entries(report.plugins).toSorted((a, b) => a[1].rank - b[1].rank)) lines.push(`| ${p.rank} | ${id} | ${p.ladder} |`);
     const counts = LADDER.map(step => `${step}: ${Object.values(report.plugins).filter(p => LADDER.indexOf(p.ladder) >= LADDER.indexOf(step)).length}`);
