@@ -9,6 +9,7 @@ import { requestUrl } from './network.ts';
 import { MarkdownPreviewRenderer, type MarkdownPostProcessor, type MarkdownPostProcessorContext } from './render.ts';
 import type { PluginSettingTab } from './settings.ts';
 import { Modal } from './ui.ts';
+import { isFolderName } from './util.ts';
 import type { ViewCreator } from './workspace.ts';
 
 import type { PluginManifest } from 'obsidian';
@@ -296,6 +297,8 @@ export class Plugins {
         for (const folder of (await this.app.vault.adapter.list(dir)).folders) {
             try {
                 const manifest = JSON.parse(await this.app.vault.adapter.read(`${folder}/manifest.json`)) as PluginManifest;
+                if (typeof manifest.id !== 'string' || typeof manifest.name !== 'string' || !isFolderName(manifest.id))
+                    throw new Error(`${folder}/manifest.json has no valid id and name`);
                 manifest.dir = folder;
                 this.manifests[manifest.id] = manifest;
             } catch (e) {
@@ -304,8 +307,13 @@ export class Plugins {
         }
     }
 
-    /** Writes a release's files into the vault's plugin folder and remembers the manifest. */
+    /**
+     * Writes a release's files into the vault's plugin folder and remembers the manifest; a loaded copy of the plugin is
+     * unloaded first, so enabling it runs the new code. Requires: the id is a folder name (see isFolderName); throws otherwise.
+     */
     async install(bundle: PluginBundle): Promise<void> {
+        if (!isFolderName(bundle.manifest.id)) throw new Error(`Not a plugin id: ${bundle.manifest.id}`);
+        if (this.plugins[bundle.manifest.id]) await this.disablePlugin(bundle.manifest.id);
         const dir = `${this.app.vault.configDir}/plugins/${bundle.manifest.id}`;
         await this.app.vault.adapter.mkdir(dir);
         await this.app.vault.adapter.write(`${dir}/manifest.json`, JSON.stringify(bundle.manifest, null, 2));
@@ -337,8 +345,12 @@ export class Plugins {
     async disablePlugin(id: string): Promise<void> {
         const plugin = this.plugins[id];
         if (plugin) {
-            plugin.unload();
             delete this.plugins[id];
+            try {
+                plugin.unload();
+            } catch (e) {
+                console.error(`Plugin failure on unload: ${id}`, e);
+            }
         }
         this.styleEls.get(id)?.remove();
         this.styleEls.delete(id);
@@ -407,7 +419,8 @@ export class Plugins {
         } catch (e) {
             this.loadErrors.set(id, e);
             console.error(`Plugin failure: ${id}`, e);
-            delete this.plugins[id];
+            // What it registered before failing (commands, views, events, styles) goes with it.
+            await this.disablePlugin(id).catch((err: unknown) => console.error(err));
             return false;
         }
     }

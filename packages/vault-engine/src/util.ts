@@ -26,6 +26,16 @@ export function resolveRelative(path: string, sourceFolder: string): string | nu
     return parts.join('/');
 }
 
+/** Whether `name` can be one folder or file name in the vault: not empty, `.` or `..`, and without slashes or control characters. */
+export function isFolderName(name: string): boolean {
+    if (name === '' || name === '.' || name === '..') return false;
+    for (let i = 0; i < name.length; i++) {
+        const c = name.charCodeAt(i);
+        if (c < 32 || c === 0x2f || c === 0x5c) return false;
+    }
+    return true;
+}
+
 /** Splits link text into its path and its `#subpath` (heading or `#^block`). */
 export function parseLinktext(linktext: string): { path: string; subpath: string } {
     const i = linktext.indexOf('#');

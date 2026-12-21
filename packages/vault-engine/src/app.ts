@@ -19,6 +19,8 @@ import { normalizePath, parseYaml, stringifyYaml, getFrontMatterInfo, parseLinkt
 import { TFile, TFolder, Vault, type TAbstractFile } from './vault.ts';
 import { MarkdownView, Workspace, type ViewCreator } from './workspace.ts';
 
+import type { ReferenceCache } from 'obsidian';
+
 export type { Hotkey } from './hotkeys.ts';
 
 /** A command, as plugins define it. */
@@ -410,31 +412,54 @@ export class FileManager {
         return this.app.vault.create(path, content);
     }
 
-    /** Moves `file` to `newPath` and rewrites the links to it. */
+    /**
+     * Moves `file` to `newPath` and rewrites every link and embed that resolved to it, in the same form (wikilink or
+     * Markdown link), with its subpath and alias. Links to another note of the same name stay as they are, and so does
+     * a link whose text changed since the note was indexed.
+     */
     async renameFile(file: TAbstractFile, newPath: string): Promise<void> {
-        const oldPath = file.path;
-        const linkers: TFile[] = [];
-        if (file instanceof TFile) {
-            for (const [source, targets] of Object.entries(this.app.metadataCache.resolvedLinks))
-                if (oldPath in targets) {
-                    const f = this.app.vault.getFileByPath(source);
-                    if (f) linkers.push(f);
-                }
-        }
+        const refs = file instanceof TFile ? this.referencesTo(file) : new Map<string, ReferenceCache[]>();
         await this.app.vault.rename(file, normalizePath(newPath));
         if (!(file instanceof TFile)) return;
-        for (const source of linkers) {
-            const sourcePath = source.path;
-            await this.app.vault.process(source, text =>
-                text.replace(/(!?)\[\[([^\]|#\n]*)((?:#[^\]|\n]*)?)((?:\|[^\]\n]*)?)\]\]/g, (m, bang: string, target: string, sub: string, alias: string) => {
-                    const t = target.trim();
-                    if (t === '') return m;
-                    const resolvedOld = t === oldPath || `${t}.md` === oldPath || oldPath.endsWith(`/${t}.md`) || oldPath.endsWith(`/${t}`) || oldPath === `${t}.md`;
-                    if (!resolvedOld) return m;
-                    return `${bang}[[${this.app.metadataCache.fileToLinktext(file, sourcePath)}${sub}${alias}]]`;
-                }),
-            );
+        for (const [sourcePath, list] of refs) {
+            const source = this.app.vault.getFileByPath(sourcePath);
+            if (!source) continue;
+            await this.app.vault.process(source, text => {
+                let out = text;
+                for (const ref of list.toSorted((a, b) => b.position.start.offset - a.position.start.offset)) {
+                    const { start, end } = ref.position;
+                    if (out.slice(start.offset, end.offset) === ref.original) out = out.slice(0, start.offset) + this.relink(ref, file, sourcePath) + out.slice(end.offset);
+                }
+                return out;
+            });
         }
+    }
+
+    /** The links and embeds that resolve to `file` now, by the path of the note they are in. */
+    private referencesTo(file: TFile): Map<string, ReferenceCache[]> {
+        const out = new Map<string, ReferenceCache[]>();
+        const cache = this.app.metadataCache;
+        for (const [sourcePath, targets] of Object.entries(cache.resolvedLinks)) {
+            if (!(file.path in targets)) continue;
+            const meta = cache.getCache(sourcePath);
+            const refs = [...(meta?.links ?? []), ...(meta?.embeds ?? [])].filter(ref => cache.getFirstLinkpathDest(parseLinktext(ref.link).path, sourcePath) === file);
+            if (refs.length > 0) out.set(sourcePath, refs);
+        }
+        return out;
+    }
+
+    /** `ref` pointed at `file` from the note at `sourcePath`, written as it was: embed or not, wikilink (keeping its alias) or Markdown link (keeping its label). */
+    private relink(ref: ReferenceCache, file: TFile, sourcePath: string): string {
+        const { subpath } = parseLinktext(ref.link);
+        const embed = ref.original.startsWith('!') ? '!' : '';
+        if (ref.original.startsWith(`${embed}[[`)) {
+            // In a table the alias bar is written `\|`; it is kept as written.
+            const bar = ref.original.search(/\\?\|/);
+            const alias = bar === -1 ? '' : ref.original.slice(bar, -2);
+            return `${embed}[[${this.app.metadataCache.fileToLinktext(file, sourcePath)}${subpath}${alias}]]`;
+        }
+        const label = /^!?\[([^\]]*)\]/.exec(ref.original)?.[1] ?? '';
+        return `${embed}[${label}](${encodeURI(this.app.metadataCache.fileToLinktext(file, sourcePath, false) + subpath)})`;
     }
 
     /** A link to `file` written as the vault's settings say (wikilink or Markdown link). */

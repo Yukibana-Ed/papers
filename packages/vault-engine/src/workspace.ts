@@ -705,7 +705,7 @@ export abstract class FileView extends ItemView {
 /** A file view that can be edited. */
 export abstract class EditableFileView extends FileView {}
 
-/** A file view over the file's text: getViewData and setViewData, saved two seconds after a change. */
+/** A file view over the file's text: getViewData and setViewData, saved two seconds after a change, and at once when the page is hidden or left. */
 export abstract class TextFileView extends EditableFileView {
     data = '';
     requestSave: Debouncer<[], Promise<void>>;
@@ -713,6 +713,12 @@ export abstract class TextFileView extends EditableFileView {
     constructor(leaf: WorkspaceLeaf) {
         super(leaf);
         this.requestSave = debounce(() => this.save(), 2000, true);
+        // A tab switched away from or closed may never run its timers again: what was typed is written now.
+        const flush = () => void this.requestSave.run()?.catch((e: unknown) => console.error(e));
+        this.registerDomEvent(document, 'visibilitychange', () => {
+            if (document.visibilityState === 'hidden') flush();
+        });
+        this.registerDomEvent(window, 'pagehide', flush);
         this.registerEvent(this.app.vault.on('modify', (f: TAbstractFile) => void this.reloadIfChanged(f).catch((e: unknown) => console.error(e))));
     }
 

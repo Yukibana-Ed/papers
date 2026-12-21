@@ -134,3 +134,85 @@ describe('plugins', () => {
         expect(w.pluginSawModify).toBe(0);
     });
 });
+
+describe('renames (Help: Internal links, "Automatically update internal links")', () => {
+    it('rewrite the links that resolved to the note, in their own form, and leave links to a namesake alone', async () => {
+        const { app } = await engine({
+            'A/Note.md': '# H\n',
+            'B/Note.md': '',
+            'A/x.md': 'See [[Note]], [[Note#H|the heading]], ![[Note|100]] and [t](Note.md#H).\n\n| a | b |\n| - | - |\n| c | [[Note\\|alias]] |\n',
+            'B/y.md': 'Mine: [[Note]]\n',
+        });
+        const note = app.vault.getFileByPath('A/Note.md');
+        if (!note) throw new Error('no A/Note.md');
+        await app.fileManager.renameFile(note, 'A/Renamed.md');
+        expect(await app.vault.adapter.read('A/x.md')).toBe(
+            'See [[Renamed]], [[Renamed#H|the heading]], ![[Renamed|100]] and [t](Renamed.md#H).\n\n| a | b |\n| - | - |\n| c | [[Renamed\\|alias]] |\n',
+        );
+        expect(await app.vault.adapter.read('B/y.md')).toBe('Mine: [[Note]]\n');
+    });
+});
+
+describe('saving', () => {
+    it('writes what was typed at once when the page is hidden or left, not two seconds later', async () => {
+        const { app } = await engine({ 'a.md': 'one\n' });
+        const file = app.vault.getFileByPath('a.md');
+        if (!file) throw new Error('no a.md');
+        const leaf = app.workspace.getLeaf(false);
+        await leaf.openFile(file);
+        const view = leaf.view;
+        if (!(view instanceof MarkdownView)) throw new Error('not a MarkdownView');
+        view.editor.replaceRange('X', { line: 0, ch: 0 });
+        view.requestSave();
+        window.dispatchEvent(new Event('pagehide'));
+        await new Promise(r => setTimeout(r, 0));
+        expect(await app.vault.adapter.read('a.md')).toBe('Xone\n');
+    });
+});
+
+describe('plugin lifecycle', () => {
+    const failing = `module.exports = class extends require('obsidian').Plugin {
+        onload() { this.addCommand({ id: 'half', name: 'Half', callback: () => {} }); throw new Error('boom'); }
+    };`;
+    const versioned = (n: number) => `module.exports = class extends require('obsidian').Plugin { onload() { window.pluginVersion = ${n}; } };`;
+    const manifest = (id: string) => ({ id, name: id, version: '1.0.0', minAppVersion: '1.0.0', author: '', description: '' });
+
+    it('a plugin whose onload throws leaves nothing it registered behind', async () => {
+        const { app } = await engine({
+            '.obsidian/community-plugins.json': '["bad"]',
+            '.obsidian/plugins/bad/manifest.json': JSON.stringify(manifest('bad')),
+            '.obsidian/plugins/bad/main.js': failing,
+        });
+        expect(app.plugins.loadErrors.has('bad')).toBe(true);
+        expect(app.commands.findCommand('bad:half')).toBeUndefined();
+        expect(app.plugins.getPlugin('bad')).toBeNull();
+    });
+
+    it('installing a plugin again runs the new code once it is enabled', async () => {
+        const { app } = await engine({});
+        const w = window as unknown as { pluginVersion?: number };
+        await app.plugins.install({ manifest: manifest('v'), main: versioned(1) });
+        await app.plugins.enablePluginAndSave('v');
+        expect(w.pluginVersion).toBe(1);
+        await app.plugins.install({ manifest: manifest('v'), main: versioned(2) });
+        await app.plugins.enablePluginAndSave('v');
+        expect(w.pluginVersion).toBe(2);
+    });
+
+    it('refuses plugin ids and theme names that are not one folder name', async () => {
+        const { app } = await engine({});
+        await expect(app.plugins.install({ manifest: manifest('../escape'), main: versioned(0) })).rejects.toThrow('Not a plugin id');
+        await expect(app.customCss.installTheme({ name: 'a/b', version: '1', minAppVersion: '1', author: '' }, '')).rejects.toThrow('Not a theme name');
+    });
+
+    it('applies a snippet toggled on and off quickly at most once', async () => {
+        const { app } = await engine({ '.obsidian/snippets/s.css': 'body { --x: 1 }' });
+        await app.customCss.readSnippets();
+        for (const on of [true, false, true, true]) app.customCss.setCssEnabledStatus('s', on);
+        await new Promise(r => setTimeout(r, 10));
+        expect(document.head.querySelectorAll('style[data-snippet="s"]')).toHaveLength(1);
+        app.customCss.setCssEnabledStatus('s', false);
+        await new Promise(r => setTimeout(r, 10));
+        expect(document.head.querySelectorAll('style[data-snippet="s"]')).toHaveLength(0);
+    });
+});

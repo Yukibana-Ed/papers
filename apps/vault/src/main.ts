@@ -108,7 +108,12 @@ async function installFromFolder(app: App): Promise<void> {
     };
     const manifestText = text('manifest.json');
     const code = text('main.js');
-    const manifest = manifestText ? readManifest(JSON.parse(manifestText)) : null;
+    let manifest: PluginManifest | null = null;
+    try {
+        manifest = manifestText ? readManifest(JSON.parse(manifestText)) : null;
+    } catch {
+        manifest = null;
+    }
     if (!manifest || !code) {
         notify('The folder needs manifest.json (with id and name) and main.js.');
         return;

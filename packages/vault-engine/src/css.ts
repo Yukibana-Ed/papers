@@ -6,6 +6,7 @@
 
 import type { App } from './app.ts';
 import { requestUrl } from './network.ts';
+import { isFolderName } from './util.ts';
 
 /** A theme's manifest.json. */
 export interface ThemeManifest {
@@ -40,6 +41,7 @@ export class CustomCss {
     themes: Record<string, ThemeManifest> = {};
     private readonly themeEl: HTMLStyleElement;
     private readonly snippetEls = new Map<string, HTMLStyleElement>();
+    private snippetGeneration = 0;
     private appearance: Appearance = {};
 
     constructor(app: App) {
@@ -138,8 +140,9 @@ export class CustomCss {
         void this.saveAppearance({ theme });
     }
 
-    /** Writes `manifest` and `css` as installed theme `manifest.name`. Requires: the name is a valid folder name. */
+    /** Writes `manifest` and `css` as installed theme `manifest.name`. Requires: the name is a folder name (see isFolderName); throws otherwise. */
     async installTheme(manifest: ThemeManifest, css: string): Promise<void> {
+        if (typeof manifest.name !== 'string' || !isFolderName(manifest.name)) throw new Error(`Not a theme name: ${manifest.name}`);
         const adapter = this.app.vault.adapter;
         const dir = this.getThemePath(manifest.name);
         if (!(await adapter.exists(this.getThemeFolder()))) await adapter.mkdir(this.getThemeFolder());
@@ -213,20 +216,24 @@ export class CustomCss {
         this.app.workspace.trigger('css-change');
     }
 
+    /** Applies the enabled snippets. Promises: when calls overlap, only the latest one's snippets are applied, once each. */
     private async applySnippets(): Promise<void> {
-        for (const el of this.snippetEls.values()) el.remove();
-        this.snippetEls.clear();
+        const generation = ++this.snippetGeneration;
+        const texts = new Map<string, string>();
         for (const name of this.snippets) {
             if (!this.enabledSnippets.has(name)) continue;
             try {
-                const el = document.createElement('style');
-                el.setAttribute('data-snippet', name);
-                el.textContent = await this.app.vault.adapter.read(this.getSnippetPath(name));
-                document.head.appendChild(el);
-                this.snippetEls.set(name, el);
+                texts.set(name, await this.app.vault.adapter.read(this.getSnippetPath(name)));
             } catch (e) {
                 console.error(e);
             }
+        }
+        if (generation !== this.snippetGeneration) return;
+        for (const el of this.snippetEls.values()) el.remove();
+        this.snippetEls.clear();
+        for (const [name, css] of texts) {
+            const el = document.head.createEl('style', { text: css, attr: { 'data-snippet': name } });
+            this.snippetEls.set(name, el);
         }
         this.app.workspace.trigger('css-change');
     }
