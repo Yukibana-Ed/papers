@@ -11,15 +11,15 @@ import { setIcon } from './icons.ts';
 import { MetadataCache } from './metadata.ts';
 import { Plugins } from './plugin.ts';
 import type { SettingTab } from './settings.ts';
-import { Keymap, Modal, Scope, type Modifier } from './ui.ts';
+import { HotkeyManager, type Hotkey } from './hotkeys.ts';
+import { HotkeysTab } from './hotkeys-tab.ts';
+import { registerCoreCommands } from './commands.ts';
+import { Keymap, Modal, Scope } from './ui.ts';
 import { normalizePath, parseYaml, stringifyYaml, getFrontMatterInfo, parseLinktext } from './util.ts';
 import { TFile, TFolder, Vault, type TAbstractFile } from './vault.ts';
 import { MarkdownView, Workspace, type ViewCreator } from './workspace.ts';
 
-export interface Hotkey {
-    modifiers: Modifier[];
-    key: string;
-}
+export type { Hotkey } from './hotkeys.ts';
 
 /** A command, as plugins define it. */
 export interface Command {
@@ -85,14 +85,18 @@ export class Commands {
         this.app = app;
     }
 
+    /** Adds `command`; its `hotkeys` become its default hotkeys. */
     addCommand(command: Command): void {
         this.commands[command.id] = command;
         if (command.editorCallback || command.editorCheckCallback) this.editorCommands[command.id] = command;
+        if (command.hotkeys) this.app.hotkeyManager.addDefaultHotkeys(command.id, command.hotkeys);
+        this.app.hotkeyManager.baked = false;
     }
 
     removeCommand(id: string): void {
         delete this.commands[id];
         delete this.editorCommands[id];
+        this.app.hotkeyManager.removeDefaultHotkeys(id);
     }
 
     findCommand(id: string): Command | undefined {
@@ -501,48 +505,6 @@ export class FileManager {
     }
 }
 
-/** Command hotkeys: plugin defaults and the person's own (`app.hotkeyManager`). */
-export class HotkeyManager {
-    app: App;
-    defaultKeys: Record<string, Hotkey[]> = {};
-    customKeys: Record<string, Hotkey[]> = {};
-
-    constructor(app: App) {
-        this.app = app;
-    }
-
-    addDefaultHotkeys(id: string, hotkeys: Hotkey[]): void {
-        this.defaultKeys[id] = hotkeys;
-    }
-
-    removeDefaultHotkeys(id: string): void {
-        delete this.defaultKeys[id];
-    }
-
-    getDefaultHotkeys(id: string): Hotkey[] | undefined {
-        return this.defaultKeys[id];
-    }
-
-    getHotkeys(id: string): Hotkey[] | undefined {
-        return this.customKeys[id];
-    }
-
-    setHotkeys(id: string, hotkeys: Hotkey[]): void {
-        this.customKeys[id] = hotkeys;
-    }
-
-    /** The hotkeys that run command `id`: the person's, else the default. */
-    getHotkeysForCommand(id: string): Hotkey[] {
-        return this.customKeys[id] ?? this.defaultKeys[id] ?? this.app.commands.findCommand(id)?.hotkeys ?? [];
-    }
-
-    /** The first hotkey of command `id` as text, e.g. "Ctrl + P"; empty without one. */
-    printHotkeyForCommand(id: string): string {
-        const hk = this.getHotkeysForCommand(id)[0];
-        return hk ? [...hk.modifiers, hk.key.length === 1 ? hk.key.toUpperCase() : hk.key].join(' + ') : '';
-    }
-}
-
 /** A property name with its type, as plugins read it from the property type registry. */
 export interface PropertyInfo {
     name: string;
@@ -793,17 +755,18 @@ export class App {
         this.viewRegistry = new ViewRegistry();
         this.viewRegistry.registerView('markdown', leaf => new MarkdownView(leaf));
         this.viewRegistry.registerExtensions(['md'], 'markdown');
+        this.hotkeyManager = new HotkeyManager(this);
         this.commands = new Commands(this);
         this.internalPlugins = new InternalPlugins(this);
         this.plugins = new Plugins(this);
         this.setting = new SettingDialog(this);
-        this.setting.settingTabs.push(new AppearanceTab(this));
+        this.setting.settingTabs.push(new AppearanceTab(this), new HotkeysTab(this));
         this.secretStorage = new SecretStorage(`${this.localStorageKey}secret:`);
         this.customCss = new CustomCss(this);
-        this.hotkeyManager = new HotkeyManager(this);
         this.metadataTypeManager = new MetadataTypeManager(this);
         this.foldManager = new FoldManager(this);
         this.vault.on('rename', (file: TAbstractFile) => this.workspace.onFileRename(file));
+        registerCoreCommands(this);
     }
 
     /** A value the app keeps for this vault in local storage. */
@@ -849,18 +812,28 @@ export class App {
         this.protocolHandlers.get(action)?.(params);
     }
 
-    /** Handles a key press: scopes first, then command hotkeys. */
+    /**
+     * Handles a key press: the innermost scope first (a modal's, a menu's), then, when no modal or menu holds the
+     * keyboard, the hotkeys of the commands that can run now. A hotkey that ran a command is not passed on, so the
+     * editor and the browser do not act on it too.
+     */
     handleKeydown(evt: KeyboardEvent): void {
         this.lastEvent = evt;
         if (!this.keymap.handleKey(evt)) {
             evt.preventDefault();
             return;
         }
-        for (const command of Object.values(this.commands.commands)) {
-            for (const hk of command.hotkeys ?? []) {
-                if (hk.key.toLowerCase() !== evt.key.toLowerCase()) continue;
-                if (!hk.modifiers.every(m => Keymap.isModifier(evt, m))) continue;
-                if (this.commands.executeCommand(command)) evt.preventDefault();
+        if (!this.keymap.isRootActive()) return;
+        for (const id of this.hotkeyManager.commandsForEvent(evt)) {
+            const command = this.commands.findCommand(id);
+            if (!command) continue;
+            if (evt.repeat && !command.repeatable) {
+                if (this.commands.isAvailable(command)) evt.preventDefault();
+                continue;
+            }
+            if (this.commands.executeCommand(command)) {
+                evt.preventDefault();
+                evt.stopPropagation();
                 return;
             }
         }

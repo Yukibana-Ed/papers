@@ -5,7 +5,7 @@ import '@yukibana/design/tokens.css';
 import '@yukibana/papers-vault-engine/styles.css';
 import './app.css';
 
-import { createEngine, FuzzySuggestModal, ItemView, MemoryAdapter, Notice, type App, type Command, type PluginManifest, type WorkspaceLeaf } from '@yukibana/papers-vault-engine';
+import { createEngine, ItemView, MemoryAdapter, Notice, type App, type PluginManifest, type WorkspaceLeaf } from '@yukibana/papers-vault-engine';
 
 import { DEMO_VAULT } from './demo.ts';
 import { openStoredVault } from './storage.ts';
@@ -47,20 +47,6 @@ class ExplorerView extends ItemView {
             item.addEventListener('click', evt => void this.app.workspace.getLeaf(evt.ctrlKey || evt.metaKey).openFile(file));
             item.addEventListener('contextmenu', evt => this.app.workspace.openFileMenu(evt, file));
         }
-    }
-}
-
-class CommandPalette extends FuzzySuggestModal<Command> {
-    getItems(): Command[] {
-        return this.app.commands.listCommands().filter(c => this.app.commands.isAvailable(c));
-    }
-
-    getItemText(item: Command): string {
-        return item.name;
-    }
-
-    onChooseItem(item: Command): void {
-        this.app.commands.executeCommand(item);
     }
 }
 
@@ -130,17 +116,16 @@ async function installFromFolder(app: App): Promise<void> {
 function wireChrome(app: App, replace: (files: Record<string, Uint8Array>) => Promise<void>): void {
     app.viewRegistry.registerView(EXPLORER, (leaf: WorkspaceLeaf) => new ExplorerView(leaf));
     void app.workspace.ensureSideLeaf(EXPLORER, 'left', { reveal: true });
-    const palette = () => new CommandPalette(app).open();
-    app.scope.register(['Mod'], 'p', () => {
-        palette();
-        return false;
-    });
-    app.scope.register(['Mod'], ',', () => {
-        app.setting.open();
-        return false;
-    });
-    document.getElementById('commands')?.addEventListener('click', palette);
-    document.getElementById('settings')?.addEventListener('click', () => app.setting.open());
+    const commandButton = (elId: string, commandId: string) => {
+        const el = document.getElementById(elId);
+        if (!el) return;
+        const name = el.getAttribute('aria-label') ?? '';
+        const keys = app.hotkeyManager.printHotkeyForCommand(commandId);
+        el.setAttribute('title', keys ? `${name} · ${keys}` : name);
+        el.addEventListener('click', () => app.commands.executeCommandById(commandId));
+    };
+    commandButton('commands', 'command-palette:open');
+    commandButton('settings', 'app:open-settings');
     document.getElementById('install')?.addEventListener('click', () => void installFromFolder(app));
     document.getElementById('open-folder')?.addEventListener('click', () => {
         void pickFolder().then(async files => {

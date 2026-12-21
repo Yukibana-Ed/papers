@@ -2,10 +2,11 @@
 
 import type { App } from './app.ts';
 import { Component } from './events.ts';
+import { compileModifiers, isMac, isMatch, modifiersOf, vkeyOf, type KeymapInfo, type Modifier } from './hotkeys.ts';
 import { setIcon } from './icons.ts';
 import { prepareFuzzySearch, renderResults, type SearchResult } from './search.ts';
 
-export type Modifier = 'Mod' | 'Ctrl' | 'Meta' | 'Shift' | 'Alt';
+export type { KeymapInfo, Modifier } from './hotkeys.ts';
 
 /** A key handler registered on a Scope. */
 export interface KeymapEventHandler {
@@ -15,22 +16,9 @@ export interface KeymapEventHandler {
     func: (evt: KeyboardEvent, ctx: KeymapContext) => unknown;
 }
 
-/** What a key handler is told about the key press. */
-export interface KeymapContext {
-    modifiers: string | null;
-    key: string | null;
+/** What a key handler is told about the key press: its compiled modifiers, its key, and the key's US label. */
+export interface KeymapContext extends KeymapInfo {
     vkey: string;
-}
-
-const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
-
-function modifiersOf(evt: KeyboardEvent | MouseEvent): string {
-    const mods: string[] = [];
-    if (evt.ctrlKey) mods.push(isMac ? 'Ctrl' : 'Mod');
-    if (evt.metaKey) mods.push(isMac ? 'Mod' : 'Meta');
-    if (evt.shiftKey) mods.push('Shift');
-    if (evt.altKey) mods.push('Alt');
-    return mods.toSorted().join(',');
 }
 
 /** A layer of key handlers; a key press goes to the innermost scope first, then to its parents. */
@@ -44,7 +32,7 @@ export class Scope {
 
     /** Handles `key` with `modifiers` (null = any modifiers, null key = any key); returns the handler. */
     register(modifiers: Modifier[] | null, key: string | null, func: KeymapEventHandler['func']): KeymapEventHandler {
-        const handler: KeymapEventHandler = { scope: this, modifiers: modifiers === null ? null : modifiers.toSorted().join(','), key, func };
+        const handler: KeymapEventHandler = { scope: this, modifiers: modifiers === null ? null : compileModifiers(modifiers), key, func };
         this.keys.push(handler);
         return handler;
     }
@@ -57,8 +45,7 @@ export class Scope {
     /** Runs the matching handlers; false when one returned false (the event is handled). */
     handleKey(evt: KeyboardEvent, ctx: KeymapContext): boolean {
         for (const h of this.keys.toReversed()) {
-            if (h.key !== null && h.key.toLowerCase() !== evt.key.toLowerCase()) continue;
-            if (h.modifiers !== null && h.modifiers !== ctx.modifiers) continue;
+            if (!isMatch(h, evt)) continue;
             if (h.func(evt, ctx) === false) return false;
         }
         return this.parent ? this.parent.handleKey(evt, ctx) : true;
@@ -92,7 +79,20 @@ export class Keymap {
     /** Sends a key press to the innermost scope; false when a handler handled it. */
     handleKey(evt: KeyboardEvent): boolean {
         const scope = this.scopes[this.scopes.length - 1] ?? this.root;
-        return scope.handleKey(evt, { modifiers: modifiersOf(evt), key: evt.key, vkey: evt.key });
+        return scope.handleKey(evt, { modifiers: modifiersOf(evt), key: evt.key, vkey: vkeyOf(evt) });
+    }
+
+    /** Whether no modal, menu or suggester holds the keyboard: only then do command hotkeys run. */
+    isRootActive(): boolean {
+        return this.scopes.length === 0;
+    }
+
+    /** Whether `info` describes the key press in `ctx` (compiled modifiers; key by US label or typed character). */
+    static isMatch(info: KeymapInfo, ctx: KeymapContext): boolean {
+        if (info.modifiers !== null && info.modifiers !== ctx.modifiers) return false;
+        if (info.key === null) return true;
+        const key = info.key.toLowerCase();
+        return key === ctx.vkey.toLowerCase() || key === (ctx.key ?? '').toLowerCase();
     }
 
     /** Whether `modifier` is held during `evt`. */

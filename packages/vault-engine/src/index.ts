@@ -21,6 +21,7 @@ export { App, type Command } from './app.ts';
 export { Component, Events } from './events.ts';
 export { setIcon } from './icons.ts';
 export { FuzzySuggestModal, Notice } from './ui.ts';
+export { printHotkey, type Hotkey } from './hotkeys.ts';
 export { ItemView, type WorkspaceLeaf } from './workspace.ts';
 export { parseMetadata, type CachedMetadata } from './markdown-parse.ts';
 export type { PluginBundle, PluginManifest, ModuleRunner } from './plugin.ts';
@@ -71,6 +72,7 @@ export async function createEngine(options: EngineOptions): Promise<App> {
     await app.vault.load();
     await app.metadataCache.initialize();
     await app.customCss.load();
+    await app.hotkeyManager.load();
     await app.plugins.loadManifests();
     if (options.loadPlugins !== false) await app.plugins.loadEnabledFromConfig();
 

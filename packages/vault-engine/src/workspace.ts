@@ -1098,7 +1098,11 @@ export class Workspace extends Events {
     onLeafDetached(leaf: WorkspaceLeaf, parent: WorkspaceParent | null): void {
         if (this.activeLeaf === leaf) {
             this.activeLeaf = null;
-            const next = parent?.children.find((c): c is WorkspaceLeaf => c instanceof WorkspaceLeaf) ?? this.getRootLeaves()[0];
+            const selected = parent instanceof WorkspaceTabs ? parent.children[parent.currentTab] : undefined;
+            const next =
+                (selected instanceof WorkspaceLeaf ? selected : undefined) ??
+                parent?.children.find((c): c is WorkspaceLeaf => c instanceof WorkspaceLeaf) ??
+                this.getRootLeaves()[0];
             if (next) this.setActiveLeaf(next);
         }
         this.trigger('layout-change');

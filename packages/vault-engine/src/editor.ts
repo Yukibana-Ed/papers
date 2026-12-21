@@ -22,6 +22,7 @@ import {
     deleteLine,
 } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { search } from '@codemirror/search';
 import { HighlightStyle, syntaxHighlighting, foldAll, unfoldAll, toggleFold } from '@codemirror/language';
 import { tags as t } from '@lezer/highlight';
 import { Compartment, EditorSelection, EditorState, type Extension, StateEffect, StateField } from '@codemirror/state';
@@ -387,6 +388,7 @@ export function createEditorView(
             doc,
             extensions: [
                 history(),
+                search({ top: true }),
                 keymap.of([...defaultKeymap, ...historyKeymap]),
                 markdown({ base: markdownLanguage }),
                 syntaxHighlighting(obsidianHighlight),

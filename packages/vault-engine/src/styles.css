@@ -841,3 +841,66 @@ button.mod-warning {
 .cm-quote {
     color: var(--text-muted);
 }
+
+/* Hotkeys: beside commands in the palette, and on the Hotkeys settings page. */
+.suggestion-item.mod-complex {
+    display: flex;
+    align-items: center;
+    gap: var(--size-4-2);
+}
+
+.suggestion-item.mod-complex .suggestion-content {
+    flex: 1;
+    min-width: 0;
+}
+
+.suggestion-aux,
+.setting-command-hotkeys {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--size-4-1);
+}
+
+.suggestion-hotkey,
+.setting-hotkey {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--size-4-1);
+    padding: 1px var(--size-4-2);
+    font-family: var(--font-interface);
+    font-size: var(--font-ui-smaller);
+    color: var(--text-muted);
+    white-space: nowrap;
+    background: var(--background-secondary);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: var(--radius-s);
+}
+
+.setting-delete-hotkey {
+    display: inline-flex;
+    color: var(--text-faint);
+    cursor: pointer;
+}
+
+.setting-delete-hotkey:hover {
+    color: var(--text-error);
+}
+
+.setting-delete-hotkey svg {
+    width: var(--icon-xs);
+    height: var(--icon-xs);
+}
+
+.setting-hotkey.mod-active {
+    color: var(--text-accent);
+    border-color: var(--interactive-accent);
+}
+
+.setting-hotkey.has-conflict {
+    color: var(--text-error);
+    border-color: var(--text-error);
+}
+
+.setting-hotkey.is-browser-reserved {
+    text-decoration: line-through;
+}
