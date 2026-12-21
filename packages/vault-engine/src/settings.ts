@@ -106,6 +106,18 @@ export class SearchComponent extends AbstractTextComponent<HTMLInputElement> {
             this.setValue('');
             this.onChanged();
         });
+        this.clearButtonEl.toggle(false);
+    }
+
+    override setValue(value: string): this {
+        super.setValue(value);
+        this.clearButtonEl.toggle(value !== '');
+        return this;
+    }
+
+    override onChanged(): void {
+        this.clearButtonEl.toggle(this.getValue() !== '');
+        super.onChanged();
     }
 
     setClass(cls: string): this {

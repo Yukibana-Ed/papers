@@ -90,6 +90,9 @@ body {
     --callout-quote: 158, 158, 158;
     --callout-todo: 8, 109, 221;
     --callout-summary: 0, 191, 188;
+    --input-height: 30px;
+    --input-radius: var(--yk-radius-md, 6px);
+    --input-border-width: 1px;
     --layer-popover: 30;
     --layer-modal: 50;
     --layer-menu: 65;
@@ -506,6 +509,13 @@ a.tag {
     height: 80vh;
     padding: 0;
     display: flex;
+    overflow: hidden;
+}
+
+.modal.mod-settings .modal-content {
+    flex: 1;
+    min-width: 0;
+    display: flex;
 }
 
 .modal-close-button {
@@ -577,6 +587,15 @@ a.tag {
     border-top: 1px solid var(--background-modifier-border);
 }
 
+.vertical-tab-content > .setting-item:first-child {
+    border-top: 0;
+}
+
+/* A group without a heading shows no empty heading row. */
+.setting-group > .setting-item-heading:empty {
+    display: none;
+}
+
 .setting-item-heading {
     border-top: 0;
     font-weight: 600;
@@ -633,12 +652,144 @@ a.tag {
 button {
     font: inherit;
     font-size: var(--font-ui-small);
-    padding: 4px 12px;
-    border-radius: var(--radius-s);
+    height: var(--input-height);
+    padding: 0 12px;
+    border-radius: var(--input-radius);
     border: 1px solid var(--background-modifier-border);
     background: var(--interactive-normal);
     color: var(--text-normal);
     cursor: pointer;
+}
+
+/* Fields look like the design system's .yk-input, at the height of a button: the raw inputs, selects and text areas
+   plugins make, as Obsidian's own CSS styles them. Zero specificity, so a plugin's rule for its own field wins. Focus
+   turns the border ink, no ring, as in the design system. */
+:where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file'], [type='hidden']), select, textarea) {
+    font: inherit;
+    font-size: var(--font-ui-small);
+    color: var(--text-normal);
+    background: var(--background-modifier-form-field);
+    border: var(--input-border-width) solid var(--background-modifier-border-hover);
+    border-radius: var(--input-radius);
+    box-sizing: border-box;
+    min-width: 0;
+}
+
+:where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='color'], [type='file'], [type='hidden']), select) {
+    height: var(--input-height);
+    padding: 0 10px;
+}
+
+:where(textarea) {
+    padding: 6px 10px;
+    line-height: var(--line-height-normal);
+}
+
+:where(input, select, textarea):focus-visible {
+    outline: none;
+    border-color: var(--text-normal);
+}
+
+:where(input, select, textarea):disabled {
+    opacity: 0.5;
+}
+
+:where(input)::placeholder,
+:where(textarea)::placeholder {
+    color: var(--text-faint);
+}
+
+:where(input[type='checkbox'], input[type='radio'], input[type='range']) {
+    accent-color: var(--interactive-accent);
+}
+
+/* The editor's find and replace panel: the same fields and buttons, over CodeMirror's own look. */
+.cm-editor .cm-panels {
+    background: var(--background-secondary);
+    color: var(--text-normal);
+}
+
+.cm-editor .cm-panel.cm-search {
+    padding: 6px 32px 6px 10px;
+    font-size: var(--font-ui-small);
+}
+
+.cm-editor .cm-panel .cm-textfield,
+.cm-editor .cm-panel .cm-button {
+    box-sizing: border-box;
+    margin: 3px 6px 3px 0;
+    font: inherit;
+    height: var(--input-height);
+    border-radius: var(--input-radius);
+    border: 1px solid var(--background-modifier-border-hover);
+    color: var(--text-normal);
+}
+
+.cm-editor .cm-panel .cm-textfield {
+    width: 200px;
+    padding: 0 10px;
+    background: var(--background-modifier-form-field);
+}
+
+.cm-editor .cm-panel .cm-textfield:focus-visible {
+    outline: none;
+    border-color: var(--text-normal);
+}
+
+.cm-editor .cm-panel .cm-button {
+    padding: 0 12px;
+    background: var(--interactive-normal);
+    background-image: none;
+    border-color: var(--background-modifier-border);
+    cursor: pointer;
+}
+
+.cm-editor .cm-panel .cm-button:hover {
+    background: var(--interactive-hover);
+}
+
+.cm-editor .cm-panel.cm-search label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-right: 8px;
+    font-size: inherit;
+}
+
+.cm-editor .cm-panel.cm-search [name='close'] {
+    top: 50%;
+    right: 10px;
+    transform: translateY(-50%);
+    font-size: 18px;
+    color: var(--text-muted);
+}
+
+/* A search field has the engine's clear button, not the browser's. */
+.search-input-container {
+    position: relative;
+    display: flex;
+    align-items: center;
+}
+
+.search-input-container input {
+    flex: 1;
+    padding-right: 28px;
+}
+
+.search-input-container input::-webkit-search-cancel-button {
+    display: none;
+}
+
+.search-input-clear-button {
+    position: absolute;
+    right: 8px;
+    width: 14px;
+    height: 14px;
+    cursor: pointer;
+    background: currentColor;
+    color: var(--text-muted);
+    mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M18 6 6 18M6 6l12 12'/%3E%3C/svg%3E")
+        center / contain no-repeat;
 }
 
 button.mod-cta {
@@ -864,6 +1015,16 @@ button.mod-warning {
 }
 
 .suggestion-hotkey,
+/* The hotkey filter spans the row. */
+.setting-hotkey-search .setting-item-info {
+    display: none;
+}
+
+.setting-hotkey-search .setting-item-control,
+.setting-hotkey-search .search-input-container {
+    flex: 1;
+}
+
 .setting-hotkey {
     display: inline-flex;
     align-items: center;

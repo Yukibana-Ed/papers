@@ -192,12 +192,13 @@ export class SettingDialog extends Modal {
     override onClose(): void {
         this.activeTab?.hide();
         this.activeTab = null;
+        this.tabContentContainer.empty();
     }
 
-    /** Shows `tab`'s page. */
+    /** Shows `tab`'s page, alone. */
     openTab(tab: SettingTab): void {
-        this.activeTab?.hide();
-        this.activeTab?.containerEl.detach();
+        if (this.activeTab?.containerEl.isConnected) this.activeTab.hide();
+        this.tabContentContainer.empty();
         this.activeTab = tab;
         this.tabContentContainer.appendChild(tab.containerEl);
         for (const nav of this.tabHeadersEl.querySelectorAll('.vertical-tab-nav-item')) nav.toggleClass('is-active', nav.getAttribute('data-setting-id') === tab.id);
