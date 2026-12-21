@@ -6,6 +6,9 @@ import { compileModifiers, isMac, isMatch, modifiersOf, vkeyOf, type KeymapInfo,
 import { setIcon } from './icons.ts';
 import { prepareFuzzySearch, renderResults, type SearchResult } from './search.ts';
 
+import type { Instruction } from 'obsidian';
+export type { Instruction } from 'obsidian';
+
 export type { KeymapInfo, Modifier } from './hotkeys.ts';
 
 /** A key handler registered on a Scope. */
@@ -172,40 +175,54 @@ export class Modal {
     contentEl: HTMLElement;
     shouldRestoreSelection = true;
     closeCallback: (() => unknown) | undefined;
-    private keydown: ((e: KeyboardEvent) => void) | undefined;
+    private focusBefore: Element | null = null;
 
     constructor(app: App) {
         this.app = app;
         this.scope = new Scope(app.scope);
         this.containerEl = createDiv('modal-container mod-dim');
-        this.containerEl.createDiv('modal-bg');
-        this.modalEl = this.containerEl.createDiv('modal');
+        this.containerEl.createDiv('modal-bg').addEventListener('click', () => this.close());
+        this.modalEl = this.containerEl.createDiv({ cls: 'modal', attr: { role: 'dialog', 'aria-modal': 'true', tabindex: '-1' } });
         const close = this.modalEl.createDiv('modal-close-button');
         setIcon(close, 'lucide-x');
+        close.addEventListener('click', () => this.close());
         this.headerEl = this.modalEl.createDiv('modal-header');
         this.titleEl = this.headerEl.createDiv('modal-title');
         this.contentEl = this.modalEl.createDiv('modal-content');
-    }
-
-    /** Shows the dialog and calls onOpen. */
-    open(): void {
-        document.body.appendChild(this.containerEl);
         this.scope.register([], 'Escape', () => {
             this.close();
             return false;
         });
+        this.containerEl.addEventListener('keydown', e => this.keepFocusInside(e));
+    }
+
+    /** Shows the dialog, takes the keyboard (so typing no longer reaches the note behind it) and calls onOpen. */
+    open(): void {
+        this.focusBefore = document.activeElement;
+        document.body.appendChild(this.containerEl);
         this.app.keymap.pushScope(this.scope);
-        this.modalEl.querySelector('.modal-close-button')?.addEventListener('click', () => this.close());
-        this.containerEl.querySelector('.modal-bg')?.addEventListener('click', () => this.close());
-        this.keydown = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') {
-                e.preventDefault();
-                this.close();
-            }
-        };
-        this.containerEl.addEventListener('keydown', this.keydown);
         Modal.open.push(this);
         void Promise.resolve(this.onOpen()).catch((e: unknown) => console.error(e));
+        if (!this.modalEl.contains(document.activeElement)) this.modalEl.focus();
+    }
+
+    /** Tab and Shift+Tab cycle through the dialog's own controls. */
+    private keepFocusInside(evt: KeyboardEvent): void {
+        if (evt.key !== 'Tab') return;
+        const focusable = [...this.modalEl.querySelectorAll<HTMLElement>('input, select, textarea, button, a[href], [tabindex]:not([tabindex="-1"])')].filter(
+            el => !el.hasAttribute('disabled') && el.offsetParent !== null,
+        );
+        const first = focusable[0];
+        const last = focusable.at(-1);
+        if (!first || !last) return;
+        const at = document.activeElement;
+        if (evt.shiftKey && (at === first || at === this.modalEl)) {
+            evt.preventDefault();
+            last.focus();
+        } else if (!evt.shiftKey && at === last) {
+            evt.preventDefault();
+            first.focus();
+        }
     }
 
     /** Back navigation (Android's back button); closes the dialog. Returns whether it handled it. */
@@ -214,12 +231,14 @@ export class Modal {
         return true;
     }
 
-    /** Hides the dialog and calls onClose. */
+    /** Hides the dialog, gives focus back to where it was (the editor, usually) and calls onClose. */
     close(): void {
         if (!this.containerEl.isConnected) return;
         this.app.keymap.popScope(this.scope);
         this.containerEl.detach();
         Modal.open.remove(this);
+        if (this.shouldRestoreSelection && this.focusBefore instanceof HTMLElement && this.focusBefore.isConnected) this.focusBefore.focus();
+        this.focusBefore = null;
         void Promise.resolve(this.onClose()).catch((e: unknown) => console.error(e));
         this.closeCallback?.();
     }
@@ -307,12 +326,6 @@ class SuggestionList<T> {
         this.owner.selectSuggestion(v, evt);
         return true;
     }
-}
-
-/** Obsidian's Instruction: a key hint at the bottom of a suggester. */
-export interface Instruction {
-    command: string;
-    purpose: string;
 }
 
 /** A modal with a text field and a list of suggestions for what is typed. */

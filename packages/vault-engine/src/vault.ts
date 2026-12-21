@@ -55,6 +55,7 @@ export class TFolder extends TAbstractFile {
 
 /** Obsidian's Vault. */
 export class Vault extends Events {
+    private readonly processing = new Map<string, Promise<unknown>>();
     adapter: DataAdapter;
     configDir = '.obsidian';
     private readonly root: TFolder;
@@ -310,11 +311,24 @@ export class Vault extends Events {
         await this.modify(file, (await this.read(file)) + data, options);
     }
 
-    /** Replaces the text of `file` with `fn` of it, atomically with respect to other engine writes; returns the new text. */
+    /**
+     * Replaces the text of `file` with `fn` of it; returns the new text. Calls on one file run one after another, so
+     * each `fn` sees the text the previous call wrote.
+     */
     async process(file: TFile, fn: (data: string) => string, options?: DataWriteOptions): Promise<string> {
-        const next = fn(await this.read(file));
-        await this.modify(file, next, options);
-        return next;
+        const run = (this.processing.get(file.path) ?? Promise.resolve())
+            .catch(() => undefined)
+            .then(async () => {
+                const next = fn(await this.read(file));
+                await this.modify(file, next, options);
+                return next;
+            });
+        this.processing.set(file.path, run);
+        try {
+            return await run;
+        } finally {
+            if (this.processing.get(file.path) === run) this.processing.delete(file.path);
+        }
     }
 
     /** Copies `file` to `newPath`. */

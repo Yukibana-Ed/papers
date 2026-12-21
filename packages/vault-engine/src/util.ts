@@ -2,6 +2,9 @@
 
 import { parse as parseYamlText, stringify as stringifyYamlText } from 'yaml';
 
+import type { FrontMatterInfo } from 'obsidian';
+export type { FrontMatterInfo } from 'obsidian';
+
 /** Obsidian's `normalizePath`: one `/` between segments, none at the ends ('' becomes '/'), NFC, no non-breaking spaces. */
 export function normalizePath(path: string): string {
     let p = path.replace(/([\\/])+/g, '/').replace(/(^\/+|\/+$)/g, '');
@@ -115,18 +118,12 @@ export function stringifyYaml(obj: unknown): string {
     return stringifyYamlText(obj, { lineWidth: 0, nullStr: '' });
 }
 
-/** Obsidian's `FrontMatterInfo`. */
-export interface FrontMatterInfo {
-    exists: boolean;
-    frontmatter: string;
-    from: number;
-    to: number;
-    contentStart: number;
-}
+/** YAML front matter: `---` on the first line, its text (group 1), and `---` alone on a later line. */
+export const FRONT_MATTER = /^---\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/;
 
 /** Locates the YAML front matter at the start of `content`. */
 export function getFrontMatterInfo(content: string): FrontMatterInfo {
-    const m = /^---\r?\n([\s\S]*?)\r?\n?---(?:\r?\n|$)/.exec(content);
+    const m = FRONT_MATTER.exec(content);
     const open = /^---\r?\n/.exec(content);
     if (!m || !open) return { exists: false, frontmatter: '', from: 0, to: 0, contentStart: 0 };
     const from = open[0].length;

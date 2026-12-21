@@ -19,8 +19,8 @@ import { App, FileManager, SecretStorage } from './app.ts';
 import { Editor, EditorSuggest, editorEditorField, editorInfoField, editorLivePreviewField, editorViewField, livePreviewState } from './editor.ts';
 import { Component, Events, es5Callable } from './events.ts';
 import { addIcon, displayTooltip, getIcon, getIconIds, removeIcon, setIcon, setTooltip } from './icons.ts';
-import type { BlockCache, CachedMetadata, FootnoteCache, HeadingCache, LinkCache, Loc } from './markdown-parse.ts';
-import { MetadataCache } from './metadata.ts';
+import type { CachedMetadata, LinkCache } from './markdown-parse.ts';
+import { MetadataCache, resolveSubpath } from './metadata.ts';
 import { request, requestUrl } from './network.ts';
 import { Plugin } from './plugin.ts';
 import { MarkdownPreviewRenderer, MarkdownRenderChild, MarkdownRenderer, finishRenderMath, renderMath } from './render.ts';
@@ -92,6 +92,9 @@ import {
     WorkspaceWindow,
 } from './workspace.ts';
 
+import type { Reference } from 'obsidian';
+export type { Reference } from 'obsidian';
+
 /** The Obsidian version the engine answers as. */
 export const apiVersion = '1.15.1';
 
@@ -132,75 +135,6 @@ export function getLanguage(): string {
 // ---------------------------------------------------------------------------------------------------------------------
 // Metadata helpers
 
-export interface SubpathResult {
-    start: Loc;
-    end: Loc | null;
-}
-
-export interface HeadingSubpathResult extends SubpathResult {
-    type: 'heading';
-    current: HeadingCache;
-    next: HeadingCache | null;
-}
-
-export interface BlockSubpathResult extends SubpathResult {
-    type: 'block';
-    block: BlockCache;
-    list?: unknown;
-}
-
-export interface FootnoteSubpathResult extends SubpathResult {
-    type: 'footnote';
-    footnote: FootnoteCache;
-}
-
-/** Finds the heading path, block (`#^id`) or footnote (`#[^id]`) that `subpath` names in a note's cache, or null. */
-export function resolveSubpath(cache: CachedMetadata, subpath: string): HeadingSubpathResult | BlockSubpathResult | FootnoteSubpathResult | null {
-    const parts = subpath.split('#').filter(Boolean);
-    const first = parts[0];
-    if (first === undefined) return null;
-    if (first.startsWith('^')) {
-        const block = cache.blocks?.[first.slice(1).toLowerCase()];
-        return block ? { type: 'block', block, start: block.position.start, end: block.position.end } : null;
-    }
-    const fn = /^\[\^(.+)\]$/.exec(first);
-    if (fn) {
-        const footnote = cache.footnotes?.find(f => f.id === fn[1]);
-        return footnote ? { type: 'footnote', footnote, start: footnote.position.start, end: footnote.position.end } : null;
-    }
-    const headings = cache.headings ?? [];
-    const norm = (s: string) => stripHeading(s).toLowerCase();
-    let from = 0;
-    let found = -1;
-    let level = 0;
-    for (const part of parts) {
-        found = -1;
-        for (let i = from; i < headings.length; i++) {
-            const h = headings[i];
-            if (!h) continue;
-            if (found === -1 && level > 0 && h.level <= level && i > from) break;
-            if (norm(h.heading) === norm(part)) {
-                found = i;
-                break;
-            }
-        }
-        if (found === -1) return null;
-        level = headings[found]?.level ?? 0;
-        from = found + 1;
-    }
-    const current = headings[found];
-    if (!current) return null;
-    let next: HeadingCache | null = null;
-    for (let i = found + 1; i < headings.length; i++) {
-        const h = headings[i];
-        if (h && h.level <= current.level) {
-            next = h;
-            break;
-        }
-    }
-    return { type: 'heading', current, next, start: current.position.start, end: next ? next.position.start : null };
-}
-
 /** Every tag of a note, front matter tags first, each with a leading '#'; null without a cache. */
 export function getAllTags(cache: CachedMetadata | null): string[] | null {
     if (!cache) return null;
@@ -208,12 +142,6 @@ export function getAllTags(cache: CachedMetadata | null): string[] | null {
     for (const t of parseFrontMatterTags(cache.frontmatter ?? null) ?? []) tags.push(t);
     for (const t of cache.tags ?? []) tags.push(t.tag);
     return tags;
-}
-
-export interface Reference {
-    link: string;
-    original: string;
-    displayText?: string;
 }
 
 /** Calls `cb` on each reference until it returns true; returns whether one did. */

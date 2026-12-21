@@ -2,10 +2,11 @@
 // obsidian.d.ts) and against the plugins themselves, which act as the judge: each must find what its code uses, register
 // what its code declares, and load, run its commands, open its settings and views and render without errors.
 //
-//   node compat/run.ts [--set dev|heldout|all] [--only <id,…>] [--cache <dir>] [--update-baseline] [--check]
+//   node compat/run.ts [--set dev|heldout|all] [--only <id,…>] [--cache <dir>] [--update-lock] [--update-baseline] [--check]
 //
-// dev is the 30 most-downloaded plugins that run without Node, heldout the next 30. --check fails on any check that
-// passed in baseline.json and fails now. The report goes to compat/report/ (report.md and report.json).
+// dev is the 30 most-downloaded plugins that run without Node, heldout the next 30, as plugins.lock.json pins them;
+// --update-lock re-ranks and re-pins all 60 first. --check fails on any check that passed in baseline.json and fails
+// now. The report goes to compat/report/ (report.md and report.json).
 
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
@@ -15,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { documentedApi, emptyLayer, pluginUse, record, type Accepted, type LayerResult, type PluginUse } from './compare.ts';
-import { pluginSet, type CachedPlugin } from './plugins.ts';
+import { pluginSet, updateLock, type CachedPlugin } from './plugins.ts';
 import * as probes from './probes.js';
 import { engineWorld, type Session, type VaultFiles, type World } from './worlds.ts';
 
@@ -25,6 +26,7 @@ const { values: opts } = parseArgs({
         set: { type: 'string', default: 'dev' },
         only: { type: 'string' },
         cache: { type: 'string', default: join(here, '..', 'node_modules', '.cache', 'compat') },
+        'update-lock': { type: 'boolean', default: false },
         'update-baseline': { type: 'boolean', default: false },
         check: { type: 'boolean', default: false },
         port: { type: 'string', default: '5191' },
@@ -313,6 +315,7 @@ async function main(): Promise<void> {
     const accepted = JSON.parse(readFileSync(join(here, 'accepted.json'), 'utf8')) as Accepted[];
     const dts = join(here, '..', 'node_modules', 'obsidian', 'obsidian.d.ts');
 
+    if (opts['update-lock']) await updateLock(opts.cache ?? '', 60);
     let plugins = await pluginSet(opts.cache ?? '', from, count);
     if (only) plugins = plugins.filter(p => only.includes(p.id));
     const documented = new Set(documentedApi(dts).keys());

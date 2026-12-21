@@ -2,6 +2,9 @@
 
 import { icons } from 'lucide';
 
+import type { TooltipOptions } from 'obsidian';
+export type { TooltipOptions } from 'obsidian';
+
 const custom = new Map<string, string>();
 
 function kebab(name: string): string {
@@ -27,6 +30,81 @@ function lucide(): Map<string, [string, Record<string, string | number | undefin
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
+/** Obsidian's icon names from before Lucide, which plugins still pass, and the Lucide icon each stands for now. */
+const LEGACY: Record<string, string> = {
+    dice: 'dices',
+    gear: 'settings',
+    document: 'file',
+    documents: 'files',
+    hashtag: 'hash',
+    checkmark: 'check',
+    enter: 'corner-down-left',
+    sync: 'refresh-cw',
+    cross: 'x',
+    'cross-in-box': 'square-x',
+    'popup-open': 'external-link',
+    'bullet-list': 'list',
+    'pdf-file': 'file-text',
+    'image-file': 'image',
+    'audio-file': 'file-audio',
+    'vertical-three-dots': 'ellipsis-vertical',
+    'three-horizontal-bars': 'menu',
+    'up-chevron-glyph': 'chevron-up',
+    'down-chevron-glyph': 'chevron-down',
+    'left-chevron-glyph': 'chevron-left',
+    'right-chevron-glyph': 'chevron-right',
+    'left-arrow': 'arrow-left',
+    'right-arrow': 'arrow-right',
+    'up-arrow-with-tail': 'arrow-up',
+    'down-arrow-with-tail': 'arrow-down',
+    'left-arrow-with-tail': 'arrow-left',
+    'right-arrow-with-tail': 'arrow-right',
+    'plus-with-circle': 'circle-plus',
+    'minus-with-circle': 'circle-minus',
+    'calendar-with-checkmark': 'calendar-check',
+    help: 'circle-help',
+    'lines-of-text': 'align-left',
+    reset: 'rotate-ccw',
+    switch: 'repeat',
+    'go-to-file': 'file-symlink',
+    'paper-plane': 'send',
+    'stacked-levels': 'layers',
+    'magnifying-glass': 'search',
+    'restore-file-glyph': 'archive-restore',
+    install: 'download',
+    'uppercase-lowercase-a': 'case-sensitive',
+    'broken-link': 'unlink',
+    'links-coming-in': 'log-in',
+    'links-going-out': 'log-out',
+    'any-key': 'keyboard',
+    'create-new': 'square-pen',
+    'pane-layout': 'layout',
+    'percent-sign-glyph': 'percent',
+    'star-list': 'list-checks',
+    'logo-crystal': 'gem',
+    microphone: 'mic',
+    'microphone-filled': 'mic',
+    'open-vault': 'vault',
+    'sheets-in-box': 'archive',
+    'note-glyph': 'file-text',
+    'bracket-glyph': 'brackets',
+    'heading-glyph': 'heading',
+    'bold-glyph': 'bold',
+    'italic-glyph': 'italic',
+    'strikethrough-glyph': 'strikethrough',
+    'code-glyph': 'code',
+    'quote-glyph': 'quote',
+    'link-glyph': 'link',
+    'image-glyph': 'image',
+    'number-list-glyph': 'list-ordered',
+    'bullet-list-glyph': 'list',
+    'checkbox-glyph': 'square-check',
+    'highlight-glyph': 'highlighter',
+    sweep: 'brush-cleaning',
+    'dot-network': 'git-fork',
+    'filled-pin': 'pin',
+};
+
 /** The SVG of icon `id` (`lucide-x`, `x`, or one added with addIcon), or null. */
 export function getIcon(id: string): SVGSVGElement | null {
     const own = custom.get(id);
@@ -40,7 +118,8 @@ export function getIcon(id: string): SVGSVGElement | null {
         svg.innerHTML = own;
         return svg;
     }
-    const name = id.startsWith('lucide-') ? id.slice(7) : id;
+    const bare = id.startsWith('lucide-') ? id.slice(7) : id;
+    const name = LEGACY[bare] ?? bare;
     const node = lucide().get(name);
     if (!node) return null;
     const svg = document.createElementNS(SVG_NS, 'svg');
@@ -85,14 +164,6 @@ export function removeIcon(iconId: string): void {
 /** Every icon id. */
 export function getIconIds(): string[] {
     return [...[...lucide().keys()].filter(k => k.includes('-') || !/[A-Z]/.test(k)).map(k => `lucide-${k}`), ...custom.keys()];
-}
-
-/** Obsidian's TooltipOptions. */
-export interface TooltipOptions {
-    placement?: 'bottom' | 'right' | 'left' | 'top';
-    classes?: string[];
-    gap?: number;
-    delay?: number;
 }
 
 /** Gives `el` a tooltip, which Obsidian keeps in `aria-label`. */

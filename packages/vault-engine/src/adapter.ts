@@ -1,19 +1,8 @@
 // Where a vault's bytes live. The engine reaches storage only through a DataAdapter, so the same engine runs on memory
 // (tests, scratch vaults), on IndexedDB, on a folder the user picked, or later on a shared room.
 
-/** What `DataAdapter.stat` reports. */
-export interface Stat {
-    type: 'file' | 'folder';
-    ctime: number;
-    mtime: number;
-    size: number;
-}
-
-/** Obsidian's `DataWriteOptions`. */
-export interface DataWriteOptions {
-    ctime?: number;
-    mtime?: number;
-}
+import type { DataWriteOptions, Stat } from 'obsidian';
+export type { DataWriteOptions, Stat } from 'obsidian';
 
 /** Obsidian's DataAdapter: vault-relative paths, `/` separated, no leading slash; the root is ''. */
 export interface DataAdapter {
@@ -180,7 +169,7 @@ export class MemoryAdapter implements DataAdapter {
         const inside = [...this.files.keys(), ...this.folders].filter(p => p.startsWith(`${path}/`));
         if (inside.length > 0 && !recursive) throw new Error(`Directory not empty: ${path}`);
         for (const p of inside) {
-            this.files.delete(p);
+            if (this.files.delete(p)) this.onChange?.({ kind: 'remove', path: p });
             this.folders.delete(p);
         }
         this.folders.delete(path);

@@ -132,11 +132,10 @@ export class Component {
 }
 
 /**
- * Makes `cls` also callable as a function, for plugins compiled to ES5, whose subclasses call `Base.call(this, ...)`:
- * an engine-made instance's own properties are copied onto `this`.
- *
- * Precondition: `cls`'s constructor keeps no closure over `this` (the copy would point the closure at the discarded
- * instance).
+ * Makes `cls` also callable as a function, for plugins compiled to ES5, whose subclasses call `Base.call(this, ...)`.
+ * The call returns an instance made with the subclass's prototype, which TypeScript's and Babel's output use as `this`
+ * (`_super.call(this) || this`), so closures the base constructor made over `this` keep working. For hand-written ES5
+ * that ignores the result, the instance's own properties are also copied onto `this`.
  */
 export function es5Callable<T extends abstract new (...args: never[]) => unknown>(cls: T): T {
     return new Proxy(cls, {
@@ -145,7 +144,7 @@ export function es5Callable<T extends abstract new (...args: never[]) => unknown
             const ctor = (thisArg as { constructor: new (...a: unknown[]) => unknown }).constructor;
             const made = Reflect.construct(target as unknown as new (...a: unknown[]) => object, args, ctor);
             Object.defineProperties(thisArg, Object.getOwnPropertyDescriptors(made));
-            return thisArg;
+            return made;
         },
     });
 }

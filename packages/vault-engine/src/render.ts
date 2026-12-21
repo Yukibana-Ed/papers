@@ -9,6 +9,7 @@ import { Component } from './events.ts';
 import { getIcon } from './icons.ts';
 import { parseLinktext } from './util.ts';
 import { parseMetadata, type SectionCache } from './markdown-parse.ts';
+import { resolveSubpath } from './metadata.ts';
 import { TFile } from './vault.ts';
 
 /** What a post-processor is told about the section it runs on. */
@@ -358,19 +359,8 @@ async function resolveEmbeds(app: App, el: HTMLElement, sourcePath: string, comp
 
 /** The part of a note a `#heading` or `#^block` subpath names. */
 function sliceSubpath(text: string, subpath: string): string {
-    const cache = parseMetadata(text);
-    const lines = text.split('\n');
-    if (subpath.startsWith('#^')) {
-        const block = cache.blocks?.[subpath.slice(2)];
-        return block ? lines.slice(block.position.start.line, block.position.end.line + 1).join('\n') : '';
-    }
-    const name = subpath.slice(1).trim();
-    const headings = cache.headings ?? [];
-    const i = headings.findIndex(h => h.heading === name);
-    const h = headings[i];
-    if (!h) return '';
-    const next = headings.slice(i + 1).find(x => x.level <= h.level);
-    return lines.slice(h.position.start.line, next ? next.position.start.line : lines.length).join('\n');
+    const found = resolveSubpath(parseMetadata(text), subpath);
+    return found ? text.slice(found.start.offset, found.end ? found.end.offset : text.length).replace(/\n$/, '') : '';
 }
 
 function sectionTag(section: SectionCache): string {

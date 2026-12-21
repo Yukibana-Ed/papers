@@ -3,6 +3,7 @@
 // is-unresolved, external-link, internal-embed, task-list-item, contains-task-list, math): plugins rely on these.
 import { expect, test, type Locator, type Page } from '@playwright/test';
 
+import { generatedNotes } from '../compat/generate.ts';
 import { PROBE_PLUGIN } from '../compat/probes.js';
 
 interface PageGlobals {
@@ -211,5 +212,58 @@ test.describe('HTML content (Help: Obsidian Flavored Markdown, HTML content)', (
         const el = await render('<script>window.bad = 1</script><img src="x" onerror="window.bad = 1">');
         await expect(el.locator('script')).toHaveCount(0);
         await expect(el.locator('img')).not.toHaveAttribute('onerror');
+    });
+});
+
+/** Markup a note or a plugin's text could carry to run script in the page, in every place the renderer takes HTML. */
+const PAYLOADS = [
+    '[x](javascript:window.pwn=1)',
+    '<a href="javascript:window.pwn=1">x</a>',
+    '[[javascript:window.pwn=1]]',
+    '<a href="data:text/html,<script>window.pwn=1</script>">x</a>',
+    '<iframe src="javascript:window.pwn=1"></iframe>',
+    '<object data="javascript:window.pwn=1"></object><embed src="javascript:window.pwn=1">',
+    '<svg><script>window.pwn=1</script></svg>',
+    '<details open ontoggle="window.pwn=1"><summary>x</summary></details>',
+    '<form action="javascript:window.pwn=1"><button formaction="javascript:window.pwn=1">x</button></form>',
+    '<math><mtext><table><mglyph><style><img src=x onerror="window.pwn=1">',
+    '> [!note] <img src=x onerror="window.pwn=1">\n> body <img src=x onerror="window.pwn=1">',
+    'Text[^1]\n\n[^1]: <img src=x onerror="window.pwn=1">',
+    '- [ ] <img src=x onerror="window.pwn=1">',
+    '$\\href{javascript:window.pwn=1}{x}$',
+    '<style>body { display: none }</style>',
+    '| a |\n| - |\n| <img src=x onerror="window.pwn=1"> |',
+];
+
+/** Fails when `el` holds anything that runs script: handlers, script-bearing elements, javascript: or HTML data: URLs. */
+async function expectInert(el: Locator): Promise<void> {
+    const found = await el.evaluate(root => {
+        const bad: string[] = [];
+        for (const node of root.querySelectorAll('*')) {
+            const tag = node.tagName.toLowerCase();
+            if (['script', 'iframe', 'object', 'embed', 'style'].includes(tag)) bad.push(tag);
+            for (const a of node.getAttributeNames()) {
+                const v = (node.getAttribute(a) ?? '').replace(/\s/g, '').toLowerCase();
+                if (a.startsWith('on')) bad.push(`${tag}[${a}]`);
+                if (['href', 'src', 'action', 'formaction', 'data', 'xlink:href'].includes(a) && (v.startsWith('javascript:') || v.startsWith('data:text/html')))
+                    bad.push(`${tag}[${a}=${v}]`);
+            }
+        }
+        return bad;
+    });
+    expect(found).toEqual([]);
+}
+
+test.describe('untrusted content', () => {
+    for (const payload of PAYLOADS) {
+        test(`renders inert: ${payload.slice(0, 60)}`, async () => {
+            await expectInert(await render(payload));
+        });
+    }
+
+    test('nothing ran after all payloads, and 300 generated notes render inert too', async () => {
+        for (const note of Object.values(generatedNotes(300))) await expectInert(await render(note));
+        await page.waitForTimeout(200);
+        expect(await page.evaluate(() => (window as unknown as { pwn?: number }).pwn)).toBeUndefined();
     });
 });

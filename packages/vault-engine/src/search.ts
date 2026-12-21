@@ -1,10 +1,7 @@
 // Fuzzy and simple search, as Obsidian's quick switcher and plugins' suggesters use them.
 
-/** Obsidian's SearchResult: a score (higher is better, at most 0) and the matched ranges. */
-export interface SearchResult {
-    score: number;
-    matches: [number, number][];
-}
+import type { SearchResult } from 'obsidian';
+export type { SearchResult } from 'obsidian';
 
 /** A matcher for `query`'s characters in order, anywhere in the text, ignoring case and spaces in the query. */
 export function prepareFuzzySearch(query: string): (text: string) => SearchResult | null {

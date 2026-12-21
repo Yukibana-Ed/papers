@@ -240,7 +240,8 @@ jobs:
           retention-days: 5
 
   # The Obsidian-compatible vault engine in Chromium: its rendering specs, then the development set of community
-  # plugins (downloaded from their GitHub releases, never committed) judged by the regression gate in baseline.json.
+  # plugins (the releases plugins.lock.json pins, downloaded, never committed) judged by the regression gate in
+  # baseline.json.
   vault-engine:
     name: Vault engine in a browser
     runs-on: ubuntu-24.04
@@ -269,7 +270,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: packages/vault-engine/node_modules/.cache/compat
-          key: compat-plugins-${{ github.run_id }}
+          key: compat-plugins-${{ hashFiles('packages/vault-engine/compat/plugins.lock.json') }}
           restore-keys: compat-plugins-
 
       - name: Plugins as the judge

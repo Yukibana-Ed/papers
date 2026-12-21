@@ -466,8 +466,10 @@ a.tag {
 }
 
 .markdown-embed {
-    border-left: 2px solid var(--interactive-accent);
-    padding-left: 16px;
+    display: block;
+    padding: var(--size-4-2) var(--size-4-4);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: var(--radius-m);
 }
 
 /* Overlays */
@@ -903,4 +905,8 @@ button.mod-warning {
 
 .setting-hotkey.is-browser-reserved {
     text-decoration: line-through;
+}
+
+.modal:focus {
+    outline: none;
 }

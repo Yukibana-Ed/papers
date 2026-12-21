@@ -5,83 +5,12 @@ import type { SyntaxNode, Tree } from '@lezer/common';
 import { GFM, parser as baseParser } from '@lezer/markdown';
 import { parse as parseYamlText } from 'yaml';
 
-/** A place in a note: zero-based line and column, and the character offset. */
-export interface Loc {
-    line: number;
-    col: number;
-    offset: number;
-}
+import type { BlockCache, CachedMetadata, FootnoteCache, FrontmatterLinkCache, HeadingCache, LinkCache, ListItemCache, Loc, Pos, SectionCache, TagCache } from 'obsidian';
 
-/** A range of a note. */
-export interface Pos {
-    start: Loc;
-    end: Loc;
-}
+import { FRONT_MATTER } from './util.ts';
 
-export interface LinkCache {
-    link: string;
-    original: string;
-    displayText: string;
-    position: Pos;
-}
-
-export interface FrontmatterLinkCache {
-    key: string;
-    link: string;
-    original: string;
-    displayText: string;
-}
-
-export interface TagCache {
-    tag: string;
-    position: Pos;
-}
-
-export interface HeadingCache {
-    heading: string;
-    level: number;
-    position: Pos;
-}
-
-export interface SectionCache {
-    type: string;
-    id?: string;
-    position: Pos;
-}
-
-export interface ListItemCache {
-    parent: number;
-    task?: string;
-    id?: string;
-    position: Pos;
-}
-
-export interface BlockCache {
-    id: string;
-    position: Pos;
-}
-
-export interface FootnoteCache {
-    id: string;
-    position: Pos;
-}
-
-/** Obsidian's CachedMetadata. Absent keys mean "none", as in Obsidian. */
-export interface CachedMetadata {
-    links?: LinkCache[];
-    embeds?: LinkCache[];
-    tags?: TagCache[];
-    headings?: HeadingCache[];
-    footnotes?: FootnoteCache[];
-    footnoteRefs?: FootnoteCache[];
-    sections?: SectionCache[];
-    listItems?: ListItemCache[];
-    blocks?: Record<string, BlockCache>;
-    frontmatter?: Record<string, unknown>;
-    frontmatterPosition?: Pos;
-    frontmatterLinks?: FrontmatterLinkCache[];
-    v: number;
-}
+// The shapes are obsidian.d.ts's own.
+export type { BlockCache, CachedMetadata, FootnoteCache, FrontmatterLinkCache, HeadingCache, LinkCache, ListItemCache, Loc, Pos, SectionCache, TagCache } from 'obsidian';
 
 const parser = baseParser.configure([GFM]);
 
@@ -264,10 +193,11 @@ export function parseMetadata(text: string): CachedMetadata {
     const blocks: Record<string, BlockCache> = {};
     const footnotes: FootnoteCache[] = [];
     const scan: Scan = { links: [], embeds: [], tags: [], footnoteRefs: [] };
-    const result: CachedMetadata = { v: 1 };
+    // `v`: the cache format version, beside the documented keys.
+    const result: CachedMetadata & { v: number } = { v: 1 };
     let body = text;
 
-    const fm = /^---\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(text);
+    const fm = FRONT_MATTER.exec(text);
     if (fm) {
         const end = fm[0].replace(/\r?\n$/, '').length;
         const position = lines.pos(0, end);
@@ -275,7 +205,7 @@ export function parseMetadata(text: string): CachedMetadata {
         try {
             const data: unknown = parseYamlText(fm[1] ?? '');
             if (data && typeof data === 'object' && !Array.isArray(data)) {
-                result.frontmatter = data as Record<string, unknown>;
+                result.frontmatter = data;
                 result.frontmatterPosition = position;
                 const fl: FrontmatterLinkCache[] = [];
                 for (const [k, v] of Object.entries(data)) frontmatterLinks(v, k, fl);

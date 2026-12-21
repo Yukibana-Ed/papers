@@ -1,27 +1,7 @@
 // requestUrl and request: Obsidian's network calls, without CORS limits there; here through a transport the host sets.
 
-export interface RequestUrlParam {
-    url: string;
-    method?: string;
-    contentType?: string;
-    body?: string | ArrayBuffer;
-    headers?: Record<string, string>;
-    throw?: boolean;
-}
-
-export interface RequestUrlResponse {
-    status: number;
-    headers: Record<string, string>;
-    arrayBuffer: ArrayBuffer;
-    json: unknown;
-    text: string;
-}
-
-export interface RequestUrlResponsePromise extends Promise<RequestUrlResponse> {
-    arrayBuffer: Promise<ArrayBuffer>;
-    json: Promise<unknown>;
-    text: Promise<string>;
-}
+import type { RequestUrlParam, RequestUrlResponse, RequestUrlResponsePromise } from 'obsidian';
+export type { RequestUrlParam, RequestUrlResponse, RequestUrlResponsePromise } from 'obsidian';
 
 /** How requestUrl reaches the network. Obsidian has no CORS limits; a host may route requests through a proxy. */
 export type RequestTransport = (url: string, init: RequestInit) => Promise<Response>;
@@ -63,7 +43,7 @@ export function requestUrl(param: RequestUrlParam | string): RequestUrlResponseP
     // Made on first read, so a body that is not JSON, or a failed request, rejects only the promises someone awaits.
     return Object.defineProperties(promise, {
         arrayBuffer: { get: () => promise.then(r => r.arrayBuffer) },
-        json: { get: () => promise.then(r => r.json) },
+        json: { get: (): Promise<unknown> => promise.then((r): unknown => r.json) },
         text: { get: () => promise.then(r => r.text) },
     }) as RequestUrlResponsePromise;
 }

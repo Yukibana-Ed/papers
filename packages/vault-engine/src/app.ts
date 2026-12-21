@@ -839,6 +839,19 @@ export class App {
         }
     }
 
+    /**
+     * Follows a click on an internal link anywhere in the page (reading view, embeds, plugin renders): opens its note,
+     * in a new tab with Mod. A click a plugin already handled (default prevented) is left alone; tags open nothing yet.
+     */
+    handleLinkClick(evt: MouseEvent): void {
+        const link = evt.target instanceof Element ? evt.target.closest('a.internal-link, a.tag') : null;
+        if (!link || evt.defaultPrevented) return;
+        evt.preventDefault();
+        const href = link.getAttribute('data-href');
+        if (!link.matches('a.internal-link') || href === null) return;
+        void this.workspace.openLinkText(href, this.workspace.getActiveFile()?.path ?? '', Keymap.isModEvent(evt)).catch((e: unknown) => console.error(e));
+    }
+
     /** Opens a note by link text from the active file. */
     openLink(linktext: string): Promise<void> {
         return this.workspace.openLinkText(parseLinktext(linktext).path, this.workspace.getActiveFile()?.path ?? '');

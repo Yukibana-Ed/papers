@@ -6,29 +6,21 @@ import type { EditorView } from '@codemirror/view';
 import type { App } from './app.ts';
 import { createEditorView, Editor, updateEditorInfo, type MarkdownFileInfo } from './editor.ts';
 import { Component, Events } from './events.ts';
-import { setIcon } from './icons.ts';
+import { setIcon, setTooltip } from './icons.ts';
+import { resolveSubpath } from './metadata.ts';
 import { MarkdownRenderer, renderMarkdownInto } from './render.ts';
 import { Menu, Scope } from './ui.ts';
 import { debounce, parseLinktext, type Debouncer } from './util.ts';
 import { TFile, type TAbstractFile } from './vault.ts';
 
-export interface ViewState {
-    type: string;
-    state?: Record<string, unknown>;
-    active?: boolean;
-    pinned?: boolean;
-    group?: WorkspaceLeaf;
-}
+import type { ViewState, ViewStateResult } from 'obsidian';
+export type { ViewState, ViewStateResult } from 'obsidian';
 
 export interface OpenViewState {
     state?: Record<string, unknown>;
     eState?: Record<string, unknown>;
     active?: boolean;
     group?: WorkspaceLeaf;
-}
-
-export interface ViewStateResult {
-    history: boolean;
 }
 
 export type ViewCreator = (leaf: WorkspaceLeaf) => View;
@@ -208,9 +200,10 @@ export class WorkspaceRibbon {
     addRibbonItemButton(id: string, icon: string, title: string, callback: (evt: MouseEvent) => unknown): HTMLElement {
         const el = this.containerEl.createDiv({
             cls: 'side-dock-ribbon-action clickable-icon',
-            attr: { 'aria-label': title, 'data-tooltip-position': 'right', 'data-ribbon-id': id },
+            attr: { 'data-ribbon-id': id },
         });
         setIcon(el, icon);
+        setTooltip(el, title, { placement: 'right' });
         el.addEventListener('click', e => void Promise.resolve(callback(e)).catch((err: unknown) => console.error(err)));
         this.items.push({ id, icon, title, callback, buttonEl: el, hidden: false });
         return el;
@@ -454,8 +447,9 @@ export abstract class ItemView extends View {
 
     /** Adds an icon button to the header; returns it. */
     addAction(icon: string, title: string, callback: (evt: MouseEvent) => unknown): HTMLElement {
-        const el = this.actionsEl.createEl('a', { cls: 'view-action clickable-icon', attr: { 'aria-label': title } });
+        const el = this.actionsEl.createEl('a', { cls: 'view-action clickable-icon' });
         setIcon(el, icon);
+        setTooltip(el, title);
         el.addEventListener('click', e => void Promise.resolve(callback(e)).catch((err: unknown) => console.error(err)));
         return el;
     }
@@ -534,6 +528,16 @@ export abstract class TextFileView extends EditableFileView {
     constructor(leaf: WorkspaceLeaf) {
         super(leaf);
         this.requestSave = debounce(() => this.save(), 2000, true);
+        this.registerEvent(this.app.vault.on('modify', (f: TAbstractFile) => void this.reloadIfChanged(f).catch((e: unknown) => console.error(e))));
+    }
+
+    /** Shows what a plugin wrote to this view's file, unless the view has edits of its own not saved yet. */
+    private async reloadIfChanged(file: TAbstractFile): Promise<void> {
+        if (file !== this.file || !(file instanceof TFile) || this.getViewData() !== this.data) return;
+        const text = await this.app.vault.read(file);
+        if (text === this.data || this.getViewData() !== this.data) return;
+        this.data = text;
+        this.setViewData(text, false);
     }
 
     override async onLoadFile(file: TFile): Promise<void> {
@@ -716,7 +720,9 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
     async setMode(mode: 'source' | 'preview'): Promise<void> {
         this.currentMode = { type: mode };
         setIcon(this.modeButton, mode === 'source' ? 'lucide-book-open' : 'lucide-pencil');
-        this.modeButton.setAttr('aria-label', mode === 'source' ? 'Reading view' : 'Editing view');
+        const keys = this.app.hotkeyManager.printHotkeyForCommand('markdown:toggle-preview');
+        const name = mode === 'source' ? 'Reading view' : 'Editing view';
+        setTooltip(this.modeButton, keys ? `${name} · ${keys}` : name);
         this.sourceEl.toggle(mode === 'source');
         this.previewEl.parentElement?.toggle(mode === 'preview');
         if (mode === 'preview') await this.previewMode.render();
@@ -734,9 +740,8 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
         if (typeof s.line === 'number') this.editor.setCursor({ line: s.line, ch: 0 });
         if (typeof s.subpath === 'string' && this.file) {
             const cache = this.app.metadataCache.getFileCache(this.file);
-            const subpath = s.subpath;
-            const target = subpath.startsWith('#^') ? cache?.blocks?.[subpath.slice(2)] : cache?.headings?.find(h => h.heading === subpath.slice(1));
-            if (target) this.editor.setCursor({ line: target.position.start.line, ch: 0 });
+            const target = cache ? resolveSubpath(cache, s.subpath) : null;
+            if (target) this.editor.setCursor({ line: target.start.line, ch: 0 });
         }
     }
 
@@ -1087,7 +1092,8 @@ export class Workspace extends Events {
         const { path, subpath } = parseLinktext(linktext);
         let file = path === '' ? this.app.vault.getFileByPath(sourcePath) : this.app.metadataCache.getFirstLinkpathDest(path, sourcePath);
         if (!file) {
-            const target = /\.[^/]+$/.test(path) ? path : `${path}.md`;
+            const ext = /\.([^./]+)$/.exec(path)?.[1];
+            const target = ext && this.app.viewRegistry.isExtensionRegistered(ext) ? path : `${path}.md`;
             file = await this.app.vault.create(target, '');
         }
         const leaf = this.getLeaf(newLeaf);

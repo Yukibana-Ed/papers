@@ -31,33 +31,12 @@ import type { App } from './app.ts';
 import { PopoverSuggest, type Instruction } from './ui.ts';
 import type { TFile } from './vault.ts';
 
-/** A place in the editor: zero-based line and character. */
-export interface EditorPosition {
-    line: number;
-    ch: number;
-}
-
-export interface EditorRange {
-    from: EditorPosition;
-    to: EditorPosition;
-}
+import type { EditorChange, EditorPosition, EditorRange, EditorSuggestTriggerInfo, EditorTransaction } from 'obsidian';
+export type { EditorChange, EditorPosition, EditorRange, EditorSuggestTriggerInfo, EditorTransaction } from 'obsidian';
 
 export interface EditorSelectionRange {
     anchor: EditorPosition;
     head: EditorPosition;
-}
-
-export interface EditorChange {
-    text: string;
-    from: EditorPosition;
-    to?: EditorPosition;
-}
-
-export interface EditorTransaction {
-    replaceSelection?: string;
-    changes?: EditorChange[];
-    selections?: { from: EditorPosition; to?: EditorPosition }[];
-    selection?: { from: EditorPosition; to?: EditorPosition };
 }
 
 /** What `editorInfoField` holds: the file and editor of an editor state. */
@@ -311,13 +290,6 @@ export class Editor {
         }
         this.transaction({ changes });
     }
-}
-
-/** Where an EditorSuggest was triggered. */
-export interface EditorSuggestTriggerInfo {
-    start: EditorPosition;
-    end: EditorPosition;
-    query: string;
 }
 
 export interface EditorSuggestContext extends EditorSuggestTriggerInfo {

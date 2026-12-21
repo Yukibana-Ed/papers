@@ -2,9 +2,19 @@
 // vault's events, with Obsidian's `changed`, `deleted`, `resolve` and `resolved` events.
 
 import { Events } from './events.ts';
-import { type CachedMetadata, parseMetadata } from './markdown-parse.ts';
-import { parseFrontMatterTags, parseLinktext } from './util.ts';
+import { type CachedMetadata, type HeadingCache, parseMetadata } from './markdown-parse.ts';
+import { parseFrontMatterTags, parseLinktext, stripHeading } from './util.ts';
 import { TFile, type TAbstractFile, type Vault } from './vault.ts';
+
+import type { BlockSubpathResult, FootnoteSubpathResult, SubpathResult } from 'obsidian';
+export type { BlockSubpathResult, FootnoteSubpathResult, SubpathResult } from 'obsidian';
+
+/** obsidian.d.ts's, except that `next` is null after the last heading of its level, where there is none. */
+export interface HeadingSubpathResult extends SubpathResult {
+    type: 'heading';
+    current: HeadingCache;
+    next: HeadingCache | null;
+}
 
 export type { CachedMetadata } from './markdown-parse.ts';
 
@@ -147,7 +157,7 @@ export class MetadataCache extends Events {
     getFirstLinkpathDest(linkpath: string, sourcePath: string): TFile | null {
         const path = linkpath.replace(/^\/+/, '');
         if (path === '') return this.vault.getFileByPath(sourcePath);
-        const withMd = /\.[^/]+$/.test(path) ? [path] : [`${path}.md`, path];
+        const withMd = linkCandidates(path);
         const sourceFolder = sourcePath.includes('/') ? sourcePath.slice(0, sourcePath.lastIndexOf('/')) : '';
         if (path.startsWith('./') || path.startsWith('../')) {
             const parts = sourceFolder ? sourceFolder.split('/') : [];
@@ -156,7 +166,7 @@ export class MetadataCache extends Events {
                 else if (seg !== '.') parts.push(seg);
             }
             const joined = parts.join('/');
-            for (const p of /\.[^/]+$/.test(joined) ? [joined] : [`${joined}.md`, joined]) {
+            for (const p of linkCandidates(joined)) {
                 const f = this.vault.getFileByPath(p);
                 if (f) return f;
             }
@@ -216,4 +226,59 @@ export class MetadataCache extends Events {
     getCachedFiles(): string[] {
         return [...this.caches.keys()];
     }
+}
+
+/**
+ * The paths a link path can name, most likely first: as written when it has an extension, then as a note (`v1.2` and
+ * `Meeting 2024.01.15` are notes too).
+ */
+function linkCandidates(path: string): string[] {
+    return /\.[^/]+$/.test(path) ? [path, `${path}.md`] : [`${path}.md`, path];
+}
+
+/** Finds the heading path, block (`#^id`) or footnote (`#[^id]`) that `subpath` names in a note's cache, or null. */
+export function resolveSubpath(cache: CachedMetadata, subpath: string): HeadingSubpathResult | BlockSubpathResult | FootnoteSubpathResult | null {
+    const parts = subpath.split('#').filter(Boolean);
+    const first = parts[0];
+    if (first === undefined) return null;
+    if (first.startsWith('^')) {
+        const block = cache.blocks?.[first.slice(1).toLowerCase()];
+        return block ? { type: 'block', block, start: block.position.start, end: block.position.end } : null;
+    }
+    const fn = /^\[\^(.+)\]$/.exec(first);
+    if (fn) {
+        const footnote = cache.footnotes?.find(f => f.id === fn[1]);
+        return footnote ? { type: 'footnote', footnote, start: footnote.position.start, end: footnote.position.end } : null;
+    }
+    const headings = cache.headings ?? [];
+    const norm = (s: string) => stripHeading(s).toLowerCase();
+    let from = 0;
+    let found = -1;
+    let level = 0;
+    for (const part of parts) {
+        found = -1;
+        for (let i = from; i < headings.length; i++) {
+            const h = headings[i];
+            if (!h) continue;
+            if (found === -1 && level > 0 && h.level <= level && i > from) break;
+            if (norm(h.heading) === norm(part)) {
+                found = i;
+                break;
+            }
+        }
+        if (found === -1) return null;
+        level = headings[found]?.level ?? 0;
+        from = found + 1;
+    }
+    const current = headings[found];
+    if (!current) return null;
+    let next: HeadingCache | null = null;
+    for (let i = found + 1; i < headings.length; i++) {
+        const h = headings[i];
+        if (h && h.level <= current.level) {
+            next = h;
+            break;
+        }
+    }
+    return { type: 'heading', current, next, start: current.position.start, end: next ? next.position.start : null };
 }

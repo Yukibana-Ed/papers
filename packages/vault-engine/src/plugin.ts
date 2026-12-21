@@ -10,19 +10,8 @@ import { MarkdownPreviewRenderer, type MarkdownPostProcessor, type MarkdownPostP
 import type { PluginSettingTab } from './settings.ts';
 import type { ViewCreator } from './workspace.ts';
 
-/** A plugin's manifest.json. */
-export interface PluginManifest {
-    id: string;
-    name: string;
-    version: string;
-    minAppVersion: string;
-    description: string;
-    author: string;
-    authorUrl?: string;
-    isDesktopOnly?: boolean;
-    dir?: string;
-    fundingUrl?: string | Record<string, string>;
-}
+import type { PluginManifest } from 'obsidian';
+export type { PluginManifest } from 'obsidian';
 
 /** The base class of every plugin's main class. */
 export abstract class Plugin extends Component {

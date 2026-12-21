@@ -1,0 +1,422 @@
+[
+  {
+    "rank": 1,
+    "id": "obsidian-excalidraw-plugin",
+    "repo": "zsviczian/obsidian-excalidraw-plugin",
+    "version": "2.30.1",
+    "sha256": "bf0da4acf1f39a07c0edc5bbc809f941027304df55159a48ddc2c4dd5df6144e"
+  },
+  {
+    "rank": 2,
+    "id": "templater-obsidian",
+    "repo": "silentvoid13/Templater",
+    "version": "2.27.0",
+    "sha256": "0b4a22e7a3871f929e18656d9f3c7defd8588c9dc5845620b9a16e0adb7c9a2f"
+  },
+  {
+    "rank": 3,
+    "id": "dataview",
+    "repo": "blacksmithgu/obsidian-dataview",
+    "version": "0.5.68",
+    "sha256": "794e9eaede73920bb8d54b0eda4f5de2182d698cc638774500f24f14bcd4da0b"
+  },
+  {
+    "rank": 4,
+    "id": "obsidian-tasks-plugin",
+    "repo": "obsidian-tasks-group/obsidian-tasks",
+    "version": "8.7.0",
+    "sha256": "05e9873a1e9f5e15fb72c267acace78a842e85513a95b0fd7b66d468c58ecb7f"
+  },
+  {
+    "rank": 5,
+    "id": "copilot",
+    "repo": "logancyang/obsidian-copilot",
+    "version": "4.2.0",
+    "sha256": "51fa785759251de46d07bc942aeccaee76efbc9c3edae4d8a5ed74e1efe8cf21"
+  },
+  {
+    "rank": 6,
+    "id": "obsidian-git",
+    "repo": "vinzent03/obsidian-git",
+    "version": "2.45.0",
+    "sha256": "5254eb00e0340bc51040ec35d90bdbb56b0a838d32d107bd259ca9d6a89cefd7"
+  },
+  {
+    "rank": 7,
+    "id": "table-editor-obsidian",
+    "repo": "tgrosinger/advanced-tables-obsidian",
+    "version": "0.23.2",
+    "sha256": "cf5dd4ddbddebef68cc99cd93a883e33895c7f123d04bc5d1106ea6e338ba791"
+  },
+  {
+    "rank": 8,
+    "id": "calendar",
+    "repo": "liamcain/obsidian-calendar-plugin",
+    "version": "1.5.10",
+    "sha256": "7fb339e9cf9fdbe5a801fa2b8ab85b366b5b3777fbd193cbc8728bc27711d125"
+  },
+  {
+    "rank": 9,
+    "id": "tasknotes",
+    "repo": "callumalpass/tasknotes",
+    "version": "5.2.0",
+    "sha256": "b68f5a8f2dadf45acf2bd4388828706b4a02d43c4ced1c84324cabc0e4197ad9"
+  },
+  {
+    "rank": 11,
+    "id": "obsidian-style-settings",
+    "repo": "community-archive/obsidian-style-settings",
+    "version": "1.0.9",
+    "sha256": "1828abaacdab4c5578b705a625c585b30512f8efad4c7cfc5a18e70cc3557468"
+  },
+  {
+    "rank": 12,
+    "id": "obsidian-kanban",
+    "repo": "community-archive/obsidian-kanban",
+    "version": "2.0.51",
+    "sha256": "a7e3bd4cf25f9b7f53a841c44ce990db0ef5f7954ebcab17ae6dca80310c39ac"
+  },
+  {
+    "rank": 13,
+    "id": "quickadd",
+    "repo": "chhoumann/quickadd",
+    "version": "2.35.2",
+    "sha256": "eea22e539fe99bfc7a57a0265ee63cb0d0577e922d74bef202ebbd4c3bd47870"
+  },
+  {
+    "rank": 14,
+    "id": "remotely-save",
+    "repo": "remotely-save/remotely-save",
+    "version": "0.5.25",
+    "sha256": "b3afbd27f15188b9784618c958607869baa434dc0abcf072774f99362c11fa04"
+  },
+  {
+    "rank": 15,
+    "id": "obsidian-icon-folder",
+    "repo": "florianwoelki/obsidian-iconize",
+    "version": "2.14.7",
+    "sha256": "ada0b009706556c98101f953a6a87f5cafd3001085df593d3be28eeeea218201"
+  },
+  {
+    "rank": 16,
+    "id": "editing-toolbar",
+    "repo": "pkm-er/obsidian-editing-toolbar",
+    "version": "4.1.16",
+    "sha256": "93bcd538924318d52415842a301b845daf0a43cd8cfa37f9382e4eb72580ecd4"
+  },
+  {
+    "rank": 17,
+    "id": "omnisearch",
+    "repo": "scambier/obsidian-omnisearch",
+    "version": "1.32.0",
+    "sha256": "2734d64d4e483773f7921fd0710073519545f72c89f72caa9e96b3eaeb1e95ea"
+  },
+  {
+    "rank": 18,
+    "id": "obsidian-importer",
+    "repo": "obsidianmd/obsidian-importer",
+    "version": "3.2.0",
+    "sha256": "c3aa027ee4ce1431ad1a6fc699865e5e76f49311a5bf27088f3a5a09aeaf4a53"
+  },
+  {
+    "rank": 19,
+    "id": "obsidian-minimal-settings",
+    "repo": "kepano/obsidian-minimal-settings",
+    "version": "9.0.0",
+    "sha256": "f754e0ce6523e433bff8e7995a848f7d7fac205399f9ab3b1258430261fd90c4"
+  },
+  {
+    "rank": 20,
+    "id": "obsidian-outliner",
+    "repo": "vslinko/obsidian-outliner",
+    "version": "4.16.6",
+    "sha256": "2ace36b3cc8daf94f34e3e6012833074240b722134fdf4dc65e72859c69449b9"
+  },
+  {
+    "rank": 21,
+    "id": "homepage",
+    "repo": "mirnovov/obsidian-homepage",
+    "version": "4.6.0",
+    "sha256": "9c6c5eb0914a1d507ae391ddb9ef05eeffcd56b730ed6679a7755c72fcaba2f6"
+  },
+  {
+    "rank": 22,
+    "id": "obsidian-linter",
+    "repo": "platers/obsidian-linter",
+    "version": "1.35.0",
+    "sha256": "2b162b8b3acd7eda564c1bccaceb48164abddfe5a000892395c82c86e1d08d37"
+  },
+  {
+    "rank": 23,
+    "id": "smart-connections",
+    "repo": "brianpetro/obsidian-smart-connections",
+    "version": "4.7.2",
+    "sha256": "f5b1e045e9427a7b7ffc43cd46ba7e0b9223adcc856037d4e0571dc7a9c08083"
+  },
+  {
+    "rank": 24,
+    "id": "notebook-navigator",
+    "repo": "johansan/notebook-navigator",
+    "version": "3.6.2",
+    "sha256": "01890eb232de32fd0a9de42fb4828981acd1521371f99a4261ad05d4b3806f55"
+  },
+  {
+    "rank": 25,
+    "id": "recent-files-obsidian",
+    "repo": "tgrosinger/recent-files-obsidian",
+    "version": "1.7.10",
+    "sha256": "9a85d22a342d6bc8cfcbfe89a8ed04cdfdb444c370a220b008e4423f1fd37dc8"
+  },
+  {
+    "rank": 26,
+    "id": "obsidian-livesync",
+    "repo": "vrtmrz/obsidian-livesync",
+    "version": "1.0.57",
+    "sha256": "4388f6fc1939365281f254bcd75f55e5aa174ac03c207566a785b53eac2d69cc"
+  },
+  {
+    "rank": 27,
+    "id": "obsidian42-brat",
+    "repo": "tfthacker/obsidian42-brat",
+    "version": "2.2.0",
+    "sha256": "d2fb579d4e83162aa13fc14f8f87d593bc2294529bddec6ea74011dc0f84b72c"
+  },
+  {
+    "rank": 28,
+    "id": "tag-wrangler",
+    "repo": "pjeby/tag-wrangler",
+    "version": "0.6.5",
+    "sha256": "f390bf135135033cb2b8485438af42efb993ddd93255ac0836016e112ee9ab20"
+  },
+  {
+    "rank": 29,
+    "id": "advanced-canvas",
+    "repo": "developer-mike/obsidian-advanced-canvas",
+    "version": "7.1.4",
+    "sha256": "efb57121d40a5ec4b0194a77e058e9011a5aa5d9df3b1641fce7433596b4fbcb"
+  },
+  {
+    "rank": 30,
+    "id": "obsidian-admonition",
+    "repo": "ebullient/obsidian-admonition",
+    "version": "12.0.11",
+    "sha256": "dba6486aa95e1832d03deda3d32790e4b1cef7bb780874bd6a8722e3bc3d0bff"
+  },
+  {
+    "rank": 31,
+    "id": "obsidian-day-planner",
+    "repo": "ivan-lednev/obsidian-day-planner",
+    "version": "0.35.1",
+    "sha256": "64009005f0985bdc79a8b586fba14c59d4da700f019b54fed9df725e840daf2c"
+  },
+  {
+    "rank": 32,
+    "id": "obsidian-mind-map",
+    "repo": "lynchjames/obsidian-mind-map",
+    "version": "1.1.0",
+    "sha256": "71450743a13049d9bbd69fcc73b401cb5d390320179398b9b18bf27b38f5a2f6"
+  },
+  {
+    "rank": 33,
+    "id": "pdf-plus",
+    "repo": "ryotaushio/obsidian-pdf-plus",
+    "version": "0.40.31",
+    "sha256": "3fd395ca015ff812df8a48e75da0ec7a7ab5a6f59406d375470898b1f72aac93"
+  },
+  {
+    "rank": 35,
+    "id": "cmdr",
+    "repo": "jsmorabito/obsidian-commander",
+    "version": "0.7.3",
+    "sha256": "abbb816c9e36e7b84f3b9d2b756118c80f3f2e636c05f70313bd8404a1341220"
+  },
+  {
+    "rank": 37,
+    "id": "periodic-notes",
+    "repo": "liamcain/obsidian-periodic-notes",
+    "version": "0.0.17",
+    "sha256": "ccf1a18673693d1036fc7614c3af9d23e5edfe425d1053df81dddcc29b1f8b0e"
+  },
+  {
+    "rank": 38,
+    "id": "obsidian-latex-suite",
+    "repo": "artisticat1/obsidian-latex-suite",
+    "version": "1.14.7",
+    "sha256": "31b4d6ef45e02c7371d6a2520a211222958004cacd48ae2be6a5a24d50c33c92"
+  },
+  {
+    "rank": 39,
+    "id": "highlightr-plugin",
+    "repo": "chetachiezikeuzor/Highlightr-Plugin",
+    "version": "1.2.2",
+    "sha256": "fd4327f3d69d72fc10936aa12af51ba195248db3a62eab0ce33d6ec9bdb0bb8d"
+  },
+  {
+    "rank": 40,
+    "id": "obsidian-advanced-uri",
+    "repo": "vinzent03/obsidian-advanced-uri",
+    "version": "2.2.1",
+    "sha256": "8555d9a54de0d5534007047ac1e58dee746f394f9e23fe5740ca5857852477f3"
+  },
+  {
+    "rank": 42,
+    "id": "various-complements",
+    "repo": "tadashi-aikawa/obsidian-various-complements-plugin",
+    "version": "12.0.0",
+    "sha256": "4ee7767919779c3339244043377068c1ef3fefbc561f6e76b4123e58b1b23e4e"
+  },
+  {
+    "rank": 43,
+    "id": "better-word-count",
+    "repo": "lukeleppan/better-word-count",
+    "version": "0.10.1",
+    "sha256": "ce8ea4a7c4bb162206e5eb5b27d965883ce4b1beddae1de41fbeba0843c52dc9"
+  },
+  {
+    "rank": 44,
+    "id": "obsidian-spaced-repetition",
+    "repo": "st3v3nmw/obsidian-spaced-repetition",
+    "version": "1.15.4",
+    "sha256": "e2af1a3477ad54bf063ee8787a465661cf6725d88394e9f2f15e78e0bc29993b"
+  },
+  {
+    "rank": 45,
+    "id": "obsidian-hover-editor",
+    "repo": "nothingislost/obsidian-hover-editor",
+    "version": "0.11.31",
+    "sha256": "689ea8edd36dfa30474d9e7e335cdfe7808b0b6dc0f5d42777bd11a9d7513be1"
+  },
+  {
+    "rank": 46,
+    "id": "obsidian-markmind",
+    "repo": "markmindckm/obsidian-markmind",
+    "version": "3.7.5",
+    "sha256": "e5d1c73ad6e4a02c67e2db4db99913d1ac19c79b315bbf4c4f57c598d733ec29"
+  },
+  {
+    "rank": 47,
+    "id": "image-converter",
+    "repo": "xryul/obsidian-image-converter",
+    "version": "1.5.21",
+    "sha256": "ce42cd12d8bef794c08a40c335c7ce9b13e68c9273da8834bcc96ab91a0bd43a"
+  },
+  {
+    "rank": 48,
+    "id": "obsidian-annotator",
+    "repo": "elias-sundqvist/obsidian-annotator",
+    "version": "0.3.10",
+    "sha256": "0a5330514f174fdf5c5a04c15998d2daf1a32337becd048b58d4332f6dfc10ee"
+  },
+  {
+    "rank": 49,
+    "id": "obsidian-meta-bind-plugin",
+    "repo": "mprojectscode/obsidian-meta-bind-plugin",
+    "version": "1.5.1",
+    "sha256": "d328bfaa4d1f48259074b28f249a9f911ea34327e7e1123d8a1f2afc3e9784b3"
+  },
+  {
+    "rank": 50,
+    "id": "obsidian-textgenerator-plugin",
+    "repo": "nhaouari/obsidian-textgenerator-plugin",
+    "version": "0.8.7",
+    "sha256": "ef187a916c802ca7280cb739335d927febfe4a917b1c36e01c2456e2ab9cecad"
+  },
+  {
+    "rank": 52,
+    "id": "nldates-obsidian",
+    "repo": "community-archive/nldates",
+    "version": "0.6.4",
+    "sha256": "387d36a43412f761c0c69320655a7ec09aa9189ae2267550224cacc861e63fd6"
+  },
+  {
+    "rank": 53,
+    "id": "darlal-switcher-plus",
+    "repo": "darlal/obsidian-switcher-plus",
+    "version": "6.3.1",
+    "sha256": "ff3e3f8d9a57d6726d65d1d62b31b747ee000ccb8f75d26470368a20fd4f47c7"
+  },
+  {
+    "rank": 54,
+    "id": "url-into-selection",
+    "repo": "denolehov/obsidian-url-into-selection",
+    "version": "1.11.4",
+    "sha256": "377883d2fc2a1feeb96be868f7110782874206cb3065635281e89fdfdc6e6d77"
+  },
+  {
+    "rank": 55,
+    "id": "obsidian-emoji-toolbar",
+    "repo": "oliveryh/obsidian-emoji-toolbar",
+    "version": "1.0.1",
+    "sha256": "5caacf88509b173e999bcdbd8854b95a520c4ec086b66ddb07b84b33908a1636"
+  },
+  {
+    "rank": 56,
+    "id": "folder-notes",
+    "repo": "lostpaul/obsidian-folder-notes",
+    "version": "1.8.29",
+    "sha256": "55a72a64ffcfad5ab9b97dd73f3dfc0d3b3b6956b4fd80a2a1f96dc4b44fe6c3"
+  },
+  {
+    "rank": 57,
+    "id": "terminal",
+    "repo": "polyipseity/obsidian-terminal",
+    "version": "3.30.1",
+    "sha256": "d536b58b0216aad07d94727514b09afa186a3b558c6b6d237a79d9062b7092b7"
+  },
+  {
+    "rank": 58,
+    "id": "buttons",
+    "repo": "shabegom/buttons",
+    "version": "0.9.13",
+    "sha256": "4ac28dcc5809e6366e1f9d7cfdd352c919a4c60cd07a7f309e33bb6ed0f3558c"
+  },
+  {
+    "rank": 59,
+    "id": "note-toolbar",
+    "repo": "chrisgurney/obsidian-note-toolbar",
+    "version": "1.36.17",
+    "sha256": "205c8f0543c9fb40df52d1306bc7493847455c2745483f4ef6f0a4794cc6e62b"
+  },
+  {
+    "rank": 60,
+    "id": "obsidian-memos",
+    "repo": "quorafind/Obsidian-Thino",
+    "version": "4.1.0",
+    "sha256": "0aade66e0bfa15773090571390f26bb5bdf42909cdc015ad0df9aa174ebfe63e"
+  },
+  {
+    "rank": 61,
+    "id": "obsidian-hider",
+    "repo": "kepano/obsidian-hider",
+    "version": "1.7.1",
+    "sha256": "1aae6b0a59e5212af0547bce86c6df1d1bdf00af2ed5fe427c061246686352be"
+  },
+  {
+    "rank": 62,
+    "id": "obsidian-checklist-plugin",
+    "repo": "delashum/obsidian-checklist-plugin",
+    "version": "3.1.0",
+    "sha256": "c01a7bf1c1ec048c64498602c53c0d60cce41ce27561071e50d732bbc2f05bf1"
+  },
+  {
+    "rank": 63,
+    "id": "breadcrumbs",
+    "repo": "michaelpporter/breadcrumbs",
+    "version": "4.23.0",
+    "sha256": "95b06d84f8f30b733ef018db9316406d870cdf0f3b8c211bd90f43177fdb9483"
+  },
+  {
+    "rank": 66,
+    "id": "pretty-properties",
+    "repo": "anareaty/pretty-properties",
+    "version": "2.3.8",
+    "sha256": "e3af271fc3e1ea24a66d920c7b3962c11e576d32f7f0f49132a23b50c598d07f"
+  },
+  {
+    "rank": 67,
+    "id": "obsidian-auto-link-title",
+    "repo": "zolrath/obsidian-auto-link-title",
+    "version": "1.5.5",
+    "sha256": "eb27498bfd05dc5c3847dd072f555ed4c02aece24451042c2edb25fc961f38be"
+  }
+]

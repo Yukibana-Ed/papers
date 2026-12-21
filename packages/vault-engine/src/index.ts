@@ -68,6 +68,7 @@ export async function createEngine(options: EngineOptions): Promise<App> {
     if (options.runModule) app.plugins.runModule = options.runModule;
     document.body.addClass('theme-light');
     document.addEventListener('keydown', evt => app.handleKeydown(evt), true);
+    document.addEventListener('click', evt => app.handleLinkClick(evt));
 
     await app.vault.load();
     await app.metadataCache.initialize();

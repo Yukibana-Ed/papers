@@ -4,19 +4,8 @@
 
 import type { App } from './app.ts';
 
-/** Mod is Cmd on macOS and Ctrl elsewhere; Ctrl is Ctrl everywhere; Meta is Cmd on macOS and the Windows key elsewhere. */
-export type Modifier = 'Mod' | 'Ctrl' | 'Meta' | 'Shift' | 'Alt';
-
-/** A key combination as scopes and baked hotkeys hold it: compiled modifiers (null = any) and a key (null = any). */
-export interface KeymapInfo {
-    modifiers: string | null;
-    key: string | null;
-}
-
-export interface Hotkey {
-    modifiers: Modifier[];
-    key: string;
-}
+import type { Hotkey, KeymapInfo, Modifier } from 'obsidian';
+export type { Hotkey, KeymapInfo, Modifier } from 'obsidian';
 
 /** Hotkeys by command id, as hotkeys.json holds them; an empty list removes a command's default. */
 export type HotkeyMap = Record<string, Hotkey[]>;
