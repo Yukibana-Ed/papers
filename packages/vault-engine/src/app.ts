@@ -13,6 +13,7 @@ import { Plugins, type ModuleRunner } from './plugin.ts';
 import type { SettingTab } from './settings.ts';
 import { HotkeyManager, type Hotkey } from './hotkeys.ts';
 import { HotkeysTab } from './hotkeys-tab.ts';
+import { PluginsTab } from './plugins-tab.ts';
 import { registerCoreCommands } from './commands.ts';
 import { Keymap, Modal, Scope } from './ui.ts';
 import { normalizePath, parseYaml, stringifyYaml, getFrontMatterInfo, parseLinktext, isRecord } from './util.ts';
@@ -780,7 +781,7 @@ export class App {
         this.internalPlugins = new InternalPlugins(this);
         this.plugins = new Plugins(this, options.requireModule, options.runModule);
         this.setting = new SettingDialog(this);
-        this.setting.settingTabs.push(new AppearanceTab(this), new HotkeysTab(this));
+        this.setting.settingTabs.push(new AppearanceTab(this), new HotkeysTab(this), new PluginsTab(this));
         this.secretStorage = new SecretStorage(`${this.localStorageKey}secret:`);
         this.customCss = new CustomCss(this);
         this.metadataTypeManager = new MetadataTypeManager(this);
@@ -814,12 +815,12 @@ export class App {
         return document.body.hasClass('theme-dark');
     }
 
-    /** The colour scheme: 'obsidian' (dark) or 'moonstone' (light). */
+    /** The colour scheme in use: 'obsidian' (dark) or 'moonstone' (light), also when it follows the system's. */
     getTheme(): string {
         return document.body.hasClass('theme-dark') ? 'obsidian' : 'moonstone';
     }
 
-    /** Switches to the 'obsidian' (dark) or 'moonstone' (light) colour scheme and saves it in appearance.json. */
+    /** Switches to the 'obsidian' (dark), 'moonstone' (light) or 'system' colour scheme and saves it in appearance.json. */
     changeTheme(theme: string): void {
         this.customCss.setColorScheme(theme);
     }

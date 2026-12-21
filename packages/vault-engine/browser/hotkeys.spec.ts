@@ -73,6 +73,22 @@ test('Ctrl+P opens the command palette, with each command’s hotkey; pressing i
     await expect(page.locator('.prompt')).toHaveCount(0);
 });
 
+test('the arrow keys keep the selected command in view, and the field says what to type', async ({ page }) => {
+    await start(page);
+    await page.keyboard.press('Control+p');
+    await expect(page.locator('.prompt-input')).toHaveAttribute('placeholder', 'Select a command…');
+    await page.keyboard.press('ArrowUp');
+    const inView = () =>
+        page.evaluate(() => {
+            const item = document.querySelector('.suggestion-item.is-selected')?.getBoundingClientRect();
+            const list = document.querySelector('.prompt-results')?.getBoundingClientRect();
+            return !!item && !!list && item.top >= list.top - 1 && item.bottom <= list.bottom + 1;
+        });
+    expect(await inView()).toBe(true);
+    await page.keyboard.press('ArrowDown');
+    expect(await inView()).toBe(true);
+});
+
 test('formatting hotkeys wrap and unwrap the selection, and are not typed into the note', async ({ page }) => {
     await start(page);
     await select(page, 0, 5);

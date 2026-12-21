@@ -68,3 +68,30 @@ test('text fields, search fields, dropdowns and buttons share one height and bor
     await expect(search).toHaveValue('');
     await expect(clear).toBeHidden();
 });
+
+test('a switch is reached by Tab and flipped by Space, with a ring while it has focus', async ({ page }) => {
+    await start(page);
+    await page.keyboard.press('Control+,');
+    await page.locator('.vertical-tab-nav-item', { hasText: 'Community plugins' }).click();
+    const toggle = page.locator('.vertical-tab-content .checkbox-container').first();
+    await expect(toggle).toHaveClass(/is-enabled/);
+    await toggle.locator('input').focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    expect(await toggle.evaluate(el => getComputedStyle(el).outlineStyle)).toBe('solid');
+    await page.keyboard.press('Space');
+    await expect(toggle).not.toHaveClass(/is-enabled/);
+});
+
+test('Adapt to system follows the system’s colour scheme as it changes', async ({ page }) => {
+    await page.emulateMedia({ colorScheme: 'light' });
+    await start(page);
+    await page.keyboard.press('Control+,');
+    await page.locator('.vertical-tab-nav-item', { hasText: 'Appearance' }).click();
+    await page.locator('.vertical-tab-content select').first().selectOption('system');
+    await expect(page.locator('body')).toHaveClass(/theme-light/);
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await expect(page.locator('body')).toHaveClass(/theme-dark/);
+    await page.emulateMedia({ colorScheme: 'light' });
+    await expect(page.locator('body')).toHaveClass(/theme-light/);
+});

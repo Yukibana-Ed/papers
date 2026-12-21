@@ -280,6 +280,7 @@ class SuggestionList<T> {
 
     setSuggestions(values: T[]): void {
         this.containerEl.empty();
+        this.containerEl.scrollTop = 0;
         this.values = values;
         this.suggestions = values.map((v, i) => {
             const el = this.containerEl.createDiv('suggestion-item');
@@ -295,21 +296,23 @@ class SuggestionList<T> {
         this.setSelectedItem(0);
     }
 
-    setSelectedItem(index: number): void {
+    /** Selects the suggestion at `index` (wrapping around); `scroll` brings it into view, as the arrow keys do. */
+    setSelectedItem(index: number, scroll = false): void {
         const n = this.suggestions.length;
         if (n === 0) return;
         const i = ((index % n) + n) % n;
         this.suggestions[this.selectedItem]?.removeClass('is-selected');
         this.selectedItem = i;
         this.suggestions[i]?.addClass('is-selected');
+        if (scroll) this.suggestions[i]?.scrollIntoView({ block: 'nearest' });
     }
 
     moveUp(): void {
-        this.setSelectedItem(this.selectedItem - 1);
+        this.setSelectedItem(this.selectedItem - 1, true);
     }
 
     moveDown(): void {
-        this.setSelectedItem(this.selectedItem + 1);
+        this.setSelectedItem(this.selectedItem + 1, true);
     }
 
     useSelectedItem(evt: MouseEvent | KeyboardEvent): boolean {

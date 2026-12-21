@@ -6,6 +6,16 @@
 /* The colour scheme follows Obsidian's body classes; the design tokens are light-dark() pairs. */
 body.theme-light {
     color-scheme: light;
+    /* Obsidian's callout colours, darkened where their titles would read below 4.5:1 on a light page. */
+    --callout-tip: 0, 122, 120;
+    --callout-summary: 0, 122, 120;
+    --callout-success: 0, 128, 54;
+    --callout-question: 191, 87, 0;
+    --callout-warning: 191, 87, 0;
+    --callout-fail: 209, 32, 58;
+    --callout-error: 209, 32, 58;
+    --callout-bug: 209, 32, 58;
+    --callout-quote: 110, 110, 110;
 }
 
 body.theme-dark {
@@ -288,6 +298,8 @@ body {
 
 .workspace-tab-header {
     display: flex;
+    flex: 0 1 auto;
+    min-width: 56px;
     align-items: center;
     padding: 0 6px 0 12px;
     font-size: var(--font-ui-small);
@@ -308,11 +320,14 @@ body {
 
 .workspace-tab-header-inner {
     display: flex;
+    min-width: 0;
     align-items: center;
     gap: 6px;
 }
 
+/* Tabs shrink to fit their group, titles first; past their least width the row scrolls. */
 .workspace-tab-header-inner-title {
+    min-width: 0;
     max-width: 180px;
     overflow: hidden;
     white-space: nowrap;
@@ -717,6 +732,12 @@ a.tag {
     font-size: var(--font-ui-smaller);
 }
 
+.setting-item-description.plugin-source {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--size-4-3);
+}
+
 .trust-plugin-status {
     font-size: var(--font-ui-smaller);
     color: var(--text-muted);
@@ -836,8 +857,13 @@ a.tag {
     left: 18px;
 }
 
+/* The checkbox stays in the tab order, unseen over its switch: Space toggles it as a click does. */
 .checkbox-container input {
-    display: none;
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
 }
 
 button {
@@ -879,6 +905,13 @@ button {
 :where(input, select, textarea):focus-visible {
     outline: none;
     border-color: var(--text-normal);
+}
+
+/* Other controls reached by keyboard show an ink ring; text fields show the ink border above. */
+:where(button, a[href], [tabindex]:not([tabindex='-1'])):focus-visible,
+:where(.checkbox-container):has(input:focus-visible) {
+    outline: 1px solid var(--text-normal);
+    outline-offset: 1px;
 }
 
 :where(input, select, textarea):disabled {

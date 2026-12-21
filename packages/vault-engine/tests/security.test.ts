@@ -104,6 +104,46 @@ describe('restricted mode', () => {
         expect(await app.plugins.listedIds()).toEqual(['runs', 'changed', 'local']);
         expect(app.loadLocalStorage('trusted-plugins')).toBeNull();
     });
+
+    it('the Community plugins page shows each plugin’s source, turns the vault’s plugins on, and turns one off or uninstalls it', async () => {
+        const adapter = vault('plugins-page');
+        const app = await start(adapter);
+        await vi.waitFor(() => expect(prompt()).toBeTruthy());
+        prompt()?.querySelector<HTMLElement>('.modal-close-button')?.click();
+        app.setting.open();
+        app.setting.openTabById('community-plugins');
+        const page = () => document.querySelector('.vertical-tab-content:not([hidden])') ?? document.body;
+        const plugins = () =>
+            [...page().querySelectorAll('.setting-item.mod-plugin')].map(row => ({
+                name: row.querySelector('.setting-item-name')?.textContent,
+                status: row.querySelector('.trust-plugin-status')?.textContent,
+                on: row.querySelector('.checkbox-container')?.classList.contains('is-enabled'),
+                locked: row.querySelector('.checkbox-container')?.classList.contains('is-disabled'),
+            }));
+        await vi.waitFor(() => expect(plugins().map(p => p.status)).toEqual(['Differs from release', 'Not in community list', 'Matches release']));
+        expect(plugins().map(p => [p.name, p.on, p.locked])).toEqual([
+            ['Changed', true, true],
+            ['Local', true, true],
+            ['Runs at start', true, true],
+        ]);
+
+        page().querySelector<HTMLElement>('.setting-item:not(.mod-plugin) .checkbox-container')?.click();
+        await vi.waitFor(() => expect(prompt()).toBeTruthy());
+        prompt()?.querySelector<HTMLButtonElement>('button.mod-cta')?.click();
+        await vi.waitFor(() => expect(app.plugins.getPlugin('runs')).toBeTruthy());
+        await vi.waitFor(() => expect(plugins().map(p => p.locked)).toEqual([false, false, false]));
+
+        page().querySelectorAll<HTMLElement>('.setting-item.mod-plugin')[0]?.querySelector<HTMLElement>('.checkbox-container')?.click();
+        const listed = async () => JSON.parse(await adapter.read('.obsidian/community-plugins.json')) as unknown;
+        await vi.waitFor(async () => expect(await listed()).toEqual(['runs', 'local']));
+        expect(app.plugins.getPlugin('changed')).toBeNull();
+
+        page().querySelectorAll<HTMLElement>('.setting-item.mod-plugin')[1]?.querySelector<HTMLElement>('.clickable-icon')?.click();
+        await vi.waitFor(() => expect(plugins().map(p => p.name)).toEqual(['Changed', 'Runs at start']));
+        expect(await adapter.exists('.obsidian/plugins/local')).toBe(false);
+        expect(await listed()).toEqual(['runs']);
+        app.setting.close();
+    });
 });
 
 describe('links and paths', () => {

@@ -23,6 +23,12 @@ function readThemeManifest(data: unknown): ThemeManifest | null {
     return { ...data, name: data['name'], version: data['version'] };
 }
 
+export type ColorScheme = 'moonstone' | 'obsidian' | 'system';
+
+function isColorScheme(value: unknown): value is ColorScheme {
+    return value === 'moonstone' || value === 'obsidian' || value === 'system';
+}
+
 /** Obsidian's public list of community themes (obsidianmd/obsidian-releases). */
 const THEME_LIST = 'https://raw.githubusercontent.com/obsidianmd/obsidian-releases/HEAD/community-css-themes.json';
 
@@ -49,15 +55,23 @@ export class CustomCss {
     private readonly snippetEls = new Map<string, HTMLStyleElement>();
     private snippetGeneration = 0;
     private appearance: Appearance = {};
+    /** The chosen colour scheme: 'moonstone' (light), 'obsidian' (dark) or 'system'. */
+    private scheme: ColorScheme = 'moonstone';
+    private readonly systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+    private readonly followSystem = (): void => {
+        if (this.scheme === 'system') this.applyScheme();
+    };
 
     constructor(app: App) {
         this.app = app;
         this.themeEl = document.createElement('style');
         this.themeEl.id = 'css-theme';
+        this.systemDark.addEventListener('change', this.followSystem);
     }
 
-    /** Takes the theme's and the snippets' styles off the page (when the engine stops). */
-    removeStyles(): void {
+    /** Takes the theme's and the snippets' styles off the page and stops following the system's colour scheme (when the engine stops). */
+    unload(): void {
+        this.systemDark.removeEventListener('change', this.followSystem);
         this.snippetGeneration++;
         this.themeEl.remove();
         for (const el of this.snippetEls.values()) el.remove();
@@ -100,7 +114,8 @@ export class CustomCss {
         }
         this.theme = typeof this.appearance.cssTheme === 'string' ? this.appearance.cssTheme : '';
         this.enabledSnippets = new Set(Array.isArray(this.appearance.enabledCssSnippets) ? this.appearance.enabledCssSnippets.filter(s => typeof s === 'string') : []);
-        if (this.appearance.theme === 'obsidian' || this.appearance.theme === 'moonstone') this.applyScheme(this.appearance.theme);
+        if (isColorScheme(this.appearance.theme)) this.scheme = this.appearance.theme;
+        this.applyScheme();
         if (typeof this.appearance.accentColor === 'string' && this.appearance.accentColor) document.body.style.setProperty('--accent-color', this.appearance.accentColor);
         await this.readThemes();
         await this.readSnippets();
@@ -150,9 +165,16 @@ export class CustomCss {
         void this.applySnippets();
     }
 
-    /** Saves the colour scheme: 'obsidian' (dark), 'moonstone' (light) or 'system'. */
+    /** The chosen colour scheme: 'moonstone' (light), 'obsidian' (dark) or 'system' (the system's, followed as it changes). */
+    getColorScheme(): ColorScheme {
+        return this.scheme;
+    }
+
+    /** Uses and saves colour scheme `theme`; anything but 'moonstone', 'obsidian' and 'system' is ignored. */
     setColorScheme(theme: string): void {
-        if (theme === 'obsidian' || theme === 'moonstone') this.applyScheme(theme);
+        if (!isColorScheme(theme)) return;
+        this.scheme = theme;
+        this.applyScheme();
         void this.saveAppearance({ theme });
     }
 
@@ -213,9 +235,10 @@ export class CustomCss {
         if (this.theme === name) this.setTheme('');
     }
 
-    private applyScheme(theme: 'obsidian' | 'moonstone'): void {
-        document.body.toggleClass('theme-dark', theme === 'obsidian');
-        document.body.toggleClass('theme-light', theme !== 'obsidian');
+    private applyScheme(): void {
+        const dark = this.scheme === 'obsidian' || (this.scheme === 'system' && this.systemDark.matches);
+        document.body.toggleClass('theme-dark', dark);
+        document.body.toggleClass('theme-light', !dark);
         this.app.workspace.trigger('css-change');
     }
 

@@ -11,6 +11,7 @@ import {
     ItemView,
     Keymap,
     MemoryAdapter,
+    Modal,
     Notice,
     readManifest,
     type App,
@@ -66,18 +67,24 @@ class ExplorerView extends ItemView {
     }
 }
 
-/** Every file a directory input picked, by path inside the picked folder. */
-async function readPicked(files: FileList): Promise<Record<string, Uint8Array>> {
-    const out: Record<string, Uint8Array> = {};
+/** A folder a directory input picked: its name and every file in it, by path inside it. */
+interface PickedFolder {
+    name: string;
+    files: Record<string, Uint8Array>;
+}
+
+async function readPicked(files: FileList): Promise<PickedFolder> {
+    const out: PickedFolder = { name: '', files: {} };
     for (const file of Array.from(files)) {
-        const path = file.webkitRelativePath.split('/').slice(1).join('/');
-        if (path) out[path] = new Uint8Array(await file.arrayBuffer());
+        const [name = '', ...rest] = file.webkitRelativePath.split('/');
+        out.name ||= name;
+        if (rest.length) out.files[rest.join('/')] = new Uint8Array(await file.arrayBuffer());
     }
     return out;
 }
 
-/** Asks for a folder; resolves with its files, or null when the person cancels. */
-function pickFolder(): Promise<Record<string, Uint8Array> | null> {
+/** Asks for a folder; resolves with it, or null when the person cancels. */
+function pickFolder(): Promise<PickedFolder | null> {
     return new Promise(resolve => {
         const input = document.createElement('input');
         input.type = 'file';
@@ -92,9 +99,24 @@ function notify(message: string): Notice {
     return new Notice(message);
 }
 
+/** Asks whether to replace the open vault with folder `name`; resolves true on Replace. */
+function confirmReplace(app: App, name: string): Promise<boolean> {
+    return new Promise(resolve => {
+        let replace = false;
+        const modal = new Modal(app).setTitle(`Replace this vault with ${name}?`).setCloseCallback(() => resolve(replace));
+        const buttons = modal.modalEl.createDiv('modal-button-container');
+        buttons.createEl('button', { cls: 'mod-warning', text: 'Replace' }).addEventListener('click', () => {
+            replace = true;
+            modal.close();
+        });
+        buttons.createEl('button', { text: 'Cancel' }).addEventListener('click', () => modal.close());
+        modal.open();
+    });
+}
+
 async function installFromFolder(app: App): Promise<void> {
     if (!(await app.plugins.askTrust())) return;
-    const files = await pickFolder();
+    const files = (await pickFolder())?.files;
     if (!files) return;
     const text = (name: string) => {
         const data = files[name];
@@ -131,11 +153,11 @@ function wireChrome(app: App, replace: (files: Record<string, Uint8Array>) => Pr
     commandButton('settings', 'app:open-settings');
     document.getElementById('install')?.addEventListener('click', () => void installFromFolder(app));
     document.getElementById('open-folder')?.addEventListener('click', () => {
-        void pickFolder().then(async files => {
-            if (!files) return;
+        void pickFolder().then(async folder => {
+            if (!folder || !(await confirmReplace(app, folder.name))) return;
             // Another folder's plugins are not the ones this browser trusted.
             await app.plugins.setEnable(false);
-            await replace(files);
+            await replace(folder.files);
             location.reload();
         });
     });

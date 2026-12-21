@@ -23,8 +23,8 @@ export class AppearanceTab extends SettingTab {
         const css = this.app.customCss;
         new Setting(el).setName('Base color scheme').addDropdown(d =>
             d
-                .addOptions({ moonstone: 'Light', obsidian: 'Dark' })
-                .setValue(this.app.getTheme())
+                .addOptions({ system: 'Adapt to system', moonstone: 'Light', obsidian: 'Dark' })
+                .setValue(css.getColorScheme())
                 .onChange(v => css.setColorScheme(v)),
         );
         new Setting(el).setName('Themes').setHeading();

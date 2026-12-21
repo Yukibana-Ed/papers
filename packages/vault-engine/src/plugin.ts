@@ -197,6 +197,7 @@ export class Plugins {
     updates: Record<string, unknown> = {};
     private trusted: boolean;
     private asking: Promise<boolean> | null = null;
+    private repos: Promise<Map<string, string> | null> | null = null;
 
     /** Requires: `app.loadLocalStorage` works (the App sets its storage key before making its plugin manager). */
     constructor(app: App, requireModule: (id: string) => unknown, runModule: ModuleRunner = evalModule) {
@@ -230,7 +231,7 @@ export class Plugins {
     askTrust(): Promise<boolean> {
         if (this.trusted) return Promise.resolve(true);
         this.asking ??= (async () => {
-            const repos = communityRepos();
+            const repos = this.communityList();
             const rows: TrustRow[] = [];
             for (const id of await this.listedIds()) {
                 const manifest = this.manifests[id];
@@ -242,6 +243,15 @@ export class Plugins {
             return yes;
         })();
         return this.asking;
+    }
+
+    /** Obsidian's community list as repositories by plugin id, fetched once a session (again after a failure); null when it can't be fetched. */
+    communityList(): Promise<Map<string, string> | null> {
+        this.repos ??= communityRepos().then(repos => {
+            if (!repos) this.repos = null;
+            return repos;
+        });
+        return this.repos;
     }
 
     /**
@@ -365,6 +375,26 @@ export class Plugins {
     async disablePluginAndSave(id: string): Promise<void> {
         await this.disablePlugin(id);
         await this.saveEnabled();
+    }
+
+    /** Disables plugin `id`, takes it off community-plugins.json and deletes its folder, its settings with it. */
+    async uninstallPlugin(id: string): Promise<void> {
+        const manifest = this.manifests[id];
+        await this.disablePlugin(id);
+        const listed = await this.listedIds();
+        if (listed.includes(id))
+            await this.app.vault.adapter.write(
+                `${this.app.vault.configDir}/community-plugins.json`,
+                JSON.stringify(
+                    listed.filter(x => x !== id),
+                    null,
+                    2,
+                ),
+            );
+        const dir = manifest?.dir ?? `${this.getPluginFolder()}/${id}`;
+        if (await this.app.vault.adapter.exists(dir)) await this.app.vault.adapter.rmdir(dir, true);
+        delete this.manifests[id];
+        this.bundles.delete(id);
     }
 
     private async saveEnabled(): Promise<void> {
@@ -503,6 +533,29 @@ function describeSource(source: PluginSource): { text: string; tone: 'ok' | 'war
 }
 
 /**
+ * Shows plugin `id` at `version` in `where` (linked to its release once `source` says the community list has it) and
+ * what `source` says of its code in `status`.
+ */
+export function showPluginSource(where: HTMLElement, status: HTMLElement, id: string, version: string, source: Promise<PluginSource>): void {
+    where.setText(`${id} ${version}`);
+    status.setText('Checking');
+    void source.then(s => {
+        if (s.kind === 'listed') {
+            where.empty();
+            where.createEl('a', {
+                cls: 'external-link',
+                text: `${s.repo} ${version}`,
+                href: releaseUrl(s.repo, version, 'tag'),
+                attr: { target: '_blank', rel: 'noopener noreferrer' },
+            });
+        }
+        const { text, tone } = describeSource(s);
+        status.setText(text);
+        status.addClass(`mod-${tone}`);
+    });
+}
+
+/**
  * The question before a vault's plugins first run in this browser: each plugin with its version, linked to its release
  * when the community list has it, and whether its code is that release's. `answer` gets true for Turn on, else false.
  */
@@ -524,22 +577,7 @@ class TrustModal extends Modal {
         for (const row of this.rows) {
             const item = list.createDiv('trust-plugin');
             item.createSpan({ cls: 'trust-plugin-name', text: row.name });
-            const where = item.createSpan({ cls: 'trust-plugin-source', text: `${row.id} ${row.version}` });
-            const status = item.createSpan({ cls: 'trust-plugin-status', text: 'Checking' });
-            void row.source.then(source => {
-                if (source.kind === 'listed') {
-                    where.empty();
-                    where.createEl('a', {
-                        cls: 'external-link',
-                        text: `${source.repo} ${row.version}`,
-                        href: releaseUrl(source.repo, row.version, 'tag'),
-                        attr: { target: '_blank', rel: 'noopener noreferrer' },
-                    });
-                }
-                const { text, tone } = describeSource(source);
-                status.setText(text);
-                status.addClass(`mod-${tone}`);
-            });
+            showPluginSource(item.createSpan('trust-plugin-source'), item.createSpan('trust-plugin-status'), row.id, row.version, row.source);
         }
         const buttons = this.modalEl.createDiv('modal-button-container');
         const choose = (yes: boolean) => {

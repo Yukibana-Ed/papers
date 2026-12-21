@@ -20,7 +20,7 @@ export { setRequestTransport, type RequestTransport } from './network.ts';
 export { App, type Command } from './app.ts';
 export { Component, Events } from './events.ts';
 export { setIcon } from './icons.ts';
-export { FuzzySuggestModal, Keymap, Notice } from './ui.ts';
+export { FuzzySuggestModal, Keymap, Modal, Notice } from './ui.ts';
 export { printHotkey, type Hotkey } from './hotkeys.ts';
 export { ItemView } from './views.ts';
 export { FILE_DRAG_TYPE, type WorkspaceLeaf } from './workspace.ts';
@@ -132,7 +132,7 @@ export async function stopEngine(): Promise<void> {
     app.workspace.stopKeepingLayout();
     for (const leaf of app.workspace.getAllLeaves()) await leaf.view.close().catch((e: unknown) => console.error(e));
     for (const id of Object.keys(app.plugins.plugins)) await app.plugins.disablePlugin(id).catch((e: unknown) => console.error(e));
-    app.customCss.removeStyles();
+    app.customCss.unload();
     app.dom.appContainerEl.empty();
     if (window.app === app) delete window.app;
     MarkdownRenderer.defaultApp = null;

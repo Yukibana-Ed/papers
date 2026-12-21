@@ -14,6 +14,11 @@ import { WorkspaceLeaf, WorkspaceTabs } from './workspace.ts';
 
 /** Every command that can run now, with its hotkeys beside its name. */
 export class CommandPalette extends FuzzySuggestModal<Command> {
+    constructor(app: App) {
+        super(app);
+        this.setPlaceholder('Select a command…');
+    }
+
     getItems(): Command[] {
         return this.app.commands
             .listCommands()
@@ -41,6 +46,11 @@ export class CommandPalette extends FuzzySuggestModal<Command> {
 
 /** The vault's files by path; the chosen one opens (in a new tab with Mod). */
 export class QuickSwitcher extends FuzzySuggestModal<TFile> {
+    constructor(app: App) {
+        super(app);
+        this.setPlaceholder('Find a file…');
+    }
+
     getItems(): TFile[] {
         return this.app.vault.getFiles().toSorted((a, b) => b.stat.mtime - a.stat.mtime);
     }
