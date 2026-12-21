@@ -10,19 +10,44 @@ import { resolveRelative } from '../src/util.ts';
 
 const PLUGIN = `module.exports = class extends require('obsidian').Plugin { onload() { window.ranPlugin = (window.ranPlugin || 0) + 1; } };`;
 
+const manifest = (id: string, name: string) => JSON.stringify({ id, name, version: '1.0.0', minAppVersion: '1.0.0', author: '', description: '' });
+
+/** A vault listing three plugins: one as released, one changed after release, one the community list doesn't have. */
 function vault(name: string): MemoryAdapter {
     const adapter = new MemoryAdapter(name);
     adapter.seed({
         'Note.md': '# Note\n',
-        '.obsidian/community-plugins.json': '["runs"]',
-        '.obsidian/plugins/runs/manifest.json': JSON.stringify({ id: 'runs', name: 'Runs at start', version: '1.0.0', minAppVersion: '1.0.0', author: '', description: '' }),
+        '.obsidian/community-plugins.json': '["runs", "changed", "local"]',
+        '.obsidian/plugins/runs/manifest.json': manifest('runs', 'Runs at start'),
         '.obsidian/plugins/runs/main.js': PLUGIN,
+        '.obsidian/plugins/changed/manifest.json': manifest('changed', 'Changed'),
+        '.obsidian/plugins/changed/main.js': `${PLUGIN}\n// added`,
+        '.obsidian/plugins/local/manifest.json': manifest('local', 'Local'),
+        '.obsidian/plugins/local/main.js': PLUGIN,
     });
     return adapter;
 }
 
-const start = (adapter: MemoryAdapter) => createEngine({ adapter, containerEl: document.body.appendChild(document.createElement('div')) });
+/** The community list and the releases on GitHub, offline. */
+const RELEASES: Record<string, string> = {
+    'https://raw.githubusercontent.com/obsidianmd/obsidian-releases/HEAD/community-plugins.json': JSON.stringify([
+        { id: 'runs', name: 'Runs at start', author: 'a', description: '', repo: 'someone/runs' },
+        { id: 'changed', name: 'Changed', author: 'b', description: '', repo: 'someone/changed' },
+    ]),
+    'https://github.com/someone/runs/releases/download/1.0.0/main.js': PLUGIN,
+    'https://github.com/someone/changed/releases/download/1.0.0/main.js': PLUGIN,
+};
+const offline = (url: string) => Promise.resolve(url in RELEASES ? new Response(RELEASES[url]) : new Response('Not found', { status: 404 }));
+
+const start = (adapter: MemoryAdapter) => createEngine({ adapter, containerEl: document.body.appendChild(document.createElement('div')), requestTransport: offline });
 const prompt = () => document.querySelector<HTMLElement>('.modal.mod-trust');
+const rows = () =>
+    [...(prompt()?.querySelectorAll('.trust-plugin') ?? [])].map(row => ({
+        name: row.querySelector('.trust-plugin-name')?.textContent,
+        link: row.querySelector('a')?.getAttribute('href') ?? null,
+        source: row.querySelector('.trust-plugin-source')?.textContent,
+        status: row.querySelector('.trust-plugin-status')?.textContent,
+    }));
 
 describe('restricted mode', () => {
     it('runs none of a new vault’s plugins until this browser says yes, then remembers the yes', async () => {
@@ -31,7 +56,6 @@ describe('restricted mode', () => {
         expect(app.plugins.getPlugin('runs')).toBeNull();
         expect(await app.plugins.enablePlugin('runs')).toBe(false);
         await vi.waitFor(() => expect(prompt()).toBeTruthy());
-        expect([...(prompt()?.querySelectorAll('li') ?? [])].map(li => li.textContent)).toEqual(['Runs at start']);
         prompt()?.querySelector<HTMLButtonElement>('button.mod-cta')?.click();
         await vi.waitFor(() => expect(app.plugins.getPlugin('runs')).toBeTruthy());
         expect(prompt()).toBeNull();
@@ -40,6 +64,18 @@ describe('restricted mode', () => {
         expect(again.plugins.getPlugin('runs')).toBeTruthy();
         await Promise.resolve();
         expect(prompt()).toBeNull();
+    });
+
+    it('links each plugin to its release by the community list, and says whether its code is that release’s', async () => {
+        await start(vault('restricted-sources'));
+        await vi.waitFor(() => expect(rows()).toHaveLength(3));
+        await vi.waitFor(() => expect(rows().map(r => r.status)).not.toContain('Checking'));
+        expect(rows()).toEqual([
+            { name: 'Runs at start', link: 'https://github.com/someone/runs/releases/tag/1.0.0', source: 'someone/runs 1.0.0', status: 'Matches release' },
+            { name: 'Changed', link: 'https://github.com/someone/changed/releases/tag/1.0.0', source: 'someone/changed 1.0.0', status: 'Differs from release' },
+            { name: 'Local', link: null, source: 'local 1.0.0', status: 'Not in community list' },
+        ]);
+        prompt()?.querySelector<HTMLElement>('.modal-close-button')?.click();
     });
 
     it('keeps them off on Keep off or Escape, and asks again next time', async () => {
@@ -61,7 +97,7 @@ describe('restricted mode', () => {
         expect(app.plugins.getPlugin('runs')).toBeTruthy();
         await app.plugins.setEnable(false);
         expect(app.plugins.getPlugin('runs')).toBeNull();
-        expect(await app.plugins.listedIds()).toEqual(['runs']);
+        expect(await app.plugins.listedIds()).toEqual(['runs', 'changed', 'local']);
         expect(app.loadLocalStorage('trusted-plugins')).toBeNull();
     });
 });

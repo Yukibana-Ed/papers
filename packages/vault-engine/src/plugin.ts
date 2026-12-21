@@ -224,13 +224,37 @@ export class Plugins {
     askTrust(): Promise<boolean> {
         if (this.trusted) return Promise.resolve(true);
         this.asking ??= (async () => {
-            const names = (await this.listedIds()).map(id => this.manifests[id]?.name ?? id);
-            const yes = await new Promise<boolean>(resolve => new TrustModal(this.app, names, resolve).open());
+            const repos = communityRepos();
+            const rows: TrustRow[] = [];
+            for (const id of await this.listedIds()) {
+                const manifest = this.manifests[id];
+                if (manifest) rows.push({ id, name: manifest.name, version: manifest.version, source: this.pluginSource(manifest, repos) });
+            }
+            const yes = await new Promise<boolean>(resolve => new TrustModal(this.app, rows, resolve).open());
             if (yes) await this.setEnable(true);
             this.asking = null;
             return yes;
         })();
         return this.asking;
+    }
+
+    /**
+     * Where the installed plugin `manifest` names comes from, by Obsidian's community list (`repos`, null when it could
+     * not be fetched): its repository, and whether its main.js is that repository's release of the manifest's version.
+     */
+    async pluginSource(manifest: PluginManifest, repos: Promise<Map<string, string> | null>): Promise<PluginSource> {
+        const list = await repos;
+        if (!list) return { kind: 'unchecked' };
+        const repo = list.get(manifest.id);
+        if (!repo) return { kind: 'unlisted' };
+        const local = this.bundles.get(manifest.id)?.main ?? this.app.vault.adapter.read(`${manifest.dir ?? `${this.getPluginFolder()}/${manifest.id}`}/main.js`);
+        try {
+            const [ours, theirs] = await Promise.all([local, requestUrl(`${releaseUrl(repo, manifest.version, 'download')}/main.js`).text]);
+            return { kind: 'listed', repo, release: ours === theirs ? 'same' : 'differs' };
+        } catch (e) {
+            const missing = e instanceof Error && 'status' in e && e.status === 404;
+            return { kind: 'listed', repo, release: missing ? 'missing' : 'unchecked' };
+        }
     }
 
     getPlugin(id: string): Plugin | null {
@@ -400,23 +424,96 @@ export class Plugins {
 /** Where the App keeps whether this browser trusts the vault's plugins. */
 const TRUST_KEY = 'trusted-plugins';
 
-/** The question before a vault's plugins first run in this browser: `answer` gets true for Turn on, false otherwise. */
+/** Obsidian's public list of community plugins (obsidianmd/obsidian-releases): id, name, author and GitHub repository of each. */
+const PLUGIN_LIST = 'https://raw.githubusercontent.com/obsidianmd/obsidian-releases/HEAD/community-plugins.json';
+
+/** A GitHub repository as the community list names it, `owner/name`. */
+const REPO = /^[\w.-]+\/[\w.-]+$/;
+
+/**
+ * Where an installed plugin comes from, by Obsidian's community list. 'unlisted': the list has no plugin with its id.
+ * 'unchecked': the list could not be fetched. 'listed': the list's repository, and whether the installed main.js is
+ * that repository's release of the manifest's version ('missing': no such release; 'unchecked': not fetched).
+ */
+export type PluginSource = { kind: 'unchecked' } | { kind: 'unlisted' } | { kind: 'listed'; repo: string; release: 'same' | 'differs' | 'missing' | 'unchecked' };
+
+/** The community list's repository by plugin id, or null when the list can't be fetched. */
+async function communityRepos(): Promise<Map<string, string> | null> {
+    try {
+        const list: unknown = await requestUrl(PLUGIN_LIST).json;
+        const repos = new Map<string, string>();
+        if (!Array.isArray(list)) return null;
+        for (const entry of list as unknown[]) {
+            if (typeof entry !== 'object' || entry === null) continue;
+            const { id, repo } = entry as Record<string, unknown>;
+            if (typeof id === 'string' && typeof repo === 'string' && REPO.test(repo)) repos.set(id, repo);
+        }
+        return repos;
+    } catch {
+        return null;
+    }
+}
+
+/** The GitHub release page (`tag`) or asset folder (`download`) of `version` in `repo`. Requires: `repo` matches REPO. */
+function releaseUrl(repo: string, version: string, kind: 'tag' | 'download'): string {
+    return `https://github.com/${repo}/releases/${kind}/${encodeURIComponent(version)}`;
+}
+
+/** One plugin in the trust question. */
+interface TrustRow {
+    id: string;
+    name: string;
+    version: string;
+    source: Promise<PluginSource>;
+}
+
+/** What the trust question says about a plugin's source, and whether that is a warning. */
+function describeSource(source: PluginSource): { text: string; tone: 'ok' | 'warning' | 'muted' } {
+    if (source.kind === 'unlisted') return { text: 'Not in community list', tone: 'warning' };
+    if (source.kind === 'unchecked' || source.release === 'unchecked') return { text: 'Not checked', tone: 'muted' };
+    if (source.release === 'same') return { text: 'Matches release', tone: 'ok' };
+    return { text: source.release === 'missing' ? 'No such release' : 'Differs from release', tone: 'warning' };
+}
+
+/**
+ * The question before a vault's plugins first run in this browser: each plugin with its version, linked to its release
+ * when the community list has it, and whether its code is that release's. `answer` gets true for Turn on, else false.
+ */
 class TrustModal extends Modal {
-    private readonly names: string[];
+    private readonly rows: TrustRow[];
     private readonly answer: (yes: boolean) => void;
     private answered = false;
 
-    constructor(app: App, names: string[], answer: (yes: boolean) => void) {
+    constructor(app: App, rows: TrustRow[], answer: (yes: boolean) => void) {
         super(app);
-        this.names = names;
+        this.rows = rows;
         this.answer = answer;
     }
 
     override onOpen(): void {
         this.modalEl.addClass('mod-trust');
         this.setTitle("Turn on this vault's plugins?");
-        const list = this.contentEl.createEl('ul');
-        for (const name of this.names) list.createEl('li', { text: name });
+        const list = this.contentEl.createDiv('trust-plugins');
+        for (const row of this.rows) {
+            const item = list.createDiv('trust-plugin');
+            item.createSpan({ cls: 'trust-plugin-name', text: row.name });
+            const where = item.createSpan({ cls: 'trust-plugin-source', text: `${row.id} ${row.version}` });
+            const status = item.createSpan({ cls: 'trust-plugin-status', text: 'Checking' });
+            void row.source.then(source => {
+                if (source.kind === 'listed') {
+                    where.empty();
+                    where.createEl('a', {
+                        cls: 'external-link',
+                        text: `${source.repo} ${row.version}`,
+                        href: releaseUrl(source.repo, row.version, 'tag'),
+                        attr: { target: '_blank', rel: 'noopener noreferrer' },
+                    });
+                }
+                const { text, tone } = describeSource(source);
+                status.setText(text);
+                status.addClass(`mod-${tone}`);
+            });
+        }
         const buttons = this.modalEl.createDiv('modal-button-container');
         const choose = (yes: boolean) => {
             this.answered = true;

@@ -700,6 +700,36 @@ a.tag {
     margin-top: 16px;
 }
 
+.trust-plugins {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    gap: 6px 16px;
+    align-items: baseline;
+}
+
+.trust-plugin {
+    display: contents;
+}
+
+.trust-plugin-source {
+    color: var(--text-muted);
+    font-family: var(--font-monospace);
+    font-size: var(--font-ui-smaller);
+}
+
+.trust-plugin-status {
+    font-size: var(--font-ui-smaller);
+    color: var(--text-muted);
+}
+
+.trust-plugin-status.mod-ok {
+    color: var(--text-success);
+}
+
+.trust-plugin-status.mod-warning {
+    color: var(--text-error);
+}
+
 .vertical-tabs-container {
     display: flex;
     flex: 1;
