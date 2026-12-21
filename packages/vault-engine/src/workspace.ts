@@ -10,7 +10,7 @@ import { setIcon, setTooltip } from './icons.ts';
 import { resolveSubpath } from './metadata.ts';
 import { MarkdownRenderer, renderMarkdownInto } from './render.ts';
 import { Menu, Scope } from './ui.ts';
-import { debounce, parseLinktext, type Debouncer } from './util.ts';
+import { debounce, parseLinktext, resolveRelative, type Debouncer } from './util.ts';
 import { TFile, type TAbstractFile } from './vault.ts';
 
 import type { PaneType, SplitDirection, ViewState, ViewStateResult } from 'obsidian';
@@ -1478,8 +1478,12 @@ export class Workspace extends Events {
         const { path, subpath } = parseLinktext(linktext);
         let file = path === '' ? this.app.vault.getFileByPath(sourcePath) : this.app.metadataCache.getFirstLinkpathDest(path, sourcePath);
         if (!file) {
-            const ext = /\.([^./]+)$/.exec(path)?.[1];
-            const target = ext && this.app.viewRegistry.isExtensionRegistered(ext) ? path : `${path}.md`;
+            // A `./` or `../` link makes its note beside the linking note; one that climbs out of the vault makes none.
+            const sourceFolder = sourcePath.includes('/') ? sourcePath.slice(0, sourcePath.lastIndexOf('/')) : '';
+            const where = path.startsWith('./') || path.startsWith('../') ? resolveRelative(path, sourceFolder) : path;
+            if (!where) return;
+            const ext = /\.([^./]+)$/.exec(where)?.[1];
+            const target = ext && this.app.viewRegistry.isExtensionRegistered(ext) ? where : `${where}.md`;
             file = await this.app.vault.create(target, '');
         }
         const leaf = this.getLeaf(newLeaf);

@@ -36,8 +36,12 @@ export interface EngineOptions {
     runModule?: ModuleRunner;
     /** How requestUrl reaches the network, e.g. through a CORS proxy. */
     requestTransport?: RequestTransport;
-    /** Load the plugins listed in `.obsidian/community-plugins.json`; default true. */
-    loadPlugins?: boolean;
+    /**
+     * Run the plugins `.obsidian/community-plugins.json` lists without asking, and trust the vault in this browser from
+     * then on; for hosts that vouch for the vault, and tests. Default false: they run once this browser trusts the
+     * vault, and the engine asks once the layout is ready.
+     */
+    trustPlugins?: boolean;
     /** The note to open first when no layout is restored; by default none, as in a vault Obsidian opens for the first time. */
     openPath?: string;
     /** Restore the tabs and panes this browser had open for the vault, and keep them as they change; default true. */
@@ -56,7 +60,8 @@ declare global {
  * resolved, enabled plugins loaded, and the layout restored or the first note open.
  *
  * Requires: no other engine runs in this window (plugins use the global `app`, as in Obsidian).
- * Promises: `window.app` is the returned App; plugin load failures are in `app.plugins.loadErrors`, not thrown.
+ * Promises: `window.app` is the returned App; plugin load failures are in `app.plugins.loadErrors`, not thrown; a
+ * vault's plugins run only once this browser trusts it (see `trustPlugins`).
  */
 export async function createEngine(options: EngineOptions): Promise<App> {
     installDomExtensions(window);
@@ -86,7 +91,8 @@ export async function createEngine(options: EngineOptions): Promise<App> {
     await app.customCss.load();
     await app.hotkeyManager.load();
     await app.plugins.loadManifests();
-    if (options.loadPlugins !== false) await app.plugins.loadEnabledFromConfig();
+    if (options.trustPlugins === true) await app.plugins.setEnable(true);
+    else if (app.plugins.isEnabled()) await app.plugins.loadEnabledFromConfig();
 
     if (options.restoreLayout === false || !(await app.workspace.loadLayout())) {
         const first = options.openPath ? app.vault.getAbstractFileByPath(options.openPath) : null;
@@ -95,5 +101,6 @@ export async function createEngine(options: EngineOptions): Promise<App> {
         app.workspace.setActiveLeaf(leaf, { focus: false });
     }
     app.workspace.markLayoutReady();
+    if (!app.plugins.isEnabled() && (await app.plugins.listedIds()).length > 0) void app.plugins.askTrust();
     return app;
 }

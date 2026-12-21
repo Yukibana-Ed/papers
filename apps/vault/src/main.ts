@@ -99,6 +99,7 @@ function readManifest(json: unknown): PluginManifest | null {
 }
 
 async function installFromFolder(app: App): Promise<void> {
+    if (!(await app.plugins.askTrust())) return;
     const files = await pickFolder();
     if (!files) return;
     const text = (name: string) => {
@@ -133,14 +134,20 @@ function wireChrome(app: App, replace: (files: Record<string, Uint8Array>) => Pr
     document.getElementById('open-folder')?.addEventListener('click', () => {
         void pickFolder().then(async files => {
             if (!files) return;
+            // Another folder's plugins are not the ones this browser trusted.
+            await app.plugins.setEnable(false);
             await replace(files);
             location.reload();
         });
     });
 }
 
-/** Routes requestUrl through the dev server's proxy when it has one (`vite dev` and `vite preview`). */
-const viaProxy = (url: string, init: RequestInit) => fetch(`/proxy?url=${encodeURIComponent(url)}`, init);
+/** Routes requestUrl through the dev server's proxy when it has one (`vite dev` and `vite preview`); the header marks the app's own calls. */
+const viaProxy = (url: string, init: RequestInit) => {
+    const headers = new Headers(init.headers);
+    headers.set('x-vault-proxy', '1');
+    return fetch(`/proxy?url=${encodeURIComponent(url)}`, { ...init, headers });
+};
 
 async function main(): Promise<void> {
     const containerEl = document.getElementById('app');
@@ -150,7 +157,7 @@ async function main(): Promise<void> {
             start: async files => {
                 const adapter = new MemoryAdapter('harness');
                 adapter.seed(files);
-                return createEngine({ adapter, containerEl, requestTransport: viaProxy, restoreLayout: false });
+                return createEngine({ adapter, containerEl, requestTransport: viaProxy, restoreLayout: false, trustPlugins: true });
             },
         };
         return;

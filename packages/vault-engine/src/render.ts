@@ -1,7 +1,7 @@
 // Reading view: Obsidian Flavored Markdown to DOM, section by section, with plugins' post-processors and code block
 // processors run on each section as Obsidian runs them.
 
-import DOMPurify from 'dompurify';
+import DOMPurify, { type Config } from 'dompurify';
 import { render as renderToElement } from 'katex';
 import MarkdownIt, { type MarkdownIt as MarkdownItInstance, type StateInline } from 'markdown-it';
 import type { App } from './app.ts';
@@ -240,6 +240,17 @@ function createMarkdownIt(): MarkdownItInstance {
 
 let markdownIt: MarkdownItInstance | undefined;
 
+/**
+ * How a note's HTML is sanitized: as DOMPurify does by default, without forms (a note can't pose as a sign-in), and
+ * with ids and names prefixed `user-content-`, so a note's element can't stand in for a global plugins read.
+ */
+export const NOTE_HTML: Config & { RETURN_DOM_FRAGMENT: true } = {
+    RETURN_DOM_FRAGMENT: true,
+    ADD_ATTR: ['target'],
+    FORBID_TAGS: ['form', 'input', 'button', 'select', 'textarea'],
+    SANITIZE_NAMED_PROPS: true,
+};
+
 /** Tidies one rendered section into Obsidian's markup: callouts, task items, block ids, maths, resolved links. */
 function finishSection(app: App | null, el: HTMLElement, sourcePath: string): void {
     for (const bq of el.querySelectorAll('blockquote')) {
@@ -269,9 +280,14 @@ function finishSection(app: App | null, el: HTMLElement, sourcePath: string): vo
             setFolded(fold === '-');
             title.addEventListener('click', () => setFolded(!callout.hasClass('is-collapsed')));
         }
-        const firstText = first.innerHTML.split(/<br>\n?/);
-        firstText.shift();
-        if (firstText.join('').trim()) content.createEl('p').innerHTML = firstText.join('<br>');
+        // The lines after the title line stay a paragraph; the sanitized nodes move, so nothing is parsed twice.
+        const br = first.querySelector(':scope > br');
+        if (br) {
+            const rest = createEl('p');
+            while (br.nextSibling) rest.appendChild(br.nextSibling);
+            if (rest.firstChild instanceof Text) rest.firstChild.data = rest.firstChild.data.replace(/^\n/, '');
+            if (rest.textContent.trim() || rest.firstElementChild) content.appendChild(rest);
+        }
         first.remove();
         while (bq.firstChild) content.appendChild(bq.firstChild);
         bq.replaceWith(callout);
@@ -416,7 +432,7 @@ export async function renderMarkdownInto(app: App | null, markdown: string, el: 
             const ol = list.createEl('ol', { cls: 'footnotes-list' });
             for (const [id, n] of footnotes) {
                 const li = ol.createEl('li', { cls: 'footnote-item', attr: { id: `fn-${n}`, 'data-footnote-id': `fn-${n}` } });
-                li.replaceChildren(DOMPurify.sanitize(md.renderInline(definitions.get(id) ?? '', env), { RETURN_DOM_FRAGMENT: true, ADD_ATTR: ['target'] }));
+                li.replaceChildren(DOMPurify.sanitize(md.renderInline(definitions.get(id) ?? '', env), NOTE_HTML));
                 li.createEl('a', { cls: 'footnote-backref footnote-link', href: `#fnref-${n}`, text: '↩︎' });
                 finishSection(app, li, sourcePath);
             }
@@ -442,7 +458,7 @@ export async function renderMarkdownInto(app: App | null, markdown: string, el: 
             div.addClass('el-div');
             div.appendChild(renderMath(text.replace(/^\s*\$\$|\$\$\s*$/g, ''), true));
         } else {
-            div.replaceChildren(DOMPurify.sanitize(md.render(text, env), { RETURN_DOM_FRAGMENT: true, ADD_ATTR: ['target'] }));
+            div.replaceChildren(DOMPurify.sanitize(md.render(text, env), NOTE_HTML));
             const first = div.firstElementChild;
             div.addClass(`el-${first ? first.tagName.toLowerCase() : sectionTag(section)}`);
             finishSection(app, div, sourcePath);

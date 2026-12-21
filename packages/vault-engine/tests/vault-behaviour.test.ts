@@ -34,7 +34,7 @@ async function engine(files: Record<string, string>, changes?: AdapterChange[]):
         ...files,
     });
     if (changes) adapter.onChange = c => changes.push(c);
-    const app = await createEngine({ adapter, containerEl: document.body.appendChild(document.createElement('div')) });
+    const app = await createEngine({ adapter, containerEl: document.body.appendChild(document.createElement('div')), trustPlugins: true });
     return { app, adapter };
 }
 

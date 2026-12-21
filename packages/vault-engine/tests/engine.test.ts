@@ -48,7 +48,7 @@ describe('engine', () => {
     it('loads a vault and a plugin, and runs its command, code block and settings', async () => {
         const containerEl = document.createElement('div');
         document.body.appendChild(containerEl);
-        const app = await createEngine({ adapter: vault(), containerEl, openPath: 'Alpha.md' });
+        const app = await createEngine({ adapter: vault(), containerEl, openPath: 'Alpha.md', trustPlugins: true });
         expect([...app.plugins.loadErrors]).toEqual([]);
         const plugin = app.plugins.getPlugin('hello') as unknown as { said?: number; old: { old: boolean; _loaded: boolean } };
         expect(plugin).toBeTruthy();

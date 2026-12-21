@@ -8,6 +8,7 @@ import { setIcon } from './icons.ts';
 import { requestUrl } from './network.ts';
 import { MarkdownPreviewRenderer, type MarkdownPostProcessor, type MarkdownPostProcessorContext } from './render.ts';
 import type { PluginSettingTab } from './settings.ts';
+import { Modal } from './ui.ts';
 import type { ViewCreator } from './workspace.ts';
 
 import type { PluginManifest } from 'obsidian';
@@ -190,14 +191,46 @@ export class Plugins {
 
     /** Updates found by checkForUpdates; the engine never finds any. */
     updates: Record<string, unknown> = {};
+    private trusted: boolean;
+    private asking: Promise<boolean> | null = null;
 
+    /** Requires: `app.loadLocalStorage` works (the App sets its storage key before making its plugin manager). */
     constructor(app: App) {
         this.app = app;
+        this.trusted = app.loadLocalStorage(TRUST_KEY) === true;
     }
 
-    /** Whether community plugins are on (always, in the engine). */
+    /** Whether this browser lets the vault's plugins run; until it does, none runs (Obsidian's restricted mode). */
     isEnabled(): boolean {
-        return true;
+        return this.trusted;
+    }
+
+    /**
+     * Lets the vault's plugins run in this browser, or stops them, and keeps the choice for this vault.
+     * Promises: on, the plugins community-plugins.json lists are loaded; off, every plugin is unloaded and the list is
+     * left as it is.
+     */
+    async setEnable(on: boolean): Promise<void> {
+        this.trusted = on;
+        this.app.saveLocalStorage(TRUST_KEY, on || null);
+        if (on) await this.loadEnabledFromConfig();
+        else for (const id of Object.keys(this.plugins)) await this.disablePlugin(id);
+    }
+
+    /**
+     * Asks whether to let the vault's plugins run, unless they may already; resolves with the answer, after
+     * `setEnable(true)` on yes. Promises: one question at a time; a second call while it is open gets the same answer.
+     */
+    askTrust(): Promise<boolean> {
+        if (this.trusted) return Promise.resolve(true);
+        this.asking ??= (async () => {
+            const names = (await this.listedIds()).map(id => this.manifests[id]?.name ?? id);
+            const yes = await new Promise<boolean>(resolve => new TrustModal(this.app, names, resolve).open());
+            if (yes) await this.setEnable(true);
+            this.asking = null;
+            return yes;
+        })();
+        return this.asking;
     }
 
     getPlugin(id: string): Plugin | null {
@@ -298,18 +331,34 @@ export class Plugins {
         await this.app.vault.adapter.write(`${this.app.vault.configDir}/community-plugins.json`, JSON.stringify([...this.enabledPlugins], null, 2));
     }
 
-    /** Loads the plugins community-plugins.json lists. */
-    async loadEnabledFromConfig(): Promise<void> {
+    /** The ids community-plugins.json lists; none when it is missing or not a list of strings. */
+    async listedIds(): Promise<string[]> {
         const path = `${this.app.vault.configDir}/community-plugins.json`;
-        if (!(await this.app.vault.adapter.exists(path))) return;
-        const ids = JSON.parse(await this.app.vault.adapter.read(path)) as string[];
-        for (const id of ids) await this.enablePlugin(id);
+        if (!(await this.app.vault.adapter.exists(path))) return [];
+        try {
+            const ids: unknown = JSON.parse(await this.app.vault.adapter.read(path));
+            return Array.isArray(ids) ? ids.filter(id => typeof id === 'string') : [];
+        } catch {
+            return [];
+        }
     }
 
-    /** Evaluates plugin `id`'s main.js, constructs its plugin class and loads it; errors are kept in loadErrors. */
+    /** Loads the plugins community-plugins.json lists. */
+    async loadEnabledFromConfig(): Promise<void> {
+        for (const id of await this.listedIds()) await this.enablePlugin(id);
+    }
+
+    /**
+     * Evaluates plugin `id`'s main.js, constructs its plugin class and loads it; errors are kept in loadErrors.
+     * Promises: nothing runs while the vault's plugins may not (`isEnabled()` false).
+     */
     async loadPlugin(id: string): Promise<boolean> {
         const manifest = this.manifests[id];
         if (!manifest) return false;
+        if (!this.trusted) {
+            this.loadErrors.set(id, new Error('Restricted mode is on.'));
+            return false;
+        }
         const dir = manifest.dir ?? `${this.app.vault.configDir}/plugins/${id}`;
         try {
             const bundle = this.bundles.get(id);
@@ -345,6 +394,42 @@ export class Plugins {
         plugin._loaded = true;
         await (plugin.onload() as unknown as Promise<void> | undefined);
         for (const c of plugin._children.slice()) c.load();
+    }
+}
+
+/** Where the App keeps whether this browser trusts the vault's plugins. */
+const TRUST_KEY = 'trusted-plugins';
+
+/** The question before a vault's plugins first run in this browser: `answer` gets true for Turn on, false otherwise. */
+class TrustModal extends Modal {
+    private readonly names: string[];
+    private readonly answer: (yes: boolean) => void;
+    private answered = false;
+
+    constructor(app: App, names: string[], answer: (yes: boolean) => void) {
+        super(app);
+        this.names = names;
+        this.answer = answer;
+    }
+
+    override onOpen(): void {
+        this.modalEl.addClass('mod-trust');
+        this.setTitle("Turn on this vault's plugins?");
+        const list = this.contentEl.createEl('ul');
+        for (const name of this.names) list.createEl('li', { text: name });
+        const buttons = this.modalEl.createDiv('modal-button-container');
+        const choose = (yes: boolean) => {
+            this.answered = true;
+            this.answer(yes);
+            this.close();
+        };
+        buttons.createEl('button', { cls: 'mod-cta', text: 'Turn on' }).addEventListener('click', () => choose(true));
+        buttons.createEl('button', { text: 'Keep off' }).addEventListener('click', () => choose(false));
+    }
+
+    override onClose(): void {
+        void super.onClose();
+        if (!this.answered) this.answer(false);
     }
 }
 

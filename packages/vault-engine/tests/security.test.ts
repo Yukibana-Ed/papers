@@ -1,0 +1,116 @@
+// @vitest-environment happy-dom
+// What a vault folder, a link or a path can make the engine do before anyone trusts it (the security review of
+// 2026-12-21): a vault's plugins wait for this browser's yes, editor clicks open only web and mail links, and no path
+// leaves the vault. Rendering attacks are in browser/security.spec.ts, since the sanitizer needs a real browser.
+import { describe, expect, it, vi } from 'vitest';
+
+import { linkAt } from '../src/editor.ts';
+import { createEngine, MemoryAdapter } from '../src/index.ts';
+import { resolveRelative } from '../src/util.ts';
+
+const PLUGIN = `module.exports = class extends require('obsidian').Plugin { onload() { window.ranPlugin = (window.ranPlugin || 0) + 1; } };`;
+
+function vault(name: string): MemoryAdapter {
+    const adapter = new MemoryAdapter(name);
+    adapter.seed({
+        'Note.md': '# Note\n',
+        '.obsidian/community-plugins.json': '["runs"]',
+        '.obsidian/plugins/runs/manifest.json': JSON.stringify({ id: 'runs', name: 'Runs at start', version: '1.0.0', minAppVersion: '1.0.0', author: '', description: '' }),
+        '.obsidian/plugins/runs/main.js': PLUGIN,
+    });
+    return adapter;
+}
+
+const start = (adapter: MemoryAdapter) => createEngine({ adapter, containerEl: document.body.appendChild(document.createElement('div')) });
+const prompt = () => document.querySelector<HTMLElement>('.modal.mod-trust');
+
+describe('restricted mode', () => {
+    it('runs none of a new vault’s plugins until this browser says yes, then remembers the yes', async () => {
+        const app = await start(vault('restricted-yes'));
+        expect(app.plugins.isEnabled()).toBe(false);
+        expect(app.plugins.getPlugin('runs')).toBeNull();
+        expect(await app.plugins.enablePlugin('runs')).toBe(false);
+        await vi.waitFor(() => expect(prompt()).toBeTruthy());
+        expect([...(prompt()?.querySelectorAll('li') ?? [])].map(li => li.textContent)).toEqual(['Runs at start']);
+        prompt()?.querySelector<HTMLButtonElement>('button.mod-cta')?.click();
+        await vi.waitFor(() => expect(app.plugins.getPlugin('runs')).toBeTruthy());
+        expect(prompt()).toBeNull();
+
+        const again = await start(vault('restricted-yes'));
+        expect(again.plugins.getPlugin('runs')).toBeTruthy();
+        await Promise.resolve();
+        expect(prompt()).toBeNull();
+    });
+
+    it('keeps them off on Keep off or Escape, and asks again next time', async () => {
+        const app = await start(vault('restricted-no'));
+        await vi.waitFor(() => expect(prompt()).toBeTruthy());
+        [...(prompt()?.querySelectorAll('button') ?? [])].find(b => b.textContent === 'Keep off')?.click();
+        expect(prompt()).toBeNull();
+        expect(app.plugins.getPlugin('runs')).toBeNull();
+        expect(app.plugins.isEnabled()).toBe(false);
+
+        await start(vault('restricted-no'));
+        await vi.waitFor(() => expect(prompt()).toBeTruthy());
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        expect(prompt()).toBeNull();
+    });
+
+    it('stops every plugin when trust is taken back, keeping the enabled list', async () => {
+        const app = await createEngine({ adapter: vault('restricted-off'), containerEl: document.body.appendChild(document.createElement('div')), trustPlugins: true });
+        expect(app.plugins.getPlugin('runs')).toBeTruthy();
+        await app.plugins.setEnable(false);
+        expect(app.plugins.getPlugin('runs')).toBeNull();
+        expect(await app.plugins.listedIds()).toEqual(['runs']);
+        expect(app.loadLocalStorage('trusted-plugins')).toBeNull();
+    });
+});
+
+describe('links and paths', () => {
+    it('opens only http, https and mailto links from the editor', () => {
+        expect(linkAt('[a](https://example.com)', 2)).toEqual({ target: 'https://example.com', external: true });
+        expect(linkAt('mailto:a@example.com is bare', 0)).toBeNull();
+        expect(linkAt('[m](mailto:a@example.com)', 2)).toEqual({ target: 'mailto:a@example.com', external: true });
+        expect(linkAt('[a](javascript:alert(1))', 2)).toBeNull();
+        expect(linkAt('javascript://x%0aalert(1)', 3)).toBeNull();
+        expect(linkAt('[d](data:text/html,hi)', 2)).toBeNull();
+        expect(linkAt('[f](file:///etc/passwd)', 2)).toBeNull();
+        expect(linkAt('[[Note]]', 3)).toEqual({ target: 'Note', external: false });
+    });
+
+    it('resolves ./ and ../ from the linking note’s folder, and never above the vault', () => {
+        expect(resolveRelative('./x.md', 'A/B')).toBe('A/B/x.md');
+        expect(resolveRelative('../x.md', 'A/B')).toBe('A/x.md');
+        expect(resolveRelative('../x.md', '')).toBeNull();
+        expect(resolveRelative('../../x.md', 'A')).toBeNull();
+    });
+
+    it('makes a missing linked note beside the linking note, and none for a link out of the vault', async () => {
+        const adapter = new MemoryAdapter('links');
+        adapter.seed({ 'Sub/Rel.md': '' });
+        const app = await createEngine({ adapter, containerEl: document.body.appendChild(document.createElement('div')), restoreLayout: false });
+        await app.workspace.openLinkText('./Sibling', 'Sub/Rel.md');
+        expect(app.vault.getFileByPath('Sub/Sibling.md')).toBeTruthy();
+        await app.workspace.openLinkText('../../outside.md', 'Sub/Rel.md');
+        expect(
+            app.vault
+                .getFiles()
+                .map(f => f.path)
+                .toSorted(),
+        ).toEqual(['Sub/Rel.md', 'Sub/Sibling.md']);
+    });
+
+    it('refuses . and .. segments when making, copying or moving files', async () => {
+        const app = await start(new MemoryAdapter('paths'));
+        await expect(app.vault.create('../outside.md', '')).rejects.toThrow('Not a path inside the vault');
+        await expect(app.vault.createFolder('a/./b')).rejects.toThrow('Not a path inside the vault');
+        const file = await app.vault.create('in.md', '');
+        await expect(app.vault.rename(file, 'a/../../b.md')).rejects.toThrow('Not a path inside the vault');
+        await expect(app.vault.copy(file, '..')).rejects.toThrow('Not a path inside the vault');
+        expect(await adapterPaths(app.vault.adapter)).toEqual(['in.md']);
+    });
+});
+
+async function adapterPaths(adapter: { list(path: string): Promise<{ files: string[] }> }): Promise<string[]> {
+    return (await adapter.list('')).files.filter(p => !p.startsWith('.obsidian/'));
+}

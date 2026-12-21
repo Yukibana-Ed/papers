@@ -3,7 +3,7 @@
 
 import { Events } from './events.ts';
 import { type CachedMetadata, type HeadingCache, parseMetadata } from './markdown-parse.ts';
-import { parseFrontMatterTags, parseLinktext, stripHeading } from './util.ts';
+import { parseFrontMatterTags, parseLinktext, resolveRelative, stripHeading } from './util.ts';
 import { TFile, type TAbstractFile, type Vault } from './vault.ts';
 
 import type { BlockSubpathResult, FootnoteSubpathResult, SubpathResult } from 'obsidian';
@@ -160,12 +160,8 @@ export class MetadataCache extends Events {
         const withMd = linkCandidates(path);
         const sourceFolder = sourcePath.includes('/') ? sourcePath.slice(0, sourcePath.lastIndexOf('/')) : '';
         if (path.startsWith('./') || path.startsWith('../')) {
-            const parts = sourceFolder ? sourceFolder.split('/') : [];
-            for (const seg of path.split('/')) {
-                if (seg === '..') parts.pop();
-                else if (seg !== '.') parts.push(seg);
-            }
-            const joined = parts.join('/');
+            const joined = resolveRelative(path, sourceFolder);
+            if (joined === null) return null;
             for (const p of linkCandidates(joined)) {
                 const f = this.vault.getFileByPath(p);
                 if (f) return f;

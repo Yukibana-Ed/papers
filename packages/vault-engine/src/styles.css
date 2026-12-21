@@ -493,6 +493,11 @@ body {
     outline: none;
 }
 
+/* A note's own HTML stays in its pane: a fixed or stacked element can't cover the app. */
+.markdown-rendered {
+    contain: paint;
+}
+
 .markdown-rendered a,
 .internal-link,
 .external-link {

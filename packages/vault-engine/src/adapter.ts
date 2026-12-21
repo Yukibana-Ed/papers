@@ -38,6 +38,24 @@ export type AdapterChange = { kind: 'write'; path: string; data: Uint8Array; cti
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+/** Media types by extension for resource URLs; anything else is served as a download (`application/octet-stream`). */
+const MEDIA_TYPES: Record<string, string> = {
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    gif: 'image/gif',
+    bmp: 'image/bmp',
+    webp: 'image/webp',
+    avif: 'image/avif',
+    mp3: 'audio/mpeg',
+    wav: 'audio/wav',
+    ogg: 'audio/ogg',
+    m4a: 'audio/mp4',
+    mp4: 'video/mp4',
+    webm: 'video/webm',
+    pdf: 'application/pdf',
+};
+
 function parentOf(path: string): string {
     const i = path.lastIndexOf('/');
     return i === -1 ? '' : path.slice(0, i);
@@ -137,13 +155,21 @@ export class MemoryAdapter implements DataAdapter {
         return next;
     }
 
+    /**
+     * A URL the page can load the file from: a blob URL typed by extension, or for SVG a `data:` URL, whose document
+     * has an origin of its own, so scripts in an SVG opened as a page never run as the app.
+     */
     getResourcePath(path: string): string {
         const f = this.files.get(path);
         if (!f || typeof URL.createObjectURL !== 'function') return `app://local/${encodeURI(path)}?${f?.mtime ?? 0}`;
         const key = `${path}?${f.mtime}`;
         let url = this.urls.get(key);
         if (!url) {
-            url = URL.createObjectURL(new Blob([f.data.slice()]));
+            const extension = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
+            url =
+                extension === 'svg'
+                    ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(decoder.decode(f.data))}`
+                    : URL.createObjectURL(new Blob([f.data.slice()], { type: MEDIA_TYPES[extension] ?? 'application/octet-stream' }));
             this.urls.set(key, url);
         }
         return url;

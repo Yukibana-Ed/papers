@@ -12,6 +12,20 @@ export function normalizePath(path: string): string {
     return p.replace(/\u00A0|\u202F/g, ' ').normalize('NFC');
 }
 
+/**
+ * The vault path a `./` or `../` link path points at from a note in `sourceFolder` ('' for the root), or null when it
+ * climbs above the root. Requires: `path` starts with `./` or `../`.
+ */
+export function resolveRelative(path: string, sourceFolder: string): string | null {
+    const parts = sourceFolder ? sourceFolder.split('/') : [];
+    for (const seg of path.split('/')) {
+        if (seg === '..') {
+            if (parts.pop() === undefined) return null;
+        } else if (seg !== '.' && seg !== '') parts.push(seg);
+    }
+    return parts.join('/');
+}
+
 /** Splits link text into its path and its `#subpath` (heading or `#^block`). */
 export function parseLinktext(linktext: string): { path: string; subpath: string } {
     const i = linktext.indexOf('#');

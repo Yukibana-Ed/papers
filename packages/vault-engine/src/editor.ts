@@ -379,18 +379,21 @@ export function createEditorView(
     return view;
 }
 
-/** A link in a line of Markdown: the note or URL it points at, and whether it is a URL. */
+/** A link in a line of Markdown: the note or URL it points at, and whether it is a URL (http, https or mailto). */
 export interface LineLink {
     target: string;
     external: boolean;
 }
+
+/** The schemes a click opens outside the vault; a `javascript:` or `data:` link is never opened. */
+const OPENABLE = /^(https?|mailto):/i;
 
 const WIKILINK = /\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/g;
 const MARKDOWN_LINK = /\[[^\]]*\]\((?:<([^>]*)>|([^)\s]*))(?:\s+"[^"]*")?\)/g;
 const BARE_URL = /\b[a-z][a-z0-9+.-]*:\/\/[^\s<>()[\]]+/gi;
 const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 
-/** The link in `line` that column `ch` is on (a wikilink, a Markdown link or a bare URL), or null. */
+/** The link in `line` that column `ch` is on (a wikilink, a Markdown link or a bare URL), or null; null too for a URL whose scheme is not http, https or mailto. */
 export function linkAt(line: string, ch: number): LineLink | null {
     const at = (m: RegExpMatchArray) => m.index !== undefined && ch >= m.index && ch <= m.index + m[0].length;
     const wiki = [...line.matchAll(WIKILINK)].find(at)?.[1];
@@ -398,7 +401,7 @@ export function linkAt(line: string, ch: number): LineLink | null {
     const md = [...line.matchAll(MARKDOWN_LINK)].find(at);
     const target = md ? (md[1] ?? md[2] ?? '') : [...line.matchAll(BARE_URL)].find(at)?.[0];
     if (!target) return null;
-    if (SCHEME.test(target)) return { target, external: true };
+    if (SCHEME.test(target)) return OPENABLE.test(target) ? { target, external: true } : null;
     try {
         return { target: decodeURI(target), external: false };
     } catch {

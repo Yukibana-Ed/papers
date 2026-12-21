@@ -23,7 +23,7 @@ import type { CachedMetadata, LinkCache } from './markdown-parse.ts';
 import { MetadataCache, resolveSubpath } from './metadata.ts';
 import { request, requestUrl } from './network.ts';
 import { Plugin } from './plugin.ts';
-import { MarkdownPreviewRenderer, MarkdownRenderChild, MarkdownRenderer, finishRenderMath, renderMath } from './render.ts';
+import { MarkdownPreviewRenderer, MarkdownRenderChild, MarkdownRenderer, NOTE_HTML, finishRenderMath, renderMath } from './render.ts';
 import { fuzzySearch, prepareFuzzySearch, prepareSimpleSearch, renderMatches, renderResults, sortSearchResults } from './search.ts';
 import {
     AbstractTextComponent,
@@ -164,9 +164,9 @@ export function parsePropertyId(propertyId: string): { type: string; name: strin
 // ---------------------------------------------------------------------------------------------------------------------
 // HTML
 
-/** Parses HTML into a fragment with scripts, handlers and other unsafe markup removed. */
+/** Parses HTML into a fragment with scripts, handlers, forms and other unsafe markup removed, as a note's HTML is, but keeping sandboxed iframes. */
 export function sanitizeHTMLToDom(html: string): DocumentFragment {
-    return DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true, ADD_TAGS: ['iframe'], ADD_ATTR: ['target', 'sandbox'] });
+    return DOMPurify.sanitize(html, { ...NOTE_HTML, ADD_TAGS: ['iframe'], ADD_ATTR: ['target', 'sandbox'] });
 }
 
 /** Links open in a new tab without the opener, and frames run sandboxed, as in Obsidian's sanitiser. */

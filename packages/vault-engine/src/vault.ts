@@ -4,6 +4,13 @@ import type { DataAdapter, DataWriteOptions, Stat } from './adapter.ts';
 import { Events } from './events.ts';
 import { normalizePath } from './util.ts';
 
+/** `path` normalized, for a file or folder the vault makes or moves. Requires: no `.` or `..` segment, so it stays inside the vault; throws otherwise. */
+function pathInVault(path: string): string {
+    const p = normalizePath(path);
+    if (p.split('/').some(seg => seg === '.' || seg === '..')) throw new Error(`Not a path inside the vault: ${path}`);
+    return p;
+}
+
 /** A file or a folder of the vault. */
 export abstract class TAbstractFile {
     vault: Vault;
@@ -230,7 +237,7 @@ export class Vault extends Events {
 
     /** Creates a text file; fails if something is at `path` already. */
     async create(path: string, data: string, options?: DataWriteOptions): Promise<TFile> {
-        const p = normalizePath(path);
+        const p = pathInVault(path);
         if (this.getAbstractFileByPath(p) || (await this.adapter.exists(p))) throw new Error('File already exists.');
         await this.adapter.write(p, data, options);
         const file = this.addFile(p, await this.adapter.stat(p));
@@ -241,7 +248,7 @@ export class Vault extends Events {
 
     /** Creates a binary file; fails if something is at `path` already. */
     async createBinary(path: string, data: ArrayBuffer, options?: DataWriteOptions): Promise<TFile> {
-        const p = normalizePath(path);
+        const p = pathInVault(path);
         if (this.getAbstractFileByPath(p) || (await this.adapter.exists(p))) throw new Error('File already exists.');
         await this.adapter.writeBinary(p, data, options);
         const file = this.addFile(p, await this.adapter.stat(p));
@@ -251,7 +258,7 @@ export class Vault extends Events {
 
     /** Creates a folder; fails if it exists. */
     async createFolder(path: string): Promise<TFolder> {
-        const p = normalizePath(path);
+        const p = pathInVault(path);
         if (this.getAbstractFileByPath(p)) throw new Error('Folder already exists.');
         await this.adapter.mkdir(p);
         const folder = this.addFolder(p);
@@ -333,7 +340,7 @@ export class Vault extends Events {
 
     /** Copies `file` to `newPath`. */
     async copy<T extends TAbstractFile>(file: T, newPath: string): Promise<T> {
-        const p = normalizePath(newPath);
+        const p = pathInVault(newPath);
         if (file instanceof TFile) {
             await this.adapter.copy(file.path, p);
             const copy = this.addFile(p, await this.adapter.stat(p));
@@ -372,7 +379,7 @@ export class Vault extends Events {
 
     /** Moves `file` to `newPath`; fails if something is there. */
     async rename(file: TAbstractFile, newPath: string): Promise<void> {
-        const p = normalizePath(newPath);
+        const p = pathInVault(newPath);
         if (this.getAbstractFileByPath(p)) throw new Error('Destination file already exists!');
         const oldPath = file.path;
         await this.adapter.rename(oldPath, p);
