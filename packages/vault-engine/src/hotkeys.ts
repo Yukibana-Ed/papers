@@ -290,24 +290,18 @@ export class HotkeyManager {
     }
 
     /**
-     * The hotkeys that run command `id` in this browser: this browser's own when it has them, else the vault's, with
-     * each key the browser keeps replaced by its substitute when nothing else uses that.
+     * The hotkeys that run command `id` in this browser: this browser's own when it has them, else the vault's without
+     * the keys the browser keeps. When the browser keeps all of them, each is replaced by its substitute where nothing
+     * else uses that.
      */
     getHotkeysForCommand(id: string): Hotkey[] {
         const own = this.browserKeys[id];
         if (own) return own;
         const keys = this.getVaultHotkeysForCommand(id);
-        if (!keys.some(isBrowserReserved)) return keys;
+        const usable = keys.filter(k => !isBrowserReserved(k));
+        if (usable.length || !keys.length) return usable;
         const used = this.vaultKeyUse();
-        const out: Hotkey[] = [];
-        for (const k of keys) {
-            if (!isBrowserReserved(k)) out.push(k);
-            else {
-                const sub = browserSubstitute(k);
-                if (sub && !isBrowserReserved(sub) && !used.has(hotkeyId(sub))) out.push(sub);
-            }
-        }
-        return out;
+        return keys.map(browserSubstitute).filter((sub): sub is Hotkey => sub !== null && !isBrowserReserved(sub) && !used.has(hotkeyId(sub)));
     }
 
     /** Which hotkey ids the vault's hotkeys and this browser's overrides use. */

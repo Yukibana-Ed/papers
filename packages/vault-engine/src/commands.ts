@@ -193,7 +193,8 @@ export function registerCoreCommands(app: App): void {
         {
             id: 'workspace:close',
             name: 'Close current tab',
-            hotkeys: key('W', 'Mod'),
+            // Alt+E because browsers keep Ctrl+W; not on macOS, where Option+E types an accent.
+            hotkeys: isMac ? key('W', 'Mod') : [...key('W', 'Mod'), ...key('E', 'Alt')],
             checkCallback: checking => {
                 const leaf = ws.activeLeaf;
                 if (!leaf) return false;

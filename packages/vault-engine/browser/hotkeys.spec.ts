@@ -142,6 +142,15 @@ test('a key the browser keeps moves to Alt here: Ctrl+N creates a note with Alt+
     await expect(page.locator('[data-command-id="keys:new"] .setting-hotkey')).toHaveClass(/has-conflict/);
 });
 
+test('Alt+E closes the current tab; it stands in for Ctrl+W, which the browser keeps, so no Alt+W is added', async ({ page }) => {
+    await start(page);
+    const keys = await page.evaluate(() => (window as unknown as Globals).app.hotkeyManager.printHotkeyForCommand('workspace:close'));
+    expect(keys).toBe('Alt + E');
+    await expect(page.locator('.workspace-tab-header')).toHaveCount(1);
+    await page.keyboard.press('Alt+e');
+    await expect(page.locator('.workspace-tab-header', { hasText: 'Note' })).toHaveCount(0);
+});
+
 test('Settings → Hotkeys records a hotkey for this vault (hotkeys.json) and one for this browser only (on top)', async ({ page }) => {
     await start(page);
     await page.keyboard.press('Control+,');
