@@ -36,8 +36,8 @@ function watchErrors(page: Page): string[] {
         errors.push(`pageerror: ${e.message}${/\n\s+(at .*)/.exec(e.stack ?? '')?.[1]?.replace(/^at /, ' @ ') ?? ''}`);
     });
     page.on('console', m => {
-        // The browser's own note on a request the offline world refused is not the plugin's error; `offline` records it.
-        if (m.type() === 'error' && !m.text().includes('ERR_INTERNET_DISCONNECTED')) errors.push(`console: ${m.text().slice(0, 300)}`);
+        // The browser's own note on a request the offline world refused, and a plugin's report of it, are not failures; `offline` records it.
+        if (m.type() === 'error' && !/ERR_INTERNET_DISCONNECTED|Failed to fetch/.test(m.text())) errors.push(`console: ${m.text().slice(0, 300)}`);
     });
     return errors;
 }
@@ -48,7 +48,8 @@ export async function engineWorld(url: string): Promise<World> {
     const browser = await chromium.launch(executablePath ? { executablePath } : {});
     return {
         async open(files) {
-            const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+            // Someone who runs a paste command allows the browser's clipboard prompt.
+            const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, permissions: ['clipboard-read', 'clipboard-write'] });
             // Offline: a run must not depend on other sites or on the network, so requests leaving the harness fail at once.
             const origin = new URL(url).origin;
             const offline = new Set<string>();

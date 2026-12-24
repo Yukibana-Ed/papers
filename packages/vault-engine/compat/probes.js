@@ -94,6 +94,7 @@ export async function probeLoad(arg) {
             .filter(l => !arg.baseRibbon.includes(l))
             .toSorted((a, b) => a.localeCompare(b)),
         settingTab: !!tab,
+        openViews: openViews(Object.keys(app.viewRegistry.viewByType).filter(v => !arg.baseViews.includes(v))),
         views: Object.keys(app.viewRegistry.viewByType)
             .filter(v => !arg.baseViews.includes(v))
             .toSorted((a, b) => a.localeCompare(b)),
@@ -134,12 +135,9 @@ function catchErrors() {
     };
     const consoleError = console.error;
     console.error = (...args) => {
-        seen.push(
-            `console: ${args
-                .map(a => (a && a.message) || String(a))
-                .join(' ')
-                .slice(0, 200)}`,
-        );
+        const message = args.map(a => (a && a.message) || String(a)).join(' ');
+        // A plugin's own report of a request the offline world refused.
+        if (!message.includes('Failed to fetch')) seen.push(`console: ${message.slice(0, 200)}`);
         consoleError.apply(console, args);
     };
     window.addEventListener('error', onError);
@@ -161,26 +159,57 @@ export async function probeCommands(arg) {
         .toSorted((a, b) => a.localeCompare(b));
 }
 
-/** One command run on `note`, open in the editor with the cursor at `line`: whether it threw and which errors it raised. */
+/** Puts the vault's notes back as `notes` has them: a command may have edited, moved or deleted them. */
+async function restoreNotes(notes) {
+    for (const [path, text] of Object.entries(notes)) {
+        const file = app.vault.getAbstractFileByPath(path);
+        if (!file) await app.vault.create(path, text);
+        else if ((await app.vault.read(file)) !== text) await app.vault.modify(file, text);
+    }
+}
+
+/** The view types of `types` that are open, each with whether its view drew anything. */
+function openViews(types) {
+    const out = {};
+    for (const type of types) {
+        const views = app.workspace.getLeavesOfType(type).map(l => l.view);
+        if (views.length) out[type] = views.some(drewSomething);
+    }
+    return out;
+}
+
+function drewSomething(view) {
+    const el = view && view.containerEl;
+    return !!el && el.textContent.trim().length + el.querySelectorAll('*').length > 2;
+}
+
+/**
+ * One command run (or, for `ribbon`, the ribbon icon with that label clicked) in a vault holding `notes`, with `note`
+ * open in the editor, the cursor at `cursor` and a link on the clipboard: whether it threw, which errors it raised, and
+ * which of the plugin's `views` are open after it.
+ */
 export async function probeCommand(arg) {
     await closeOverlays();
+    await restoreNotes(arg.notes);
+    await navigator.clipboard.writeText('https://example.org/page').catch(() => {});
     const note = app.vault.getAbstractFileByPath(arg.note);
     const leaf = app.workspace.getLeaf(false);
     await leaf.openFile(note, { state: { mode: 'source' }, active: true });
     app.workspace.setActiveLeaf(leaf, { focus: true });
     const editor = app.workspace.activeEditor && app.workspace.activeEditor.editor;
-    if (editor) editor.setCursor({ line: arg.line, ch: 0 });
+    if (editor) editor.setCursor(arg.cursor);
     const errors = catchErrors();
     let threw = null;
     try {
-        const r = app.commands.executeCommandById(arg.command);
+        const icon = [...document.querySelectorAll('.side-dock-ribbon-action')].find(e => e.getAttribute('aria-label') === arg.ribbon);
+        const r = arg.ribbon === undefined ? app.commands.executeCommandById(arg.command) : icon && icon.click();
         // A command may return a promise that waits for a person (a modal); five seconds is enough to see it fail.
         if (r && typeof r.then === 'function') await Promise.race([r, new Promise(res => setTimeout(res, 5000))]);
     } catch (e) {
         threw = String(e).slice(0, 200);
     }
     await new Promise(r => setTimeout(r, 500));
-    const out = { threw, errors: errors.stop() };
+    const out = { threw, errors: errors.stop(), views: openViews(arg.views) };
     await closeOverlays();
     return out;
 }
@@ -205,7 +234,10 @@ export async function probeSettings(arg) {
     return out;
 }
 
-/** Each view type in `arg.views` opened in a new tab: whether it threw, which errors it raised, and whether it drew anything. */
+/**
+ * Each view type in `arg.views` opened in a new tab without a state: whether it threw, which errors it raised, and
+ * whether it drew anything. A plugin that opens its view with a state may well fail here.
+ */
 export async function probeViews(arg) {
     const out = {};
     for (const type of arg.views) {
@@ -216,7 +248,7 @@ export async function probeViews(arg) {
             const leaf = app.workspace.getLeaf('tab');
             await leaf.setViewState({ type, active: true });
             await new Promise(r => setTimeout(r, 300));
-            drew = !!(leaf.view && leaf.view.containerEl && leaf.view.containerEl.textContent.trim().length + leaf.view.containerEl.querySelectorAll('*').length > 2);
+            drew = drewSomething(leaf.view);
             leaf.detach();
         } catch (e) {
             threw = String(e).slice(0, 200);

@@ -4,7 +4,7 @@
 // and code blocks drawing something.
 //
 //   node compat/run.ts [--set dev|heldout|all] [--only <id,…>] [--cache <dir>] [--update-lock] [--add-heldout <n>]
-//                      [--update-baseline] [--check]
+//                      [--update-baseline] [--check] [--jobs <n>]
 //
 // The sets are plugins.lock.json's (see plugins.ts). --update-lock re-pins every locked plugin to its current release;
 // --add-heldout adds the next n most-downloaded plugins to the held-out set. --check fails on any check that passed in
@@ -34,6 +34,7 @@ const { values: opts } = parseArgs({
         'update-baseline': { type: 'boolean', default: false },
         check: { type: 'boolean', default: false },
         port: { type: 'string', default: '5191' },
+        jobs: { type: 'string', default: '3' },
     },
 });
 
@@ -71,6 +72,12 @@ INPUT[toggle:done]
 Last line.
 `;
 
+/** The vault every plugin gets: a note with one of each thing, a note it links to, and a home page. */
+const NOTES: VaultFiles = { 'fixture.md': FIXTURE, 'Other.md': '# Other\n\nBack to [[fixture]].\n', 'Home.md': '# Home\n' };
+
+/** Where the cursor is when a command runs: in the word of the fixture's task. */
+const CURSOR = { line: FIXTURE.split('\n').indexOf('- [ ] a task'), ch: '- [ ] a ta'.length };
+
 /** Commands run per plugin, at most: past this, a plugin's commands are mostly variants of the same few. */
 const MAX_COMMANDS = 40;
 
@@ -93,7 +100,7 @@ function vault(notes: VaultFiles, plugins: CachedPlugin[]): VaultFiles {
 // ---------------------------------------------------------------------------------------------------------------------
 // Running probes
 
-const helpers = ['closeOverlays', 'catchErrors'];
+const helpers = ['closeOverlays', 'catchErrors', 'restoreNotes', 'openViews', 'drewSomething'];
 const probeSource = readFileSync(join(here, 'probes.js'), 'utf8');
 
 /** A function's source from probes.js, by name. Requires: it is declared there as `[export] [async] function name(`. */
@@ -128,9 +135,14 @@ interface Outcome {
     errors: string[];
 }
 
+/** What a command or a ribbon icon did, and the plugin's views open after it, each with whether it drew anything. */
+type CommandOutcome = Outcome & { views?: Record<string, boolean> };
+
 interface PluginAnswers {
-    load: { loaded: boolean; commands: string[]; ribbon: string[]; settingTab: boolean; views: string[] };
-    behave: { commands: Record<string, Outcome>; settings: (Outcome & { items: number }) | null } | ProbeFailed;
+    load: { loaded: boolean; commands: string[]; ribbon: string[]; settingTab: boolean; views: string[]; openViews: Record<string, boolean> };
+    /** By command id, and `ribbon <label>` for a ribbon icon. */
+    behave: { commands: Record<string, CommandOutcome>; settings: (Outcome & { items: number }) | null };
+    /** The views no command, ribbon icon or load opened, opened without a state. */
     views: Record<string, Outcome & { drew: boolean }> | ProbeFailed;
     render: Record<string, { blocks?: Record<string, 'drew' | 'empty' | 'not called'>; threw?: string; errors: string[] }> | ProbeFailed;
     errors: string[];
@@ -168,24 +180,26 @@ async function answerApi(
 }
 
 async function answerPlugin(world: World, plugin: CachedPlugin, base: Base): Promise<PluginAnswers> {
-    const notes: VaultFiles = { 'fixture.md': FIXTURE, 'Other.md': '# Other\n\nBack to [[fixture]].\n' };
-    const session: Session = await world.open(vault(notes, [plugin]));
+    const session: Session = await world.open(vault(NOTES, [plugin]));
     try {
         const load = (await run(session, 'probeLoad', { id: plugin.id, baseRibbon: base.ribbon, baseViews: base.views }, 30_000)) as PluginAnswers['load'];
         const loadErrors = session.errors.slice();
         const render = (await run(session, 'probeRender', { paths: ['fixture.md'] }, 60_000)) as PluginAnswers['render'];
         const ids = await run(session, 'probeCommands', { id: plugin.id }, 10_000);
-        const commands: Record<string, Outcome> = {};
-        for (const command of Array.isArray(ids) ? (ids as string[]).slice(0, MAX_COMMANDS) : []) {
-            const r = await run(session, 'probeCommand', { command, note: 'fixture.md', line: 2 }, 20_000);
-            commands[command] = probeFailed(r) ? { threw: r.probeFailed, errors: [] } : (r as Outcome);
-        }
+        const commands: Record<string, CommandOutcome> = {};
+        const act = async (name: string, action: { command: string } | { ribbon: string }) => {
+            const r = await run(session, 'probeCommand', { ...action, notes: NOTES, note: 'fixture.md', cursor: CURSOR, views: load.views ?? [] }, 20_000);
+            commands[name] = probeFailed(r) ? { threw: r.probeFailed, errors: [] } : (r as CommandOutcome);
+        };
+        for (const command of Array.isArray(ids) ? (ids as string[]).slice(0, MAX_COMMANDS) : []) await act(command, { command });
+        for (const ribbon of load.ribbon ?? []) await act(`ribbon ${ribbon}`, { ribbon });
         const settings = await run(session, 'probeSettings', { id: plugin.id }, 20_000);
         const behave: PluginAnswers['behave'] = {
             commands,
             settings: probeFailed(settings) ? { threw: settings.probeFailed, errors: [], items: 0 } : (settings as (Outcome & { items: number }) | null),
         };
-        const views = (await run(session, 'probeViews', { views: load.views ?? [] }, 60_000)) as PluginAnswers['views'];
+        const opened = openedViews(load, commands);
+        const views = (await run(session, 'probeViews', { views: (load.views ?? []).filter(v => !(v in opened)) }, 60_000)) as PluginAnswers['views'];
         return { load, behave, views, render, errors: loadErrors.slice(0, 20), offline: [...session.offline].toSorted() };
     } finally {
         await session.close();
@@ -195,6 +209,14 @@ async function answerPlugin(world: World, plugin: CachedPlugin, base: Base): Pro
 // ---------------------------------------------------------------------------------------------------------------------
 // Judging
 
+/** The plugin's views that its load, a command or a ribbon icon opened, each with whether it drew anything. */
+function openedViews(load: PluginAnswers['load'], commands: Record<string, CommandOutcome>): Record<string, boolean> {
+    const out: Record<string, boolean> = {};
+    for (const views of [load.openViews ?? {}, ...Object.values(commands).map(c => c.views ?? {})])
+        for (const [type, drew] of Object.entries(views)) out[type] = (out[type] ?? false) || drew;
+    return out;
+}
+
 type Ladder = 'fails to load' | 'loads' | 'registers' | 'runs' | 'renders';
 const LADDER: Ladder[] = ['fails to load', 'loads', 'registers', 'runs', 'renders'];
 
@@ -202,8 +224,9 @@ const failed = (o: Outcome | undefined): string => (o ? (o.threw ?? o.errors[0] 
 
 /**
  * The highest step a plugin reaches: it loads without errors; it registers what its code declares and finds every
- * name it uses; its commands, settings and views run without errors and its views draw something; the fixture renders
- * without errors, and each of the plugin's code blocks in it is drawn.
+ * name it uses; its commands, ribbon icons and settings run without errors and the views they open draw something; the
+ * fixture renders without errors, and each of the plugin's code blocks in it is drawn. A view that nothing opened is
+ * opened without a state; what it says then is noted, not judged.
  */
 function judgePlugin(use: PluginUse, a: PluginAnswers, exports: Set<string>): { ladder: Ladder; notes: string[] } {
     const notes: string[] = a.offline?.length ? [`offline: tried ${a.offline.join(', ')}`] : [];
@@ -217,43 +240,20 @@ function judgePlugin(use: PluginUse, a: PluginAnswers, exports: Set<string>): { 
         d.commands && !a.load.commands.length && 'commands',
         d.settingTab && !a.load.settingTab && 'settings tab',
         d.views && !a.load.views.length && 'views',
-        d.ribbon && !a.load.ribbon.length && 'ribbon icons',
     ].filter(Boolean);
     if (missingNames.length || missingKinds.length) {
         if (missingNames.length) notes.push(`uses names the module lacks: ${missingNames.join(', ')}`);
         if (missingKinds.length) notes.push(`its code declares, nothing registered: ${missingKinds.join(', ')}`);
         return { ladder: 'loads', notes };
     }
-    let runs = true;
-    if (probeFailed(a.behave)) {
-        runs = false;
-        notes.push(`behave: ${a.behave.probeFailed}`);
-    } else {
-        for (const [cmd, o] of Object.entries(a.behave.commands)) {
-            const f = failed(o);
-            if (f) {
-                runs = false;
-                notes.push(`command ${cmd}: ${f}`);
-            }
-        }
-        const sf = a.behave.settings ? failed(a.behave.settings) : '';
-        if (sf) {
-            runs = false;
-            notes.push(`settings: ${sf}`);
-        }
-    }
-    if (probeFailed(a.views)) {
-        runs = false;
-        notes.push(`views: ${a.views.probeFailed}`);
-    } else {
-        for (const [type, o] of Object.entries(a.views)) {
-            const f = failed(o) || (o.drew ? '' : 'drew nothing');
-            if (f) {
-                runs = false;
-                notes.push(`view ${type}: ${f}`);
-            }
-        }
-    }
+    const problems: string[] = [];
+    for (const [cmd, o] of Object.entries(a.behave.commands)) if (failed(o)) problems.push(`command ${cmd}: ${failed(o)}`);
+    if (a.behave.settings && failed(a.behave.settings)) problems.push(`settings: ${failed(a.behave.settings)}`);
+    for (const [type, drew] of Object.entries(openedViews(a.load, a.behave.commands))) if (!drew) problems.push(`view ${type}: drew nothing`);
+    notes.push(...problems);
+    if (probeFailed(a.views)) notes.push(`views without a state: ${a.views.probeFailed}`);
+    else for (const [type, o] of Object.entries(a.views)) if (failed(o)) notes.push(`view ${type} without a state: ${failed(o)}`);
+    const runs = problems.length === 0;
     if (!runs) return { ladder: 'registers', notes };
     const r = probeFailed(a.render) ? { threw: a.render.probeFailed, errors: [] } : a.render['fixture.md'];
     const undrawn = Object.entries(r?.blocks ?? {}).filter(([, state]) => state !== 'drew');
@@ -337,12 +337,20 @@ async function main(): Promise<void> {
         report.core['api'] = judgeApi(api, dts);
         report.core['uses'] = judgeUses(uses, api);
         const exports = new Set(Object.keys(api.exports));
-        for (const p of plugins) {
+        const judge = async (p: CachedPlugin) => {
             console.log(`engine: ${p.id}`);
             const a = await answerPlugin(world, p, base);
             await writeFile(join(reportDir, 'plugins', `${p.id}.json`), JSON.stringify(a, null, 1));
-            report.plugins[p.id] = { rank: p.rank, ...judgePlugin(uses.get(p.id) ?? pluginUse('', documented), a, exports) };
-        }
+            const ran = Object.values(a.behave.commands);
+            const commands = { ran: ran.length, failed: ran.filter(o => failed(o)).length };
+            report.plugins[p.id] = { rank: p.rank, commands, ...judgePlugin(uses.get(p.id) ?? pluginUse('', documented), a, exports) };
+        };
+        // Each plugin has a page of its own, so several are judged at once; the waits in a probe take most of its time.
+        const queue = plugins.slice();
+        const worker = async () => {
+            for (let p = queue.shift(); p; p = queue.shift()) await judge(p);
+        };
+        await Promise.all(Array.from({ length: Number(opts.jobs) }, worker));
     } finally {
         await world.dispose();
         stop();
@@ -367,7 +375,7 @@ async function main(): Promise<void> {
 /** Every check that passes, by key; plugins by each ladder step they reach. */
 interface Report {
     core: Record<string, LayerResult>;
-    plugins: Record<string, { rank: number; ladder: Ladder; notes: string[] }>;
+    plugins: Record<string, { rank: number; commands: { ran: number; failed: number }; ladder: Ladder; notes: string[] }>;
 }
 
 /** What passes: per core layer, each passing check's key; per plugin, each ladder step it reaches. */
@@ -399,8 +407,11 @@ function regressions(baseline: Passing, now: Passing): string[] {
 function markdownReport(report: Report): string {
     const lines = ['# Compatibility report', '', '| Layer | Pass | Fail | Total |', '| --- | ---: | ---: | ---: |'];
     for (const [name, l] of Object.entries(report.core)) lines.push(`| ${name} | ${l.passed.length} | ${Object.keys(l.failed).length} | ${l.total} |`);
-    lines.push('', '| Rank | Plugin | Ladder |', '| ---: | --- | --- |');
-    for (const [id, p] of Object.entries(report.plugins).toSorted((a, b) => a[1].rank - b[1].rank)) lines.push(`| ${p.rank} | ${id} | ${p.ladder} |`);
+    lines.push('', '| Rank | Plugin | Ladder | Commands |', '| ---: | --- | --- | ---: |');
+    const works = (c: { ran: number; failed: number }) => `${c.ran - c.failed} of ${c.ran}`;
+    for (const [id, p] of Object.entries(report.plugins).toSorted((a, b) => a[1].rank - b[1].rank)) lines.push(`| ${p.rank} | ${id} | ${p.ladder} | ${works(p.commands)} |`);
+    const all = Object.values(report.plugins).map(p => p.commands);
+    lines.push('', `Commands and ribbon icons that work: ${works({ ran: all.reduce((n, c) => n + c.ran, 0), failed: all.reduce((n, c) => n + c.failed, 0) })}`);
     const counts = LADDER.map(step => `${step}: ${Object.values(report.plugins).filter(p => LADDER.indexOf(p.ladder) >= LADDER.indexOf(step)).length}`);
     lines.push('', `At least: ${counts.slice(1).join(' · ')} (of ${Object.keys(report.plugins).length})`);
     lines.push('', '## Failures');
