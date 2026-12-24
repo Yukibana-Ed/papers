@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <meta
+            http-equiv="Content-Security-Policy"
+            content="default-src 'self'; script-src 'self' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline' blob: https:; img-src * data: blob:; media-src * data: blob:; font-src * data: blob:; connect-src * ws: wss: data: blob:; worker-src 'self' blob:; frame-src https: blob:; object-src 'none'; base-uri 'none'; form-action 'none'"
+        />
+        <title>Vault</title>
+        <script type="module" src="/src/main.ts"></script>
+    </head>
+    <body>
+        <header class="bar">
+            <span class="name">Vault</span>
+            <button id="open-folder" title="Open folder · imports a vault folder">Open folder</button>
+            <button id="install" title="Install plugin · from a folder with manifest.json and main.js">Install plugin</button>
+            <button id="commands" aria-label="Commands">Commands</button>
+            <button id="settings" aria-label="Settings">Settings</button>
+        </header>
+        <main id="app"></main>
+    </body>
+</html>

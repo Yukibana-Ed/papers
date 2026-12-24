@@ -1,0 +1,36 @@
+{
+  "$schema": "../../node_modules/oxlint/configuration_schema.json",
+  "extends": ["../../oxlint.strict.json"],
+  "rules": {
+    /* Obsidian's API extends built-in prototypes (Element.prototype.createDiv and others); the engine installs them. */
+    "no-extend-native": "off",
+    /* Obsidian's own member names: Component._loaded/_children, Events._, Setting.then, and the marker dom.ts leaves on window. */
+    "no-underscore-dangle": "off",
+    "unicorn/no-thenable": "off",
+    /* Classes plugins extend or test with instanceof, some empty or static-only, as Obsidian declares them. */
+    "typescript/no-extraneous-class": "off"
+  },
+  "overrides": [
+    {
+      /* They install Obsidian's additions on built-in prototypes and globals, which no type describes. */
+      "files": ["src/dom.ts", "src/legacy.ts"],
+      "rules": { "typescript/no-unsafe-type-assertion": "off" }
+    },
+    {
+      /* Tests and the compat runner read the page's globals and plugins' objects into the shapes they then check. */
+      "files": ["tests/**", "browser/**", "compat/**"],
+      "rules": { "typescript/no-unsafe-type-assertion": "off" }
+    },
+    {
+      /* Probes run inside both Obsidian and the engine on objects neither world types: plain JavaScript by design. */
+      "files": ["compat/probes.js"],
+      "rules": {
+        "typescript/no-unsafe-member-access": "off",
+        "typescript/no-unsafe-call": "off",
+        "typescript/no-unsafe-return": "off",
+        "typescript/no-unsafe-argument": "off"
+      }
+    }
+  ],
+  "ignorePatterns": ["node_modules/**"]
+}
