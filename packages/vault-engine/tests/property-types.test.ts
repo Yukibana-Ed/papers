@@ -42,9 +42,11 @@ describe('the type of a property', () => {
         const app = await start({ 'a.md': 'x' });
         const heard: unknown[] = [];
         app.metadataTypeManager.on('changed', (name: unknown) => heard.push(name));
+        const saved = Promise.all([app.metadataTypeManager.setType('Due', 'text'), app.metadataTypeManager.setType('Rating', 'number')]);
         await app.metadataTypeManager.setType('Due', 'date');
-        expect(JSON.parse(await app.vault.adapter.read('.obsidian/types.json'))).toEqual({ types: { Due: 'date' } });
-        expect(heard).toEqual(['Due']);
+        expect(JSON.parse(await app.vault.adapter.read('.obsidian/types.json'))).toEqual({ types: { Due: 'date', Rating: 'number' } });
+        await saved;
+        expect(heard).toEqual(['Due', 'Rating', 'Due']);
         expect(app.metadataTypeManager.getAssignedWidget('due')).toBe('date');
     });
 });

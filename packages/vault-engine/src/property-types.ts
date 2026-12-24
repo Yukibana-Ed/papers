@@ -55,10 +55,22 @@ export class MetadataTypeManager extends Events {
     /** The widget of each type, by type name. */
     registeredTypeWidgets: Record<string, PropertyWidget> = propertyWidgets();
     private readonly app: App;
+    /** What getAllProperties gives, until a note or type changes. */
+    private all: Record<string, PropertyInfo> | null = null;
+    /** Done when types.json has every type set so far. */
+    private saved: Promise<void> = Promise.resolve();
+    /** Whether a write that has not started will hold the types set now. */
+    private saving = false;
 
     constructor(app: App) {
         super();
         this.app = app;
+        const forget = () => {
+            this.all = null;
+        };
+        app.metadataCache.on('changed', forget);
+        app.metadataCache.on('deleted', forget);
+        app.metadataCache.on('initialized', forget);
     }
 
     private get path(): string {
@@ -68,6 +80,7 @@ export class MetadataTypeManager extends Events {
     /** Reads types.json. */
     async load(): Promise<void> {
         const { adapter } = this.app.vault;
+        this.all = null;
         this.types = parseTypes((await adapter.exists(this.path)) ? await adapter.read(this.path) : null);
     }
 
@@ -102,6 +115,10 @@ export class MetadataTypeManager extends Events {
 
     /** Every property used in the vault's front matter, by lowercased name, with its type and how many notes use it. */
     getAllProperties(): Record<string, PropertyInfo> {
+        return (this.all ??= this.readAll());
+    }
+
+    private readAll(): Record<string, PropertyInfo> {
         const out: Record<string, PropertyInfo> = {};
         for (const file of this.app.vault.getMarkdownFiles()) {
             const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
@@ -123,9 +140,20 @@ export class MetadataTypeManager extends Events {
     }
 
     /** Sets the type of property `name` for the whole vault; done when types.json has it. */
-    async setType(name: string, type: string): Promise<void> {
+    setType(name: string, type: string): Promise<void> {
         this.types[name.toLowerCase()] = { name, type };
+        this.all = null;
         this.trigger('changed', name);
+        if (!this.saving) {
+            this.saving = true;
+            const save = () => this.save();
+            this.saved = this.saved.then(save, save);
+        }
+        return this.saved;
+    }
+
+    private async save(): Promise<void> {
+        this.saving = false;
         const types = Object.fromEntries(Object.values(this.types).map(info => [info.name, info.type]));
         await this.app.vault.adapter.write(this.path, JSON.stringify({ types }, null, 2));
     }

@@ -152,6 +152,25 @@ test('adds properties by name, value and Enter, and names other notes use are su
     expect(await text(page)).toBe('---\nstatus: closed\nmy key: "5"\n---\n> Body\n');
 });
 
+test('adds a property to a long note from its end, and leaves none behind in the next note', async ({ page }) => {
+    await open(page, `${'line\n\n'.repeat(400)}end`);
+    await cursorAt(page, 'end');
+    await page.evaluate(() => {
+        const { cmView } = (window as unknown as { app: { workspace: { activeLeaf: { view: { cmView: { scrollDOM: HTMLElement } } } } } }).app.workspace.activeLeaf.view;
+        cmView.scrollDOM.scrollTop = cmView.scrollDOM.scrollHeight;
+    });
+    await expect(page.locator('.cm-line', { hasText: 'end' })).toBeInViewport();
+    await run(page, 'markdown:add-metadata-property');
+    await expect.poll(() => focused(page)).toBe(' name');
+    await expect(page.locator('.metadata-container')).toBeInViewport();
+    await page.evaluate(async () => {
+        const { app } = window as unknown as Globals;
+        await app.workspace.getLeaf(false).openFile(app.vault.getAbstractFileByPath('Other.md'));
+    });
+    await expect(page.locator('.cm-line', { hasText: 'The other note.' })).toBeVisible();
+    await expect(page.locator('.metadata-container')).toHaveCount(0);
+});
+
 test('three dashes at the start of a note add a property', async ({ page }) => {
     await open(page, '');
     await page.keyboard.type('---');
@@ -367,4 +386,31 @@ test('a plugin finds the properties, merges a template’s, and hears of a type 
     expect(found.inList).toBe(true);
     await page.keyboard.type('Two');
     expect(await text(page)).toBe(NOTE.replace('One', 'Two').replace('  - b\n', '  - b\n  - c\n').replace('1977\n', '1977\nfresh: 1\n'));
+});
+
+test('undoing keeps the keyboard at the property, or next to one that is gone', async ({ page }) => {
+    await open(page, NOTE);
+    await value(page, 'year').locator('input').click();
+    expect(await press(page, 'Escape ArrowLeft Control+a')).toBe('year name');
+    await page.keyboard.type('built');
+    expect(await press(page, 'Enter Escape')).toBe('built row');
+    expect(await press(page, 'Control+z')).toBe('year row');
+    expect(await row(page, 'year').locator('input').first().inputValue()).toBe('year');
+    expect(await press(page, 'Control+;')).toBe(' name');
+    await page.keyboard.type('fresh');
+    expect(await press(page, 'Enter Escape')).toBe('fresh row');
+    expect(await press(page, 'Control+z')).toBe('year row');
+    expect(await text(page)).toBe(NOTE);
+    expect(await press(page, 'Tab')).toBe('add');
+    expect(await press(page, 'Shift+Tab')).toBe('year row');
+    expect(await press(page, 'Tab Tab')).toBe('note');
+});
+
+test('undoing the only property gives the keyboard to the text', async ({ page }) => {
+    await open(page, 'Body\n');
+    await page.keyboard.press('Control+;');
+    await page.keyboard.type('fresh');
+    expect(await press(page, 'Enter Escape Tab')).toBe('add');
+    expect(await press(page, 'Control+z')).toBe('note');
+    expect(await text(page)).toBe('Body\n');
 });

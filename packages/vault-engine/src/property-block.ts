@@ -30,7 +30,8 @@ export const frontMatterField = StateField.define<FrontMatterState>({
         const wasDrawn = value.text !== '' && isDrawn(tr.startState);
         const typing = value.typed || tr.isUserEvent('input') || tr.isUserEvent('delete');
         const typed = text !== '' && !wasDrawn && typing && !tr.annotation(mirrored) && tr.state.field(revealedField).focused && tr.newSelection.main.from <= text.length;
-        let { empty } = value;
+        // Once a note has properties they show for themselves.
+        let empty = value.empty && text === '';
         for (const e of tr.effects) if (e.is(showEmpty)) empty = e.value;
         return next === value && typed === value.typed && empty === value.empty ? value : { ...next, typed, empty };
     },
@@ -48,7 +49,10 @@ function isDrawn(state: EditorState): boolean {
 }
 
 /** Forgets the properties of the note that was in `view`, and shows those of the one that is. */
-export const resetProperties = (view: EditorView): void => editors.get(view)?.properties.reset();
+export function resetProperties(view: EditorView): void {
+    editors.get(view)?.properties.reset();
+    if (view.state.field(frontMatterField).empty) view.dispatch({ effects: showEmpty.of(false) });
+}
 
 /** Where the text after a front matter that does not show starts; 0 when there is none. */
 function bodyStart(state: EditorState): number {
@@ -112,8 +116,10 @@ export function addProperty(view: EditorView): void {
     const { text } = state.field(frontMatterField);
     if (isDrawn(state) && state.field(editorInfoField).app.vault.getConfig('propertiesInDocument') !== 'hidden') {
         const properties = metadataEditorOf(view);
-        view.dispatch({ effects: [showEmpty.of(true), EditorView.scrollIntoView(0)] });
-        properties.addProperty();
+        // The top of a long note is on the page only once it is scrolled to.
+        view.dispatch({ effects: [...(text ? [] : [showEmpty.of(true)]), EditorView.scrollIntoView(0)] });
+        if (properties.containerEl.isConnected) properties.addProperty();
+        else view.requestMeasure({ read: () => null, write: () => properties.addProperty() });
         return;
     }
     const at = text ? text.lastIndexOf('\n') : 4;

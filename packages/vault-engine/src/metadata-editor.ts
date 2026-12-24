@@ -89,10 +89,11 @@ class PropertyRow {
         const fits = expected.validate(entry.value);
         const widget = this.keeps(entry.value) ?? (fits ? expected : inferred);
         const same = !force && this.field?.type === widget.type && sameValue(entry.value, this.entry.value);
+        // A name being typed stays, unless the note names the property otherwise now.
+        if (entry.key !== this.entry.key || document.activeElement !== this.keyInputEl) this.keyInputEl.value = entry.key;
         this.entry = { key: entry.key, value: entry.value, type: widget.type };
         this.containerEl.setAttribute('data-property-key', entry.key);
         this.containerEl.setAttribute('data-property-type', widget.type);
-        if (document.activeElement !== this.keyInputEl) this.keyInputEl.value = entry.key;
         this.warningEl.empty();
         if (!fits) {
             setIcon(this.warningEl, 'lucide-alert-triangle');
@@ -253,19 +254,37 @@ export class MetadataEditor {
         this.containerEl.detach();
     }
 
-    /** Shows what the note says now. A note whose front matter is not a list of properties shows none. */
+    /**
+     * Shows what the note says now, and leaves the keyboard where it is, or next to it if its property is gone. A note whose
+     * front matter is not a list of properties shows none.
+     */
     update(): void {
         const properties = propertiesOf(frontMatterOf(this.cm.state.doc)) ?? [];
         const before = this.rendered;
-        this.rendered = properties.map(({ key, value }) => {
+        const { activeElement } = document;
+        const focused = this.rows.findIndex(row => row.isFocused);
+        const inside = this.containerEl.contains(activeElement);
+        const keys = new Set(properties.map(({ key }) => key));
+        /** The row at `i` if its property has another name now, as after undoing a new name. */
+        const renamed = (i: number) => {
+            const row = before.length === properties.length ? before[i] : undefined;
+            return row && !keys.has(row.entry.key) ? row : undefined;
+        };
+        const rows = properties.map(({ key }, i) => before.find(r => r.entry.key === key) ?? renamed(i));
+        this.rendered = properties.map(({ key, value }, i) => {
             const entry = { key, value, type: '' };
-            const row = before.find(r => r.entry.key === key);
+            const row = rows[i];
             if (!row) return new PropertyRow(this, entry);
             row.renderProperty(entry);
             return row;
         });
         for (const row of before) if (!this.rendered.includes(row)) row.detach();
         this.arrange();
+        // With no property left there is nothing to have the keyboard here, the button included.
+        if (inside && this.isEmpty) queueMicrotask(() => this.focusText());
+        if (focused < 0 || document.activeElement !== document.body) return;
+        if (activeElement instanceof HTMLElement && activeElement.isConnected) activeElement.focus();
+        else this.recoverFocus(focused);
     }
 
     /** Shows the note that is in the editor now, which is another than before. */
@@ -354,8 +373,16 @@ export class MetadataEditor {
         this.pending?.detach();
         this.pending = null;
         this.arrange();
+        this.recoverFocus(this.rendered.length);
+    }
+
+    /** Gives the keyboard to the property at `at`, the last one or the text, if what had it is gone and nothing else takes it. */
+    private recoverFocus(at: number): void {
         queueMicrotask(() => {
-            if (document.activeElement === document.body && !this.focusLast()) this.focusText();
+            if (document.activeElement !== document.body) return;
+            const row = this.rows[Math.min(at, this.rows.length - 1)];
+            if (row) row.focusProperty();
+            else this.focusText();
         });
     }
 
@@ -492,7 +519,7 @@ export class MetadataEditor {
             this.focusText();
             return true;
         }
-        if (!row) return this.handleButtonKey(key);
+        if (!row) return this.handleButtonKey(key, evt.shiftKey);
         const at = rows.indexOf(row);
         if (evt.target !== row.containerEl) {
             if (key === 'escape') row.focusProperty();
@@ -527,10 +554,11 @@ export class MetadataEditor {
         return true;
     }
 
-    private handleButtonKey(key: string): boolean {
+    private handleButtonKey(key: string, shift: boolean): boolean {
+        const textShown = this.cm.contentDOM.isShown();
         if (key === 'enter' || key === ' ') this.addProperty();
-        else if (key === 'arrowup') this.focusLast();
-        else if (key === 'arrowdown' || key === 'escape') this.focusText();
+        else if (key === 'arrowup' || (key === 'tab' && shift)) this.focusLast();
+        else if (textShown && (key === 'arrowdown' || key === 'escape' || key === 'tab')) this.focusText();
         else return false;
         return true;
     }
