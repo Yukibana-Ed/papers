@@ -45,13 +45,21 @@ export abstract class View extends Component {
         return Promise.resolve();
     }
 
-    /** Unloads the view after onClose. */
+    /** Whether close was called: what was still loading then is not to be shown. */
+    protected closed = false;
+
+    /**
+     * Starts onClose and unloads the view while that finishes: views of plugins still have in `onunload` what their
+     * `onClose` lets go of in the end (Excalidraw, Kanban). Resolves when onClose has finished.
+     */
     async close(): Promise<void> {
         if (!this._loaded) return;
+        this.closed = true;
+        const closing = this.onClose();
         try {
-            await this.onClose();
-        } finally {
             this.unload();
+        } finally {
+            await closing;
         }
     }
 
@@ -249,9 +257,12 @@ export abstract class TextFileView extends EditableFileView {
         this.setViewData(text, false);
     }
 
+    /** Reads the file and shows it, unless the view was closed or given another file meanwhile. */
     override async onLoadFile(file: TFile): Promise<void> {
-        this.data = await this.app.vault.read(file);
-        this.setViewData(this.data, true);
+        const data = await this.app.vault.read(file);
+        if (this.closed || this.file !== file) return;
+        this.data = data;
+        this.setViewData(data, true);
     }
 
     override async onUnloadFile(_file: TFile): Promise<void> {

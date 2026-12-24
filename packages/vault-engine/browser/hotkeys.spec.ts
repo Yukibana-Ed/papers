@@ -191,3 +191,21 @@ test('Settings → Hotkeys records a hotkey for this vault (hotkeys.json) and on
     await page.keyboard.press('Alt+m');
     expect(await ran(page)).toEqual(['say', 'say']);
 });
+
+test('checklist commands: toggle ticks every selected line, cycle goes through text, list item and task', async ({ page }) => {
+    await start(page, { 'Note.md': 'a\n- b\n  1. [ ] c\n' });
+    const run = (id: string) =>
+        page.evaluate(command => (window as unknown as { app: { commands: { executeCommandById(id: string): boolean } } }).app.commands.executeCommandById(command), id);
+    const selectLines = (from: number, to: number) =>
+        page.evaluate(([a, b]) => (window as unknown as Globals).app.workspace.activeLeaf.view.editor.setSelection({ line: a, ch: 0 }, { line: b, ch: 0 }), [from, to] as const);
+    await selectLines(0, 2);
+    await run('editor:toggle-checklist-status');
+    expect(await text(page)).toBe('- [ ] a\n- [ ] b\n  1. [x] c\n');
+    await selectLines(1, 1);
+    const seen: string[] = [];
+    for (let i = 0; i < 3; i++) {
+        await run('editor:cycle-list-checklist');
+        seen.push((await text(page)).split('\n')[1] ?? '');
+    }
+    expect(seen).toEqual(['b', '- b', '- [ ] b']);
+});

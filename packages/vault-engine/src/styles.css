@@ -665,6 +665,9 @@ a.tag {
 .modal-bg {
     position: absolute;
     inset: 0;
+}
+
+.modal-container.mod-dim > .modal-bg {
     background: rgba(0, 0, 0, 0.35);
 }
 
@@ -811,6 +814,19 @@ a.tag {
 .setting-item-heading {
     border-top: 0;
     font-weight: 600;
+}
+
+.setting-item.is-navigable {
+    cursor: pointer;
+}
+
+.setting-item.is-navigable:hover .setting-item-name {
+    color: var(--text-accent);
+}
+
+.setting-item-chevron {
+    display: flex;
+    color: var(--text-muted);
 }
 
 .setting-item-info {
@@ -1294,4 +1310,139 @@ button.mod-warning {
 
 .modal:focus {
     outline: none;
+}
+
+/* Canvases */
+
+.canvas-view {
+    --canvas-color-1: var(--color-red);
+    --canvas-color-2: var(--color-orange);
+    --canvas-color-3: var(--color-yellow);
+    --canvas-color-4: var(--color-green);
+    --canvas-color-5: var(--color-cyan);
+    --canvas-color-6: var(--color-purple);
+
+    position: relative;
+    overflow: hidden;
+}
+
+.canvas-wrapper {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    background: var(--background-primary);
+    cursor: grab;
+    touch-action: none;
+}
+
+.canvas {
+    position: absolute;
+    transform-origin: 0 0;
+}
+
+.canvas-edges {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: visible;
+}
+
+.canvas-display-path {
+    fill: none;
+    stroke: var(--canvas-color, var(--text-faint));
+    stroke-width: 2px;
+}
+
+.canvas-path-end {
+    fill: var(--canvas-color, var(--text-faint));
+}
+
+.canvas-path-label {
+    position: absolute;
+    z-index: 1;
+    padding: 2px 6px;
+    background: var(--background-primary);
+    transform: translate(-50%, -50%);
+    white-space: nowrap;
+}
+
+.canvas-node {
+    position: absolute;
+}
+
+.canvas-view .canvas-node-container {
+    height: 100%;
+    overflow: hidden;
+    background: var(--background-primary);
+    border: 1px solid var(--canvas-color, var(--background-modifier-border));
+    border-radius: var(--radius-m);
+}
+
+.canvas-view .canvas-node.is-editing .canvas-node-container {
+    border-color: var(--text-normal);
+}
+
+.canvas-view .canvas-node-group .canvas-node-container {
+    overflow: visible;
+    background: color-mix(in srgb, var(--canvas-color, var(--text-faint)) 6%, transparent);
+}
+
+.canvas-node-content {
+    height: 100%;
+}
+
+.canvas-node-content > img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.canvas-node-content > .markdown-embed {
+    height: 100%;
+    padding: 0 16px;
+    overflow: auto;
+    border: 0;
+}
+
+.canvas-node-content :is(.markdown-preview-view, .cm-content) {
+    padding: 12px 0;
+}
+
+.canvas-node-content .markdown-preview-view > div:first-child > :first-child {
+    margin-top: 0;
+}
+
+.canvas-node-content > :is(.canvas-link, .file-embed) {
+    padding: 16px;
+    overflow-wrap: anywhere;
+}
+
+.canvas-node-content-blocker {
+    position: absolute;
+    inset: 0;
+}
+
+.canvas-node.is-editing > .canvas-node-content-blocker {
+    display: none;
+}
+
+.canvas-node-label,
+.canvas-group-label {
+    position: absolute;
+    bottom: 100%;
+    max-width: 100%;
+    padding: 2px 0;
+    overflow: hidden;
+    color: var(--text-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.canvas-error {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--text-muted);
+    background: var(--background-primary);
 }

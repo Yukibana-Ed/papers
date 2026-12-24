@@ -7,6 +7,7 @@ import type { App } from './app.ts';
 import { Editor, type MarkdownFileInfo } from './editor.ts';
 import { Events } from './events.ts';
 import { setIcon, setTooltip } from './icons.ts';
+import { RecentFileTracker, type RecentFileOptions } from './recent-files.ts';
 import { Menu } from './ui.ts';
 import { debounce, isRecord, parseLinktext, resolveRelative, type Debouncer } from './util.ts';
 import { TFile, type TAbstractFile } from './vault.ts';
@@ -353,12 +354,18 @@ export class WorkspaceLeaf extends WorkspaceItem {
         return view;
     }
 
+    private swaps = 0;
+
+    /** Closes the leaf's view and opens `view` in its place. When called again meanwhile, the last call's view stays. */
     private async swapView(view: View): Promise<void> {
+        const swap = ++this.swaps;
         const old = this.view;
         if (old !== view) {
             await old.close();
             old.containerEl.detach();
         }
+        // A later call came while the old view closed; `view` never opens.
+        if (swap !== this.swaps) return;
         this.view = view;
         this.containerEl.appendChild(view.containerEl);
         if (!view._loaded) {
@@ -382,6 +389,7 @@ export class WorkspaceLeaf extends WorkspaceItem {
         let view: View = this.view;
         if (view.getViewType() !== viewState.type) view = creator ? creator(this) : new EmptyView(this);
         await this.swapView(view);
+        if (this.view !== view) return; // A later call put its view here meanwhile.
         // Only now: while the view swaps, the leaf still counts as showing the kept type.
         this.pendingState = creator || viewState.type === 'empty' ? null : viewState;
         if (creator) await view.setState(viewState.state ?? {}, { history: false });
@@ -599,7 +607,7 @@ export class Workspace extends Events {
     /** The root tabs closed last, newest last, for `workspace:undo-close-pane`. */
     readonly closedLeaves: LeafHistoryEntry[] = [];
     private readonly layoutReadyCallbacks: (() => unknown)[] = [];
-    private recentFiles: string[] = [];
+    readonly recentFileTracker = new RecentFileTracker();
     /** Whether the layout is saved for this browser (set by loadLayout). */
     private keepsLayout = false;
     private activeClock = 0;
@@ -627,6 +635,10 @@ export class Workspace extends Events {
             toggle.addEventListener('mouseenter', () => setTooltip(toggle, this.describeCommand(name, id), { placement: dock.side === 'left' ? 'right' : 'left' }));
             toggle.addEventListener('click', () => dock.toggle());
         }
+        this.on('file-open', (file: TFile | null) => {
+            if (file) this.recentFileTracker.onOpen(file);
+        });
+        app.vault.on('rename', (file, oldPath) => this.recentFileTracker.onRename(file, oldPath));
         this.dropOverlayEl = containerEl.createDiv('workspace-drop-overlay');
         this.dropOverlayEl.hide();
         containerEl.addEventListener('dragleave', evt => {
@@ -917,7 +929,6 @@ export class Workspace extends Events {
             this.trigger('active-leaf-change', leaf);
             const file = leaf.view instanceof FileView ? leaf.view.file : null;
             if (leaf.view instanceof FileView || leaf.getRoot() === this.rootSplit) this.trigger('file-open', file);
-            if (file) this.recentFiles = [file.path, ...this.recentFiles.filter(p => p !== file.path)].slice(0, 10);
         }
         if (focus && leaf.view instanceof MarkdownView && leaf.view.getMode() === 'source') leaf.view.editor.focus();
     }
@@ -1024,7 +1035,12 @@ export class Workspace extends Events {
     }
 
     getLastOpenFiles(): string[] {
-        return [...this.recentFiles];
+        return this.recentFileTracker.paths.slice(0, 10);
+    }
+
+    /** Undocumented; Quick Switcher++ calls it. */
+    getRecentFiles(options: RecentFileOptions): string[] {
+        return this.recentFileTracker.getRecentFiles(options);
     }
 
     /** Opens the note `linktext` names from `sourcePath`, creating it when it does not exist. */
@@ -1076,7 +1092,7 @@ export class Workspace extends Events {
             left: dock(this.leftSplit),
             right: dock(this.rightSplit),
             active: this.activeLeaf?.id ?? null,
-            lastOpenFiles: this.getLastOpenFiles(),
+            lastOpenFiles: [...this.recentFileTracker.paths],
         };
     }
 
@@ -1126,7 +1142,7 @@ export class Workspace extends Events {
         const gone = (state: ViewState) => typeof state.state?.['file'] === 'string' && !this.app.vault.getAbstractFileByPath(state.state['file']);
         await Promise.all(views.map(([leaf, state]) => leaf.setViewState(gone(state) ? { type: 'empty' } : state).catch((e: unknown) => console.error(e))));
         const files = layout['lastOpenFiles'];
-        if (Array.isArray(files)) this.recentFiles = files.filter((f): f is string => typeof f === 'string').slice(0, 10);
+        if (Array.isArray(files)) this.recentFileTracker.paths = files.filter(f => typeof f === 'string');
         const active = typeof layout['active'] === 'string' ? this.getLeafById(layout['active']) : null;
         const next = active ?? this.getMostRecentLeaf();
         if (next) this.setActiveLeaf(next);

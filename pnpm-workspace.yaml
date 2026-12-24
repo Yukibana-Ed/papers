@@ -49,6 +49,7 @@ catalog:
   '@sveltejs/kit': 3.4.1
   '@sveltejs/vite-plugin-svelte': 7.3.2
   '@types/node': 24.19.2
+  '@types/prismjs': 1.26.6
   '@types/ws': 8.18.2
   # The design system, pinned to a commit of Yukibana-Ed/Yukibana main.
   '@yukibana/design': github:Yukibana-Ed/Yukibana#9e3a9294b63ef5759cdfd33cac4afeeb1dad096e&path:packages/design
@@ -65,6 +66,7 @@ catalog:
   dockview: 8.10.0
   dompurify: 3.5.0
   esbuild: 0.28.2
+  events: 3.3.0
   fast-check: 4.11.0
   happy-dom: 21.0.4
   katex: 0.19.1
@@ -77,6 +79,7 @@ catalog:
   oxlint: 1.95.0
   oxlint-tsgolint: 7.0.2009
   pdfjs-dist: 6.5.438
+  prismjs: 1.30.0
   prosemirror-commands: 1.7.2
   prosemirror-history: 1.5.2
   prosemirror-inputrules: 1.7.0

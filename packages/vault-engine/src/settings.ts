@@ -509,6 +509,20 @@ export class Setting {
         return this;
     }
 
+    /** Shows or hides the whole row. Undocumented; Excalidraw calls it. */
+    setVisibility(visible: boolean): this {
+        this.settingEl.toggle(visible);
+        return this;
+    }
+
+    /** Makes the row a link to somewhere else: a click on it calls `open`. Undocumented; Importer calls it. */
+    setNavigable(open: () => unknown): this {
+        this.settingEl.addClass('is-navigable');
+        setIcon(this.controlEl.createDiv('setting-item-chevron'), 'lucide-chevron-right');
+        this.settingEl.addEventListener('click', () => open());
+        return this;
+    }
+
     setDisabled(disabled: boolean): this {
         this.settingEl.toggleClass('is-disabled', disabled);
         for (const c of this.components) c.setDisabled(disabled);
@@ -604,16 +618,20 @@ export class Setting {
 export class SettingGroup {
     groupEl: HTMLElement;
     headerEl: HTMLElement;
+    /** Buttons beside the heading. */
+    controlEl: HTMLElement;
     listEl: HTMLElement;
 
     constructor(containerEl: HTMLElement) {
         this.groupEl = containerEl.createDiv('setting-group');
         this.headerEl = this.groupEl.createDiv('setting-item setting-item-heading');
+        this.controlEl = createDiv('setting-item-control');
         this.listEl = this.groupEl.createDiv('setting-items');
     }
 
     setHeading(text: string | DocumentFragment): this {
         this.headerEl.createDiv({ cls: 'setting-item-name' }).setText(text);
+        this.headerEl.append(this.controlEl);
         return this;
     }
 
@@ -629,12 +647,14 @@ export class SettingGroup {
 
     /** A search field in the group's header. */
     addSearch(cb: (component: SearchComponent) => unknown): this {
-        cb(new SearchComponent(this.headerEl.createDiv('setting-item-control')));
+        this.headerEl.append(this.controlEl);
+        cb(new SearchComponent(this.controlEl));
         return this;
     }
 
     addExtraButton(cb: (component: ExtraButtonComponent) => unknown): this {
-        cb(new ExtraButtonComponent(this.headerEl.createDiv('setting-item-control')));
+        this.headerEl.append(this.controlEl);
+        cb(new ExtraButtonComponent(this.controlEl));
         return this;
     }
 }

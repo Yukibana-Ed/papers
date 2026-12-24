@@ -446,4 +446,5 @@ const DEFAULT_CONFIG: Record<string, unknown> = {
     spellcheck: false,
     vimMode: false,
     userIgnoreFilters: [],
+    mobileToolbarCommands: [],
 };

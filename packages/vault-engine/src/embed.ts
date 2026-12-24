@@ -8,7 +8,8 @@ import type { EditorView, ViewUpdate } from '@codemirror/view';
 import type { App } from './app.ts';
 import { createEditorView, Editor, type MarkdownFileInfo } from './editor.ts';
 import { Component } from './events.ts';
-import { MarkdownRenderer } from './render.ts';
+import { MarkdownRenderer, subpathRange } from './render.ts';
+import { debounce } from './util.ts';
 import type { TFile } from './vault.ts';
 
 /** Where an embed goes and for which link. */
@@ -117,9 +118,21 @@ export class EmbeddableMarkdownEditor extends Component {
 }
 
 /** The editing mode of a Markdown embed. */
-export class MarkdownEmbedEditMode extends EmbeddableMarkdownEditor {}
+export class MarkdownEmbedEditMode extends EmbeddableMarkdownEditor {
+    /** Called with the text after each change typed into it. */
+    onEdit: ((text: string) => void) | null = null;
 
-/** A Markdown file shown inside something else: reading view by default, an editor after `showEditor()`. */
+    override onUpdate(update: ViewUpdate, changed: boolean): void {
+        super.onUpdate(update, changed);
+        if (changed) this.onEdit?.(this.get());
+    }
+}
+
+/**
+ * A Markdown file, or the part `subpath` names, shown inside something else: reading view by default, an editor after
+ * `showEditor()`. What is typed goes to the file two seconds later, and at once when the embed unloads; what others
+ * write to the file shows, unless the embed has edits of its own not saved yet.
+ */
 export class MarkdownEmbed extends Component {
     readonly app: App;
     readonly containerEl: HTMLElement;
@@ -127,8 +140,13 @@ export class MarkdownEmbed extends Component {
     readonly subpath: string;
     editable = false;
     editMode: MarkdownEmbedEditMode | null = null;
+    /** Called with the text after each change typed into the editor; an embed without a file is saved here. */
+    onEdit: ((text: string) => void) | null = null;
     private text = '';
+    /** The embed's text in the file, as last read or written. */
+    private saved = '';
     private readonly previewEl: HTMLElement;
+    private readonly requestSave = debounce(() => void this.save().catch((e: unknown) => console.error(e)), 2000, true);
 
     constructor(context: EmbedContext, file: TFile | null, subpath = '') {
         super();
@@ -143,9 +161,44 @@ export class MarkdownEmbed extends Component {
         return this.editMode?.editor;
     }
 
-    /** Reads the file and shows it. */
+    override onload(): void {
+        this.registerEvent(
+            this.app.vault.on('modify', file => {
+                if (file === this.file && this.text === this.saved) void this.loadFile().catch((e: unknown) => console.error(e));
+            }),
+        );
+    }
+
+    override onunload(): void {
+        this.requestSave.run();
+    }
+
+    /** Reads the file and shows it (its part `subpath` names); does nothing when the embed shows that text. */
     async loadFile(): Promise<void> {
-        if (this.file) this.set(await this.app.vault.cachedRead(this.file));
+        if (!this.file) return;
+        const text = await this.app.vault.cachedRead(this.file);
+        const [from, to] = this.subpath ? (subpathRange(text, this.subpath) ?? [0, 0]) : [0, text.length];
+        const part = text.slice(from, to);
+        if (part !== '' && part === this.saved) return;
+        this.saved = part;
+        this.set(part);
+    }
+
+    /**
+     * Writes what was typed to the file: all of it, or in place of the part the embed shows. Throws, and writes nothing,
+     * when someone else changed that part meanwhile.
+     */
+    private async save(): Promise<void> {
+        const { file, text, saved, subpath } = this;
+        if (!file || text === saved) return;
+        await this.app.vault.process(file, data => {
+            if (!subpath) return text;
+            const range = subpathRange(data, subpath);
+            const from = range && data.slice(...range) === saved ? range[0] : data.indexOf(saved);
+            if (from < 0) throw new Error(`${file.path}${subpath} changed elsewhere; the edit in the embed was not saved.`);
+            return data.slice(0, from) + text + data.slice(from + saved.length);
+        });
+        this.saved = text;
     }
 
     /** Shows `text`, in the editor when one is open. */
@@ -161,6 +214,11 @@ export class MarkdownEmbed extends Component {
         this.previewEl.hide();
         this.editMode = this.addChild(new MarkdownEmbedEditMode(this.app, this.containerEl, { app: this.app, file: this.file }));
         this.editMode.set(this.text, true);
+        this.editMode.onEdit = text => {
+            this.text = text;
+            this.onEdit?.(text);
+            this.requestSave();
+        };
     }
 
     /** Closes the editor and renders the text. */

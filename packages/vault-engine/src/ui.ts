@@ -258,6 +258,12 @@ export class Modal {
         return this;
     }
 
+    /** Whether the page behind the dialog is dimmed; it is at first. Undocumented; Excalidraw calls it. */
+    setDimBackground(dim: boolean): this {
+        this.containerEl.toggleClass('mod-dim', dim);
+        return this;
+    }
+
     /** Runs `callback` after the dialog closes. */
     setCloseCallback(callback: () => unknown): this {
         this.closeCallback = callback;
@@ -352,7 +358,7 @@ export abstract class SuggestModal<T> extends Modal {
             return false;
         });
         this.scope.register([], 'Enter', e => {
-            this.chooser.useSelectedItem(e);
+            this.selectActiveSuggestion(e);
             return false;
         });
     }

@@ -21,7 +21,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function classesOf(cls: string | string[] | undefined): string[] {
     if (cls === undefined) return [];
-    return (Array.isArray(cls) ? cls : cls.split(' ')).filter(c => c.length > 0);
+    return (Array.isArray(cls) ? cls : [cls]).flatMap(c => c.split(/\s+/)).filter(c => c.length > 0);
 }
 
 function setAttribute(el: Element, name: string, value: string | number | boolean | null): void {

@@ -74,7 +74,7 @@ export function renderMatches(el: HTMLElement | DocumentFragment, text: string, 
     if (at < text.length) el.appendChild(document.createTextNode(text.slice(at)));
 }
 
-/** Writes `text` into `el` with `result`'s matches highlighted. */
-export function renderResults(el: HTMLElement, text: string, result: SearchResult, offset?: number): void {
-    renderMatches(el, text, result.matches, offset);
+/** Writes `text` into `el` with `result`'s matches highlighted; plugins pass null for text shown without a search. */
+export function renderResults(el: HTMLElement, text: string, result: SearchResult | null, offset?: number): void {
+    renderMatches(el, text, result?.matches ?? null, offset);
 }

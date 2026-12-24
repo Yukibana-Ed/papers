@@ -35,6 +35,15 @@ interface Entry {
 /** What changed in a MemoryAdapter, for a host that persists it. */
 export type AdapterChange = { kind: 'write'; path: string; data: Uint8Array; ctime: number; mtime: number } | { kind: 'remove'; path: string } | { kind: 'mkdir'; path: string };
 
+/** A file system error with Node's `code`, which is how plugins tell a missing file from a broken one. */
+function fileError(code: string, what: string, path: string): Error {
+    return Object.assign(new Error(`${code}: ${what} '${path}'`), { code, path });
+}
+
+function missing(operation: string, path: string): Error {
+    return fileError('ENOENT', `no such file or directory, ${operation}`, path);
+}
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -193,7 +202,7 @@ export class MemoryAdapter implements DataAdapter {
 
     async rmdir(path: string, recursive: boolean): Promise<void> {
         const inside = [...this.files.keys(), ...this.folders].filter(p => p.startsWith(`${path}/`));
-        if (inside.length > 0 && !recursive) throw new Error(`Directory not empty: ${path}`);
+        if (inside.length > 0 && !recursive) throw fileError('ENOTEMPTY', 'directory not empty, rmdir', path);
         for (const p of inside) {
             if (this.files.delete(p)) this.onChange?.({ kind: 'remove', path: p });
             this.folders.delete(p);
@@ -204,7 +213,7 @@ export class MemoryAdapter implements DataAdapter {
     }
 
     remove(path: string): Promise<void> {
-        if (!this.files.delete(path)) throw new Error(`ENOENT: no such file, '${path}'`);
+        if (!this.files.delete(path)) throw missing('unlink', path);
         this.onChange?.({ kind: 'remove', path });
         return Promise.resolve();
     }
@@ -219,7 +228,7 @@ export class MemoryAdapter implements DataAdapter {
             this.onChange?.({ kind: 'write', path: newPath, ...f });
             return Promise.resolve();
         }
-        if (!this.folders.has(path)) throw new Error(`ENOENT: no such file or directory, '${path}'`);
+        if (!this.folders.has(path)) throw missing('rename', path);
         this.ensureFolder(newPath, true);
         for (const p of Array.from(this.folders)) {
             if (p.startsWith(`${path}/`)) {
@@ -254,7 +263,7 @@ export class MemoryAdapter implements DataAdapter {
 
     private entry(path: string): Entry {
         const f = this.files.get(path);
-        if (!f) throw new Error(`ENOENT: no such file or directory, open '${path}'`);
+        if (!f) throw missing('open', path);
         return f;
     }
 

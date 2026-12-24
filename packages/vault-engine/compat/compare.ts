@@ -55,10 +55,7 @@ export const STUBS: ReadonlySet<string> = new Set([
     'ListValue',
     'ObjectValue',
     'MarkdownEditView',
-    'loadMermaid',
-    'loadPdfJs',
     'loadPixi',
-    'loadPrism',
 ]);
 
 /** One documented export: its declaration kind and, for a class, its documented methods (statics prefixed `static `). */
@@ -98,7 +95,8 @@ export function documentedApi(dts: string): Map<string, DocumentedExport> {
 export interface PluginUse {
     exports: string[];
     appPaths: string[];
-    declares: { commands: boolean; settingTab: boolean; views: boolean; ribbon: boolean };
+    /** What every load registers; ribbon icons are left out, since plugins often add them by setting. */
+    declares: { commands: boolean; settingTab: boolean; views: boolean };
 }
 
 const APP_PATH =
@@ -138,7 +136,6 @@ export function pluginUse(code: string, documented: ReadonlySet<string>): Plugin
             commands: /\.addCommand\(/.test(code),
             settingTab: /\.addSettingTab\(/.test(code),
             views: /\.registerView\(/.test(code),
-            ribbon: /\.addRibbonIcon\(/.test(code),
         },
     };
 }

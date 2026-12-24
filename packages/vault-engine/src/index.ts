@@ -5,7 +5,7 @@
 import moment from 'moment';
 
 import type { DataAdapter } from './adapter.ts';
-import { createObsidianModule, createRequire } from './api.ts';
+import { createObsidianModule, createRequire, onTablet } from './api.ts';
 import { setRequestTransport, type RequestTransport } from './network.ts';
 import { App } from './app.ts';
 import { installDomExtensions } from './dom.ts';
@@ -73,7 +73,8 @@ export async function createEngine(options: EngineOptions): Promise<App> {
     installLegacyGlobals(window);
     window.moment = moment;
     if (options.requestTransport) setRequestTransport(options.requestTransport);
-    const app = new App({ ...options, requireModule: createRequire(createObsidianModule()) });
+    const obsidian = createObsidianModule();
+    const app = new App({ ...options, requireModule: createRequire(obsidian), requireOnTablet: createRequire(onTablet(obsidian)) });
     window.app = app;
     MarkdownRenderer.defaultApp = app;
     const listeners = new AbortController();

@@ -4,17 +4,19 @@
 import type { DataAdapter } from './adapter.ts';
 import type { Editor } from './editor.ts';
 import { AppearanceTab } from './appearance-tab.ts';
+import { CanvasView } from './canvas.ts';
 import { CustomCss } from './css.ts';
 import { EmbedRegistry } from './embed.ts';
 import { Component, Events } from './events.ts';
 import { setIcon } from './icons.ts';
 import { MetadataCache } from './metadata.ts';
-import { Plugins, type ModuleRunner } from './plugin.ts';
+import { Plugins, type PluginEnvironment } from './plugin.ts';
 import type { SettingTab } from './settings.ts';
 import { HotkeyManager, type Hotkey } from './hotkeys.ts';
 import { HotkeysTab } from './hotkeys-tab.ts';
 import { PluginsTab } from './plugins-tab.ts';
 import { registerCoreCommands } from './commands.ts';
+import { QuickSwitcherModal, SWITCHER_DEFAULTS } from './switcher.ts';
 import { Keymap, Modal, Scope } from './ui.ts';
 import { normalizePath, parseYaml, stringifyYaml, getFrontMatterInfo, parseLinktext, isRecord } from './util.ts';
 import { TFile, TFolder, Vault, type TAbstractFile } from './vault.ts';
@@ -286,22 +288,25 @@ function revealInFolder(app: App, file: TAbstractFile): void {
     if (typeof reveal === 'function') Reflect.apply(reveal, leaf.view, [file]);
 }
 
-/** What a core plugin holds: its id, name and options. */
-export type InternalPluginInstance = { id: string; name: string; options: Record<string, unknown> } & Record<string, unknown>;
+/** What a core plugin holds: its id, name and options, and what plugins reach for by name. */
+export type InternalPluginInstance = { id: string; name: string; options: object } & Record<string, unknown>;
 
 /**
- * One of Obsidian's core plugins, as other plugins look at it: a component that is loaded while enabled. The engine has
- * no behaviour behind core plugins; enabling and disabling only change the flags and fire `app.internalPlugins` events.
+ * One of Obsidian's core plugins, as other plugins look at it: a component that is loaded while enabled. Enabling and
+ * disabling change the flags and fire `app.internalPlugins` events.
  */
 export class InternalPlugin extends Component {
     readonly id: string;
     enabled: boolean;
     readonly instance: InternalPluginInstance;
+    /** Makes each of the plugin's views in a leaf, by view type. */
+    readonly views: Record<string, ViewCreator>;
     private readonly owner: InternalPlugins;
 
-    constructor(id: string, enabled: boolean, instance: InternalPluginInstance, owner: InternalPlugins) {
+    constructor(id: string, enabled: boolean, instance: InternalPluginInstance, owner: InternalPlugins, views: Record<string, ViewCreator> = {}) {
         super();
         this.id = id;
+        this.views = views;
         this.enabled = enabled;
         this.instance = instance;
         this.owner = owner;
@@ -329,40 +334,55 @@ export class InternalPlugin extends Component {
     }
 }
 
-/** Obsidian's core plugins (`app.internalPlugins`), with the options their defaults have. */
+/** The core plugins the engine has, with their options; the rest it lacks. */
+const CORE_PLUGINS: [id: string, name: string, options: object][] = [
+    ['file-explorer', 'Files', {}],
+    ['switcher', 'Quick switcher', SWITCHER_DEFAULTS],
+    ['command-palette', 'Command palette', {}],
+    ['daily-notes', 'Daily notes', { format: '', folder: '', template: '', autorun: false }],
+    ['canvas', 'Canvas', {}],
+];
+
+/** Core plugins of Obsidian the engine does not have. */
+const ABSENT_CORE_PLUGINS: [id: string, name: string, options: object][] = [
+    ['global-search', 'Search', {}],
+    ['graph', 'Graph view', {}],
+    ['backlink', 'Backlinks', {}],
+    ['outgoing-link', 'Outgoing links', {}],
+    ['tag-pane', 'Tags', {}],
+    ['page-preview', 'Page preview', {}],
+    ['templates', 'Templates', { folder: '', dateFormat: 'YYYY-MM-DD', timeFormat: 'HH:mm' }],
+    ['note-composer', 'Note composer', {}],
+    ['editor-status', 'Editing status', {}],
+    ['bookmarks', 'Bookmarks', {}],
+    ['outline', 'Outline', {}],
+    ['word-count', 'Word count', {}],
+    ['bases', 'Bases', {}],
+    ['properties', 'Properties view', {}],
+    ['sync', 'Sync', {}],
+];
+
+/**
+ * Obsidian's core plugins (`app.internalPlugins`). A plugin that uses one asks first whether it is enabled, since
+ * anyone can turn it off in Obsidian; so the ones the engine lacks are there and disabled, never claimed.
+ */
 export class InternalPlugins extends Events {
     plugins: Record<string, InternalPlugin> = {};
     config: Record<string, boolean> = {};
 
     constructor(app: App) {
         super();
-        const core: [string, string, Record<string, unknown>][] = [
-            ['file-explorer', 'Files', {}],
-            ['global-search', 'Search', {}],
-            ['switcher', 'Quick switcher', {}],
-            ['graph', 'Graph view', {}],
-            ['backlink', 'Backlinks', {}],
-            ['outgoing-link', 'Outgoing links', {}],
-            ['tag-pane', 'Tags', {}],
-            ['page-preview', 'Page preview', {}],
-            ['daily-notes', 'Daily notes', { format: '', folder: '', template: '', autorun: false }],
-            ['templates', 'Templates', { folder: '', dateFormat: 'YYYY-MM-DD', timeFormat: 'HH:mm' }],
-            ['note-composer', 'Note composer', {}],
-            ['command-palette', 'Command palette', {}],
-            ['editor-status', 'Editing status', {}],
-            ['bookmarks', 'Bookmarks', {}],
-            ['outline', 'Outline', {}],
-            ['word-count', 'Word count', {}],
-            ['canvas', 'Canvas', {}],
-            ['bases', 'Bases', {}],
-            ['properties', 'Properties view', {}],
-            ['sync', 'Sync', {}],
-        ];
-        const off = new Set(['templates', 'sync', 'note-composer']);
-        for (const [id, name, options] of core) {
-            this.plugins[id] = new InternalPlugin(id, !off.has(id), { id, name, options }, this);
-            this.config[id] = !off.has(id);
-        }
+        const add = ([id, name, options]: (typeof CORE_PLUGINS)[number], enabled: boolean, views?: Record<string, ViewCreator>) => {
+            this.plugins[id] = new InternalPlugin(id, enabled, { id, name, options: { ...options } }, this, views);
+            this.config[id] = enabled;
+        };
+        for (const core of CORE_PLUGINS) add(core, true, core[0] === 'canvas' ? { canvas: leaf => new CanvasView(leaf) } : {});
+        for (const core of ABSENT_CORE_PLUGINS) add(core, false);
+        const switcher = this.plugins['switcher']?.instance;
+        if (switcher) switcher['QuickSwitcherModal'] = QuickSwitcherModal;
+        // Sync's status, which plugins read without asking whether it is on.
+        const sync = this.plugins['sync']?.instance;
+        if (sync) Object.assign(sync, { syncing: false, syncStatus: '' });
         const explorer = this.plugins['file-explorer']?.instance;
         if (explorer) explorer['revealInFolder'] = (file: TAbstractFile) => revealInFolder(app, file);
     }
@@ -720,13 +740,9 @@ export class FoldManager {
 }
 
 /** Options of an engine instance. */
-export interface AppOptions {
+export interface AppOptions extends PluginEnvironment {
     adapter: DataAdapter;
     containerEl: HTMLElement;
-    /** The module table plugins `require` from. */
-    requireModule: (id: string) => unknown;
-    /** How plugin code runs; defaults to indirect eval, as in Obsidian. */
-    runModule?: ModuleRunner;
 }
 
 /** Obsidian's App. */
@@ -776,10 +792,12 @@ export class App {
         this.viewRegistry = new ViewRegistry();
         this.viewRegistry.registerView('markdown', leaf => new MarkdownView(leaf));
         this.viewRegistry.registerExtensions(['md'], 'markdown');
+        this.viewRegistry.registerView('canvas', leaf => new CanvasView(leaf));
+        this.viewRegistry.registerExtensions(['canvas'], 'canvas');
         this.hotkeyManager = new HotkeyManager(this);
         this.commands = new Commands(this);
         this.internalPlugins = new InternalPlugins(this);
-        this.plugins = new Plugins(this, options.requireModule, options.runModule);
+        this.plugins = new Plugins(this, options);
         this.setting = new SettingDialog(this);
         this.setting.settingTabs.push(new AppearanceTab(this), new HotkeysTab(this), new PluginsTab(this));
         this.secretStorage = new SecretStorage(`${this.localStorageKey}secret:`);
@@ -823,6 +841,22 @@ export class App {
     /** Switches to the 'obsidian' (dark), 'moonstone' (light) or 'system' colour scheme and saves it in appearance.json. */
     changeTheme(theme: string): void {
         this.customCss.setColorScheme(theme);
+    }
+
+    /** The accent colour in use, as CSS writes it. Undocumented; Excalidraw calls it. */
+    getAccentColor(): string {
+        return getComputedStyle(document.body).getPropertyValue('--color-accent').trim();
+    }
+
+    /** The older name of changeTheme, which plugins still call. */
+    setTheme(theme: string): void {
+        this.changeTheme(theme);
+    }
+
+    /** Applies the `baseFontSize` setting (pixels) to the text; plugins call it after they change the setting. */
+    updateFontSize(): void {
+        const size = this.vault.getConfig('baseFontSize');
+        if (typeof size === 'number') document.body.style.setProperty('--font-text-size', `${size}px`);
     }
 
     openWithDefaultApp(_path: string): void {}

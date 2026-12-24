@@ -206,3 +206,6 @@ export function parseFrontMatterTags(frontmatter: FrontMatter | null | undefined
     const tags = parseFrontMatterStringArray(frontmatter, 'tags', true);
     return tags ? tags.map(t => (t.startsWith('#') ? t : `#${t}`)) : null;
 }
+
+/** Extensions of the images a note or canvas shows. */
+export const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'svg', 'webp', 'avif']);

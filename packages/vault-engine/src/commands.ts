@@ -1,14 +1,15 @@
 // The app's own commands, under the ids plugins run them by (`app.commands.executeCommandById('editor:toggle-bold')`),
-// with their default hotkeys; and the command palette and quick switcher they open.
+// with their default hotkeys; and the command palette they open.
 
 import { openSearchPanel } from '@codemirror/search';
 import { EditorSelection, type SelectionRange } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import type { App, Command } from './app.ts';
+import { cycleChecklist, toggleChecklist } from './editor.ts';
 import { isMac, printHotkey, type Hotkey, type Modifier } from './hotkeys.ts';
 import { renderResults } from './search.ts';
-import { FuzzySuggestModal, Keymap, type FuzzyMatch } from './ui.ts';
-import type { TFile } from './vault.ts';
+import { QuickSwitcherModal } from './switcher.ts';
+import { FuzzySuggestModal, type FuzzyMatch } from './ui.ts';
 import { MarkdownView, TextFileView } from './views.ts';
 import { WorkspaceLeaf, WorkspaceTabs } from './workspace.ts';
 
@@ -41,26 +42,6 @@ export class CommandPalette extends FuzzySuggestModal<Command> {
 
     onChooseItem(item: Command): void {
         this.app.commands.executeCommand(item);
-    }
-}
-
-/** The vault's files by path; the chosen one opens (in a new tab with Mod). */
-export class QuickSwitcher extends FuzzySuggestModal<TFile> {
-    constructor(app: App) {
-        super(app);
-        this.setPlaceholder('Find a file…');
-    }
-
-    getItems(): TFile[] {
-        return this.app.vault.getFiles().toSorted((a, b) => b.stat.mtime - a.stat.mtime);
-    }
-
-    getItemText(item: TFile): string {
-        return item.extension === 'md' ? item.path.slice(0, -3) : item.path;
-    }
-
-    onChooseItem(item: TFile, evt: MouseEvent | KeyboardEvent): void {
-        void this.app.workspace.getLeaf(Keymap.isModEvent(evt)).openFile(item);
     }
 }
 
@@ -110,29 +91,6 @@ function insertLink(cm: EditorView): void {
             return { changes: { from: r.from, to: r.to, insert }, range: EditorSelection.cursor(r.from + (text ? insert.length - 1 : 1)) };
         }),
     );
-}
-
-const TASK = /^(\s*(?:[-*+]|\d+[.)])\s+)\[(.)\]\s/;
-const ITEM = /^(\s*(?:[-*+]|\d+[.)])\s+)/;
-
-/** Cycles the selected lines: text → open task → done task → open task (a list item gains a checkbox). */
-function toggleChecklist(cm: EditorView): void {
-    const doc = cm.state.doc;
-    const lines = new Set<number>();
-    for (const r of cm.state.selection.ranges) for (let l = doc.lineAt(r.from).number; l <= doc.lineAt(r.to).number; l++) lines.add(l);
-    const changes = [...lines].map(n => {
-        const line = doc.line(n);
-        const task = TASK.exec(line.text);
-        if (task?.[1] !== undefined) {
-            const at = line.from + task[1].length + 1;
-            return { from: at, to: at + 1, insert: task[2] === ' ' ? 'x' : ' ' };
-        }
-        const item = ITEM.exec(line.text);
-        if (item?.[1] !== undefined) return { from: line.from + item[1].length, insert: '[ ] ' };
-        const indent = /^\s*/.exec(line.text)?.[0].length ?? 0;
-        return { from: line.from + indent, insert: '- [ ] ' };
-    });
-    cm.dispatch({ changes });
 }
 
 const key = (k: string, ...modifiers: Modifier[]): Hotkey[] => [{ modifiers, key: k }];
@@ -213,7 +171,7 @@ export function registerCoreCommands(app: App): void {
     const ws = app.workspace;
     const commands: Command[] = [
         { id: 'command-palette:open', name: 'Command palette: Open command palette', hotkeys: key('P', 'Mod'), callback: () => new CommandPalette(app).open() },
-        { id: 'switcher:open', name: 'Quick switcher: Open quick switcher', hotkeys: key('O', 'Mod'), callback: () => new QuickSwitcher(app).open() },
+        { id: 'switcher:open', name: 'Quick switcher: Open quick switcher', hotkeys: key('O', 'Mod'), callback: () => new QuickSwitcherModal(app).open() },
         { id: 'app:open-settings', name: 'Open settings', hotkeys: key(',', 'Mod'), callback: () => app.setting.open() },
         {
             id: 'file-explorer:new-file',
@@ -318,7 +276,8 @@ export function registerCoreCommands(app: App): void {
         editorCommand(app, 'editor:toggle-code', 'Toggle code', cm => toggleMark(cm, '`')),
         editorCommand(app, 'editor:toggle-comments', 'Toggle comment', cm => toggleMark(cm, '%%'), key('/', 'Mod')),
         editorCommand(app, 'editor:insert-link', 'Insert Markdown link', insertLink, key('K', 'Mod')),
-        editorCommand(app, 'editor:toggle-checklist-status', 'Toggle checkbox status', toggleChecklist, key('L', 'Mod')),
+        editorCommand(app, 'editor:toggle-checklist-status', 'Toggle checkbox status', cm => toggleChecklist(cm), key('L', 'Mod')),
+        editorCommand(app, 'editor:cycle-list-checklist', 'Cycle bullet/checkbox', cycleChecklist),
         editorCommand(app, 'editor:open-search', 'Search current file', cm => void openSearchPanel(cm), key('F', 'Mod')),
         editorCommand(app, 'editor:open-search-replace', 'Search and replace in current file', cm => void openSearchPanel(cm), isMac ? key('F', 'Mod', 'Alt') : key('H', 'Mod')),
     ];

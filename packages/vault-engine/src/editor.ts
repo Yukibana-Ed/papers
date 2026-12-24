@@ -105,12 +105,56 @@ const EXEC: Record<string, (view: EditorView) => boolean> = {
     unfoldAll,
 };
 
+const TASK = /^(\s*(?:[-*+]|\d+[.)])\s+)\[(.)\]\s/;
+const ITEM = /^(\s*(?:[-*+]|\d+[.)])\s+)/;
+
+/** Changes each selected line: `change` gives what replaces a part of its text, by column. */
+function changeLines(cm: EditorView, change: (text: string) => { from: number; to?: number; insert: string }): void {
+    const { doc, selection } = cm.state;
+    const lines = new Set<number>();
+    for (const r of selection.ranges) for (let l = doc.lineAt(r.from).number; l <= doc.lineAt(r.to).number; l++) lines.add(l);
+    const changes = [...lines].map(n => {
+        const line = doc.line(n);
+        const { from, to = from, insert } = change(line.text);
+        return { from: line.from + from, to: line.from + to, insert };
+    });
+    cm.dispatch({ changes });
+}
+
+const indentOf = (text: string): number => /^\s*/.exec(text)?.[0].length ?? 0;
+
+/** Turns the selected lines: text → open task → done task → open task (a list item gains a checkbox). */
+export function toggleChecklist(cm: EditorView): void {
+    changeLines(cm, text => {
+        const task = TASK.exec(text);
+        if (task?.[1] !== undefined) return { from: task[1].length + 1, to: task[1].length + 2, insert: task[2] === ' ' ? 'x' : ' ' };
+        const item = ITEM.exec(text);
+        if (item?.[1] !== undefined) return { from: item[1].length, insert: '[ ] ' };
+        return { from: indentOf(text), insert: '- [ ] ' };
+    });
+}
+
+/** Turns the selected lines: text → list item → open task → text. */
+export function cycleChecklist(cm: EditorView): void {
+    changeLines(cm, text => {
+        const task = TASK.exec(text);
+        if (task) return { from: indentOf(text), to: task[0].length, insert: '' };
+        const item = ITEM.exec(text);
+        return item?.[1] === undefined ? { from: indentOf(text), insert: '- ' } : { from: item[1].length, insert: '[ ] ' };
+    });
+}
+
 /** Obsidian's Editor over a CodeMirror 6 view. */
 export class Editor {
     cm: EditorView;
 
     constructor(cm: EditorView) {
         this.cm = cm;
+    }
+
+    /** The editor's element. */
+    get containerEl(): HTMLElement {
+        return this.cm.dom;
     }
 
     private get doc(): EditorState['doc'] {
@@ -244,6 +288,12 @@ export class Editor {
 
     redo(): void {
         redo(this.cm);
+    }
+
+    /** Undocumented; Editing Toolbar calls it: turns the selected lines into tasks and ticks them, or with `cycle` goes through text, list item and task. */
+    toggleCheckList(cycle = false): void {
+        if (cycle) cycleChecklist(this.cm);
+        else toggleChecklist(this.cm);
     }
 
     exec(command: string): void {

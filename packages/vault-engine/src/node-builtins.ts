@@ -1,7 +1,10 @@
 // Node's built-in modules as plugins built for Obsidian's mobile app see them. Bundlers leave `require("path")`,
 // `require("fs")` and the like in a plugin's code, often at the top level and unguarded, so requiring them must not
-// throw. `path` works (POSIX rules, the vault's separators), `util` has what needs no Node; every other built-in is an
-// empty module, so a plugin that checks for a function finds none and a plugin that calls one fails at the call.
+// throw. `path` works (POSIX rules, the vault's separators), `events` too, `util` has what needs no Node; every other
+// built-in is an empty module, so a plugin that checks for a function finds none and a plugin that calls one fails at
+// the call.
+
+import EventEmitter from 'events';
 
 /** The parts of a path that `path.parse` returns and `path.format` takes. */
 export interface ParsedPath {
@@ -153,7 +156,6 @@ const EMPTY_BUILTINS = new Set([
     'dns/promises',
     'domain',
     'electron',
-    'events',
     'fs',
     'fs/promises',
     'http',
@@ -223,12 +225,13 @@ const utilModule = Object.freeze({
 
 /**
  * The module `require(id)` gives for a Node built-in, or undefined when `id` names none. Returns the `path` module for
- * `path`, `path/posix` and their `node:` forms, part of `util`, and a frozen empty object for the other built-ins.
+ * `path`, `path/posix` and their `node:` forms, `events`, part of `util`, and a frozen empty object for the other built-ins.
  */
 export function nodeBuiltin(id: string): unknown {
     const name = id.startsWith('node:') ? id.slice(5) : id;
     if (name === 'path' || name === 'path/posix') return pathModule;
     if (name === 'util') return utilModule;
+    if (name === 'events') return EventEmitter;
     return EMPTY_BUILTINS.has(name) ? EMPTY_MODULE : undefined;
 }
 

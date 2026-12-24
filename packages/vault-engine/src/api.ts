@@ -19,6 +19,7 @@ import { Editor, EditorSuggest, editorEditorField, editorInfoField, editorLivePr
 import { Component, Events, es5Callable } from './events.ts';
 import { addIcon, displayTooltip, getIcon, getIconIds, removeIcon, setIcon, setTooltip } from './icons.ts';
 import type { CachedMetadata, LinkCache } from './markdown-parse.ts';
+import { loadMathJax, loadMermaid, loadPdfJs, loadPixi, loadPrism } from './libraries.ts';
 import { MetadataCache, resolveSubpath } from './metadata.ts';
 import { request, requestUrl } from './network.ts';
 import { Plugin } from './plugin.ts';
@@ -105,12 +106,15 @@ export function requireApiVersion(version: string): boolean {
     return true;
 }
 
-/** The engine runs in a browser: a desktop layout without Node or Electron. */
+/**
+ * The engine runs in a browser: the desktop layout, without Node or Electron. Plugins ask `isMobileApp` before they use
+ * Node, and Obsidian's mobile app is the one that has none, so it is true here.
+ */
 export const Platform = {
     isDesktop: true,
     isMobile: false,
     isDesktopApp: false,
-    isMobileApp: false,
+    isMobileApp: true,
     isIosApp: false,
     isAndroidApp: false,
     isPhone: false,
@@ -121,6 +125,9 @@ export const Platform = {
     isSafari: typeof navigator !== 'undefined' && /^((?!chrome|android).)*safari/i.test(navigator.userAgent),
     resourcePathPrefix: 'blob:',
 };
+
+/** Obsidian's mobile app on a tablet: what a plugin is told when it cannot load with `Platform`. */
+const TABLET: typeof Platform = { ...Platform, isDesktop: false, isMobile: true, isTablet: true };
 
 /** The interface language Obsidian would use: the stored `language`, else English. */
 export function getLanguage(): string {
@@ -155,20 +162,6 @@ export function parsePropertyId(propertyId: string): { type: string; name: strin
     const dot = propertyId.indexOf('.');
     return dot < 0 ? { type: 'note', name: propertyId } : { type: propertyId.slice(0, dot), name: propertyId.slice(dot + 1) };
 }
-
-// ---------------------------------------------------------------------------------------------------------------------
-// Loaders Obsidian bundles; the engine has none of these libraries.
-
-function unavailable(name: string): Promise<never> {
-    return Promise.reject(new Error(`${name} is not available in this engine.`));
-}
-
-export const loadMermaid = (): Promise<unknown> => unavailable('Mermaid');
-export const loadPdfJs = (): Promise<unknown> => unavailable('PDF.js');
-export const loadPixi = (): Promise<unknown> => unavailable('Pixi');
-export const loadPrism = (): Promise<unknown> => unavailable('Prism');
-/** MathJax is replaced by KaTeX, which renderMath uses; there is nothing to load. */
-export const loadMathJax = (): Promise<void> => Promise.resolve();
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Small classes
@@ -458,12 +451,26 @@ export function createObsidianModule(): Record<string, unknown> {
     return Object.freeze(module);
 }
 
+/**
+ * Node properties Obsidian's fork of CodeMirror's language package adds: the CSS classes of a token and of a line.
+ * Plugins read them off the editor's syntax tree; this engine's tree carries none, so they read undefined.
+ */
+const obsidianNodeProps = {
+    tokenClassNodeProp: new lezerCommon.NodeProp<string>(),
+    lineClassNodeProp: new lezerCommon.NodeProp<string>(),
+};
+
+/** The `obsidian` module for a plugin that is to run as on a tablet. */
+export function onTablet(obsidian: Record<string, unknown>): Record<string, unknown> {
+    return Object.freeze({ ...obsidian, Platform: TABLET });
+}
+
 /** The modules a plugin may require besides `obsidian`, at the versions the obsidian package pins. */
 export const sharedModules: Record<string, unknown> = {
     '@codemirror/autocomplete': cmAutocomplete,
     '@codemirror/collab': cmCollab,
     '@codemirror/commands': cmCommands,
-    '@codemirror/language': cmLanguage,
+    '@codemirror/language': { ...cmLanguage, ...obsidianNodeProps },
     '@codemirror/lint': cmLint,
     '@codemirror/search': cmSearch,
     '@codemirror/state': cmState,
@@ -475,7 +482,7 @@ export const sharedModules: Record<string, unknown> = {
 
 /**
  * A CommonJS `require` over the shared modules and `obsidian`. Requires: `obsidian` is the module from createObsidianModule.
- * Node built-ins come from nodeBuiltin (a working `path`, empty modules for the rest). Throws "Cannot find module" for
+ * Node built-ins come from nodeBuiltin (a working `path`, empty modules for most others). Throws "Cannot find module" for
  * anything else.
  */
 export function createRequire(obsidian: Record<string, unknown>): (id: string) => unknown {

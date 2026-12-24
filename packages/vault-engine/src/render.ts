@@ -6,8 +6,9 @@ import MarkdownIt, { type MarkdownIt as MarkdownItInstance, type StateInline } f
 import type { App } from './app.ts';
 import { Component } from './events.ts';
 import { getIcon } from './icons.ts';
-import { isRecord, parseLinktext } from './util.ts';
+import { IMAGE_EXTENSIONS, isRecord, parseLinktext } from './util.ts';
 import { BLOCK_ID, FOOTNOTE_REF_AT, isTagName, parseMetadata, TAG_AT, type SectionCache } from './markdown-parse.ts';
+import { renderMermaid } from './libraries.ts';
 import { resolveSubpath } from './metadata.ts';
 import { sanitizeNote } from './html.ts';
 import { TFile } from './vault.ts';
@@ -338,14 +339,14 @@ async function resolveEmbeds(app: App, el: HTMLElement, sourcePath: string, comp
             span.createDiv({ cls: 'file-embed-title', text: `"${path}" could not be found.` });
             continue;
         }
-        if (['png', 'jpg', 'jpeg', 'gif', 'bmp', 'svg', 'webp', 'avif'].includes(file.extension)) {
+        if (IMAGE_EXTENSIONS.has(file.extension)) {
             span.addClass('media-embed', 'image-embed', 'is-loaded');
             span.createEl('img', { attr: { src: app.vault.getResourcePath(file), alt: span.getAttribute('alt') ?? '' } });
         } else if (file.extension === 'md' && depth < 2) {
             span.addClass('markdown-embed', 'inline-embed', 'is-loaded');
             const content = span.createDiv('markdown-embed-content');
             let text = await app.vault.cachedRead(file);
-            if (subpath) text = sliceSubpath(text, subpath);
+            if (subpath) text = text.slice(...(subpathRange(text, subpath) ?? [0, 0]));
             await renderMarkdownInto(app, text, content.createDiv('markdown-preview-view markdown-rendered'), file.path, component, depth + 1);
         } else if (file.extension !== 'md' && app.embedRegistry.isExtensionRegistered(file.extension)) {
             span.addClass('is-loaded');
@@ -362,10 +363,12 @@ async function resolveEmbeds(app: App, el: HTMLElement, sourcePath: string, comp
     }
 }
 
-/** The part of a note a `#heading` or `#^block` subpath names. */
-function sliceSubpath(text: string, subpath: string): string {
+/** Where the part of a note a `#heading` or `#^block` subpath names starts and ends, without its last line break; null when the note has none. */
+export function subpathRange(text: string, subpath: string): [from: number, to: number] | null {
     const found = resolveSubpath(parseMetadata(text), subpath);
-    return found ? text.slice(found.start.offset, found.end ? found.end.offset : text.length).replace(/\n$/, '') : '';
+    if (!found) return null;
+    const end = found.end ? found.end.offset : text.length;
+    return [found.start.offset, end > found.start.offset && text[end - 1] === '\n' ? end - 1 : end];
 }
 
 function sectionTag(section: SectionCache): string {
@@ -431,7 +434,8 @@ export async function renderMarkdownInto(app: App | null, markdown: string, el: 
         sectionInfo.set(div, { text: markdown, lineStart: from, lineEnd: to });
         const fence = section.type === 'code' ? /^(\s*)(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n]*\n([\s\S]*?)(?:\n\s*\2[`~]*\s*)?$/.exec(text) : null;
         const lang = fence?.[3] ?? '';
-        const processor = lang ? MarkdownPreviewRenderer.codeBlockProcessors.get(lang) : undefined;
+        const registered = lang ? MarkdownPreviewRenderer.codeBlockProcessors.get(lang) : undefined;
+        const processor = registered ?? (lang === 'mermaid' ? renderMermaid : undefined);
         if (fence && processor) {
             div.addClass('el-pre');
             const block = div.createDiv(`block-language-${lang}`);

@@ -168,6 +168,16 @@ export interface PluginBundle {
 /** Calls the plugin's module code with a CommonJS `require`; returns its exports. */
 export type ModuleRunner = (code: string, require: (id: string) => unknown, sourceUrl: string) => Record<string, unknown>;
 
+/** What plugins' code runs in. */
+export interface PluginEnvironment {
+    /** The module table plugins `require` from. */
+    requireModule: (id: string) => unknown;
+    /** The same with the `Platform` of a tablet, for plugins that fail to load with the first. */
+    requireOnTablet: (id: string) => unknown;
+    /** How plugin code runs; defaults to indirect eval, as in Obsidian. */
+    runModule?: ModuleRunner;
+}
+
 /** Runs CommonJS code as Obsidian does: wrapped in a function of require, module and exports, evaluated globally. */
 export const evalModule: ModuleRunner = (code, require, sourceUrl) => {
     const module = { exports: {} as Record<string, unknown> };
@@ -190,7 +200,8 @@ export class Plugins {
     /** Errors thrown while loading, by plugin id, for tests and the app. */
     loadErrors = new Map<string, unknown>();
     /** The module table plugins `require` from. */
-    readonly requireModule: (id: string) => unknown;
+    readonly requireModule: PluginEnvironment['requireModule'];
+    private readonly requireOnTablet: PluginEnvironment['requireOnTablet'];
     private readonly runModule: ModuleRunner;
 
     /** Updates found by checkForUpdates; the engine never finds any. */
@@ -200,10 +211,11 @@ export class Plugins {
     private repos: Promise<Map<string, string> | null> | null = null;
 
     /** Requires: `app.loadLocalStorage` works (the App sets its storage key before making its plugin manager). */
-    constructor(app: App, requireModule: (id: string) => unknown, runModule: ModuleRunner = evalModule) {
+    constructor(app: App, environment: PluginEnvironment) {
         this.app = app;
-        this.requireModule = requireModule;
-        this.runModule = runModule;
+        this.requireModule = environment.requireModule;
+        this.requireOnTablet = environment.requireOnTablet;
+        this.runModule = environment.runModule ?? evalModule;
         this.trusted = app.loadLocalStorage(TRUST_KEY) === true;
     }
 
@@ -419,8 +431,9 @@ export class Plugins {
     }
 
     /**
-     * Evaluates plugin `id`'s main.js, constructs its plugin class and loads it; errors are kept in loadErrors.
-     * Promises: nothing runs while the vault's plugins may not (`isEnabled()` false).
+     * Evaluates plugin `id`'s main.js, constructs its plugin class and loads it. A plugin that fails is tried again as on
+     * a tablet, where it cannot expect Node, unless it is for desktops only; the first error is kept in loadErrors when
+     * that fails too. Promises: nothing runs while the vault's plugins may not (`isEnabled()` false).
      */
     async loadPlugin(id: string): Promise<boolean> {
         const manifest = this.manifests[id];
@@ -429,13 +442,35 @@ export class Plugins {
             this.loadErrors.set(id, new Error('Restricted mode is on.'));
             return false;
         }
+        try {
+            await this.run(manifest, this.requireModule);
+            return true;
+        } catch (e) {
+            if (manifest.isDesktopOnly !== true) {
+                try {
+                    await this.run(manifest, this.requireOnTablet);
+                    console.warn(`Plugin ${id} loads only as on a tablet`, e);
+                    return true;
+                } catch {
+                    // The first error says more: the engine's own platform is the desktop.
+                }
+            }
+            this.loadErrors.set(id, e);
+            console.error(`Plugin failure: ${id}`, e);
+            return false;
+        }
+    }
+
+    /** Runs a plugin's code with `require` and loads its plugin. When that throws, what it registered before (commands, views, events, styles) is gone again. */
+    private async run(manifest: PluginManifest, require: (id: string) => unknown): Promise<void> {
+        const { id } = manifest;
         const dir = manifest.dir ?? `${this.app.vault.configDir}/plugins/${id}`;
         try {
             const bundle = this.bundles.get(id);
             const code = bundle?.main ?? (await this.app.vault.adapter.read(`${dir}/main.js`));
             let styles = bundle?.styles;
             if (styles === undefined && (await this.app.vault.adapter.exists(`${dir}/styles.css`))) styles = await this.app.vault.adapter.read(`${dir}/styles.css`);
-            const exports = this.runModule(code, this.requireModule, `plugin:${encodeURIComponent(id)}`);
+            const exports = this.runModule(code, require, `plugin:${encodeURIComponent(id)}`);
             // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- A plugin's export; checked to be a function next.
             const PluginClass = (exports['default'] ?? exports) as new (app: App, manifest: PluginManifest) => Plugin;
             if (typeof PluginClass !== 'function') throw new Error(`Plugin ${id} exports no class.`);
@@ -448,13 +483,9 @@ export class Plugins {
             const plugin = new PluginClass(this.app, manifest);
             this.plugins[id] = plugin;
             await this.loadComponent(plugin);
-            return true;
         } catch (e) {
-            this.loadErrors.set(id, e);
-            console.error(`Plugin failure: ${id}`, e);
-            // What it registered before failing (commands, views, events, styles) goes with it.
             await this.disablePlugin(id).catch((err: unknown) => console.error(err));
-            return false;
+            throw e;
         }
     }
 
