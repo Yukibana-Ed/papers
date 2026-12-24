@@ -1579,11 +1579,12 @@ button.mod-warning {
     text-align: center;
 }
 
-/* Properties (properties.ts) */
+/* Properties (metadata-editor.ts, property-fields.ts) */
 
 .metadata-container {
     padding-block-end: 16px;
     font-size: var(--font-ui-small);
+    line-height: 20px;
 }
 
 .metadata-properties-heading {
@@ -1594,17 +1595,33 @@ button.mod-warning {
 
 .metadata-property {
     display: grid;
-    grid-template-columns: minmax(7em, 12em) 1fr;
+    grid-template-columns: minmax(7em, 12em) minmax(0, 1fr) auto;
     align-items: start;
     min-height: 28px;
-    line-height: 20px;
     border-block-end: 1px solid var(--background-modifier-border);
+    outline: none;
+}
+
+.metadata-property.is-selected,
+.metadata-property:focus {
+    background: var(--background-modifier-hover);
 }
 
 .metadata-property > * {
     min-width: 0;
     padding: 4px;
     overflow-wrap: anywhere;
+}
+
+.metadata-property-warning {
+    display: flex;
+    align-items: center;
+    height: 28px;
+    color: var(--text-warning);
+}
+
+.metadata-property-warning:empty {
+    display: none;
 }
 
 .metadata-property-key {
@@ -1615,13 +1632,56 @@ button.mod-warning {
 
 .metadata-property-icon {
     display: inline-flex;
+    flex: none;
     align-items: center;
     height: 20px;
+    cursor: pointer;
 }
 
-.metadata-property-icon .svg-icon {
+.metadata-property-icon:hover {
+    color: var(--text-normal);
+}
+
+:is(.metadata-property-icon, .metadata-property-warning, .metadata-add-button-icon) .svg-icon {
     width: var(--icon-xs);
     height: var(--icon-xs);
+}
+
+/* What is typed in a row looks like text: the row's own line is enough of a frame. */
+.metadata-container :is(.metadata-property-key-input, .metadata-input) {
+    width: 100%;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: none;
+    box-shadow: none;
+    color: inherit;
+    font: inherit;
+}
+
+.metadata-container .metadata-input {
+    width: auto;
+    min-width: 12em;
+}
+
+.metadata-container .metadata-input-checkbox {
+    display: block;
+    margin: 2px 0;
+}
+
+:is(.metadata-input-longtext, .multi-select-input, .metadata-property-value-item) {
+    min-height: 20px;
+    outline: none;
+    white-space: pre-wrap;
+}
+
+.metadata-property-value-item.mod-unknown {
+    color: var(--text-muted);
+}
+
+.metadata-link {
+    cursor: text;
 }
 
 .metadata-link-inner {
@@ -1632,13 +1692,69 @@ button.mod-warning {
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
+    cursor: text;
+}
+
+.multi-select-input {
+    flex: 1;
+    min-width: 4em;
 }
 
 .multi-select-pill {
+    display: flex;
+    align-items: center;
+    max-width: 100%;
     padding: 0 8px;
     border-radius: 1em;
+    outline: none;
     background: var(--tag-background);
     color: var(--tag-color);
+    cursor: default;
+}
+
+.multi-select-pill:focus {
+    background: var(--interactive-accent);
+    color: var(--text-on-accent);
+}
+
+.multi-select-pill:focus .metadata-link-inner {
+    color: inherit;
+}
+
+.multi-select-pill-remove-button {
+    display: inline-flex;
+    margin-inline: 4px -4px;
+    cursor: pointer;
+}
+
+.multi-select-pill-remove-button .svg-icon {
+    width: 12px;
+    height: 12px;
+}
+
+.metadata-add-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-block-start: 4px;
+    padding: 4px;
+    border-radius: var(--button-radius);
+    outline: none;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.metadata-add-button:is(:hover, :focus) {
+    background: var(--background-modifier-hover);
+    color: var(--text-normal);
+}
+
+.metadata-add-button-icon {
+    display: inline-flex;
+}
+
+.suggestion-container.mod-property {
+    font-size: var(--font-ui-small);
 }
 
 /* Hotkeys: beside commands in the palette, and on the Hotkeys settings page. */

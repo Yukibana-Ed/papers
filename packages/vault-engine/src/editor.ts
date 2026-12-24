@@ -28,12 +28,13 @@ import { Compartment, EditorSelection, EditorState, type Extension, type StateCo
 import { EditorView, keymap, type ViewUpdate } from '@codemirror/view';
 import type { App } from './app.ts';
 import { editorMenu } from './editor-menu.ts';
-import { editorInfo, editorInfoField, editorState, livePreview, type MarkdownFileInfo } from './editor-state.ts';
+import { editorInfo, editorInfoField, editorState, livePreview, type MarkdownFileInfo, mirrored } from './editor-state.ts';
 import { cellLanguage, noteLanguage, treeClasses } from './editor-tree.ts';
 import { noteFolding } from './folding.ts';
 import * as format from './formatting.ts';
 import { livePreviewExtensions, previewedLinkAt } from './live-preview.ts';
-import { type CellEditor, mirrored, openCell as openTableCell } from './table-editor.ts';
+import { resetProperties } from './property-block.ts';
+import { type CellEditor, openCell as openTableCell } from './table-editor.ts';
 import { Keymap, PopoverSuggest, type Instruction } from './ui.ts';
 import type { TFile } from './vault.ts';
 
@@ -401,6 +402,7 @@ const undoHistory = new Compartment();
 export function openText(view: EditorView, text: string, cursor: number): void {
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: cursor }, effects: undoHistory.reconfigure([]) });
     view.dispatch({ effects: undoHistory.reconfigure(history()) });
+    resetProperties(view);
 }
 
 /** Creates a Markdown editor, with the extensions plugins registered in a compartment the app reconfigures. */

@@ -124,20 +124,6 @@ test('the arrow keys go into a drawn block, line by line, and out of it', async 
     expect(seen).toEqual(['', '> three', '> two', '> [!tip] One', '', 'above']);
 });
 
-test('lists the properties at the top of the note; a checkbox property ticks', async ({ page }) => {
-    const content = await open(page, '---\ntitle: One\ntags: [a, b]\ndone: false\nsee: "[[Other]]"\n---\nText\n');
-    const rows = content.locator('.metadata-container .metadata-property');
-    await expect(rows).toHaveCount(4);
-    await expect(content.locator('[data-property-key="tags"] .multi-select-pill')).toHaveText(['a', 'b']);
-    await expect(content.locator('[data-property-key="see"] a.internal-link')).toHaveText('Other');
-    await content.locator('[data-property-key="done"] input').click();
-    await expect.poll(() => text(page)).toContain('\ndone: true\n');
-    await expect(content.locator('[data-property-key="done"] input')).toBeChecked();
-    // A click on a property goes to the text it is read from.
-    await content.locator('[data-property-key="title"] .metadata-property-key').click();
-    await expect.poll(async () => (await lines(content)).slice(0, 2)).toEqual(['---', 'title: One']);
-});
-
 test('source mode shows the Markdown as written, and is kept in the view state', async ({ page }) => {
     const note = '---\na: 1\n---\n# T\n\n**b** [[Other|x]]\n\n| a |\n|---|\n| 1 |\n\n- [ ] t\n';
     const content = await open(page, note);

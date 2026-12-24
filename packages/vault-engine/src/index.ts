@@ -105,6 +105,7 @@ export async function createEngine(options: EngineOptions): Promise<App> {
     await app.metadataCache.initialize();
     await app.customCss.load();
     await app.hotkeyManager.load();
+    await app.metadataTypeManager.load();
     await app.plugins.loadManifests();
     if (options.trustPlugins === true) await app.plugins.setEnable(true);
     else if (app.plugins.isEnabled()) await app.plugins.loadEnabledFromConfig();

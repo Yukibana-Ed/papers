@@ -7,13 +7,13 @@ import { clipboardEvents, ClipboardManager } from './clipboard.ts';
 import { MarkdownEditMode } from './edit-mode.ts';
 import { createEditorView, Editor, linkClicks, openText, setLivePreview, updateEditorInfo, type EditorPosition } from './editor.ts';
 import { editorMenu } from './editor-menu.ts';
-import type { MarkdownFileInfo } from './editor-state.ts';
+import { type MarkdownFileInfo, mirrored } from './editor-state.ts';
 import { Component } from './events.ts';
 import { setIcon, setTooltip } from './icons.ts';
 import { resolveSubpath } from './metadata.ts';
-import { renderProperties } from './properties.ts';
+import type { MetadataEditor } from './metadata-editor.ts';
+import { addProperty, metadataEditorOf, propertiesIn } from './property-block.ts';
 import { MarkdownRenderer, renderMarkdownInto } from './render.ts';
-import { mirrored } from './table-editor.ts';
 import { Menu, Scope } from './ui.ts';
 import { debounce, getFrontMatterInfo, isRecord, type Debouncer } from './util.ts';
 import { TFile, type TAbstractFile } from './vault.ts';
@@ -343,7 +343,7 @@ export class MarkdownPreviewView extends MarkdownRenderer {
         for (const c of this._children.slice()) this.removeChild(c);
         const { app, file } = this.view;
         const text = this.view.getViewData();
-        if (app.vault.getConfig('propertiesInDocument') === 'visible') renderProperties(app, text, sizer, file?.path ?? '');
+        if (app.vault.getConfig('propertiesInDocument') === 'visible') sizer.append(this.view.metadataEditor.containerEl);
         await renderMarkdownInto(app, text, sizer, file?.path ?? '', this);
         this.onRenderComplete();
     }
@@ -466,6 +466,34 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
         this.setViewData('', true);
     }
 
+    /** The note's properties, as plugins reach them. */
+    get metadataEditor(): MetadataEditor {
+        return metadataEditorOf(this.cmView);
+    }
+
+    /** Whether a property can be added where the note is shown now: the reading view may show none. */
+    get canAddProperty(): boolean {
+        return this.file !== null && (this.currentMode.type === 'source' || this.app.vault.getConfig('propertiesInDocument') === 'visible');
+    }
+
+    /** Adds a property to the note: a field for it where the note shows its properties, else a line in its front matter. */
+    addProperty(): void {
+        if (this.currentMode.type === 'preview') this.metadataEditor.addProperty();
+        else addProperty(this.cmView);
+    }
+
+    override onPaneMenu(menu: Menu, source: string): void {
+        super.onPaneMenu(menu, source);
+        if (this.canAddProperty)
+            menu.addItem(item =>
+                item
+                    .setSection('action')
+                    .setTitle('Add file property')
+                    .setIcon('lucide-archive')
+                    .onClick(() => this.addProperty()),
+            );
+    }
+
     /** 'source' or 'preview'. */
     getMode(): 'source' | 'preview' {
         return this.currentMode.type;
@@ -503,6 +531,7 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
         this.currentMode.hide();
         this.currentMode = this.modes[mode];
         this.currentMode.show();
+        if (mode === 'source') propertiesIn(this.cmView).append(this.metadataEditor.containerEl);
         setIcon(this.modeButton, mode === 'source' ? 'lucide-book-open' : 'lucide-pencil');
         setTooltip(this.modeButton, this.app.workspace.describeCommand(mode === 'source' ? 'Reading view' : 'Editing view', 'markdown:toggle-preview'));
         if (changed) this.app.workspace.trigger('layout-change');

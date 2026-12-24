@@ -1361,6 +1361,7 @@ export class Workspace extends Events {
         add('Split right', 'lucide-separator-vertical', () => this.splitLeaf(leaf, 'vertical'));
         add('Split down', 'lucide-separator-horizontal', () => this.splitLeaf(leaf, 'horizontal'));
         leaf.view.onTabMenu(menu);
+        leaf.view.onPaneMenu(menu, 'tab-header');
         const file = leaf.view instanceof FileView ? leaf.view.file : null;
         if (file) this.trigger('file-menu', menu, file, 'tab-header', leaf);
         menu.showAtMouseEvent(evt);

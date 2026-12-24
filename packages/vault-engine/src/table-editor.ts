@@ -4,11 +4,11 @@
 // keeps showing it until the cursor leaves.
 
 import { redo, undo } from '@codemirror/commands';
-import { Annotation, EditorState, type Extension, Facet, Prec, StateEffect, StateField, type Text, Transaction } from '@codemirror/state';
+import { EditorState, type Extension, Facet, Prec, StateEffect, StateField, type Text, Transaction } from '@codemirror/state';
 import { type DecorationSet, EditorView, keymap, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import type { App } from './app.ts';
 import type { Editor } from './editor.ts';
-import { editorLivePreviewField, revealedField } from './editor-state.ts';
+import { editorLivePreviewField, mirrored, revealedField } from './editor-state.ts';
 import { Component } from './events.ts';
 import { setIcon, setTooltip } from './icons.ts';
 import { editsOnPress, linksIn, MarkdownWidget } from './preview-widget.ts';
@@ -33,9 +33,6 @@ export interface TableSetup {
 }
 
 const setup = Facet.define<TableSetup, TableSetup | null>({ combine: ([first]) => first ?? null });
-
-/** On transactions that carry text and selection between a cell's editor and the note. */
-export const mirrored = Annotation.define<boolean>();
 
 /** Shows the Markdown of the table around a position until the cursor leaves it. */
 const showMarkdown = StateEffect.define<number>();
@@ -383,6 +380,14 @@ class TableEditing {
         return other.row === row && other.col === col ? { table, row, col } : null;
     }
 
+    /** The open cell, unless the note's selection has just left it. */
+    get current(): TableCell | null {
+        const { cell, pending } = this;
+        if (!cell || !pending) return cell;
+        const target = this.target();
+        return target?.table.cellAt(target.row, target.col) === cell.cell.el ? cell : null;
+    }
+
     /** Brings the open cell in line with the note: opens the one the selection is in, closes any other. */
     private sync(): void {
         const { view } = this;
@@ -602,7 +607,7 @@ const editing = ViewPlugin.fromClass(TableEditing);
 const editingOf = (view: EditorView): TableEditing | null => view.plugin(editing);
 
 /** The cell of a table in `view` that is being edited, or null. */
-export const openCell = (view: EditorView): TableCell | null => editingOf(view)?.cell ?? null;
+export const openCell = (view: EditorView): TableCell | null => editingOf(view)?.current ?? null;
 
 /** Goes from the text around a drawn table into it, at the column under `x`. Returns whether a table starts (or, going up, ends) at `pos`. */
 export function enterTable(view: EditorView, pos: number, forward: boolean, x: number): boolean {

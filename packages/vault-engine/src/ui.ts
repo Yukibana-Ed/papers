@@ -284,7 +284,8 @@ class SuggestionList<T> {
         this.owner = owner;
     }
 
-    setSuggestions(values: T[]): void {
+    /** Shows `values`, the one at `selected` chosen; -1 for none. */
+    setSuggestions(values: T[], selected = 0): void {
         this.containerEl.empty();
         this.containerEl.scrollTop = 0;
         this.values = values;
@@ -299,7 +300,8 @@ class SuggestionList<T> {
             el.addEventListener('mousemove', () => this.setSelectedItem(i));
             return el;
         });
-        this.setSelectedItem(0);
+        this.selectedItem = -1;
+        if (selected >= 0) this.setSelectedItem(selected);
     }
 
     /** Selects the suggestion at `index` (wrapping around); `scroll` brings it into view, as the arrow keys do. */
@@ -314,7 +316,7 @@ class SuggestionList<T> {
     }
 
     moveUp(): void {
-        this.setSelectedItem(this.selectedItem - 1, true);
+        this.setSelectedItem(Math.max(this.selectedItem, 0) - 1, true);
     }
 
     moveDown(): void {
@@ -473,8 +475,9 @@ export abstract class PopoverSuggest<T> {
             return false;
         });
         this.scope.register([], 'Enter', e => {
+            // With nothing chosen the key is the field's.
+            if (!this.suggestions.useSelectedItem(e)) return true;
             e.preventDefault();
-            this.suggestions.useSelectedItem(e);
             return false;
         });
         this.scope.register([], 'Escape', () => {
@@ -512,6 +515,8 @@ export abstract class PopoverSuggest<T> {
 export abstract class AbstractInputSuggest<T> extends PopoverSuggest<T> {
     limit = 100;
     textInputEl: HTMLInputElement | HTMLDivElement;
+    /** Whether the first suggestion is chosen before one is pointed at. */
+    protected preselect = true;
     private selectCallback: ((value: T, evt: MouseEvent | KeyboardEvent) => unknown) | undefined;
 
     constructor(app: App, textInputEl: HTMLInputElement | HTMLDivElement) {
@@ -529,7 +534,7 @@ export abstract class AbstractInputSuggest<T> extends PopoverSuggest<T> {
             this.close();
             return;
         }
-        this.suggestions.setSuggestions(values);
+        this.suggestions.setSuggestions(values, this.preselect ? 0 : -1);
         this.open();
         const r = this.textInputEl.getBoundingClientRect();
         this.suggestEl.setCssStyles({ position: 'fixed', left: `${r.left}px`, top: `${r.bottom}px`, minWidth: `${r.width}px` });

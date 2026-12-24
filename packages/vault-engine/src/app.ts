@@ -12,6 +12,8 @@ import { EmbedRegistry } from './embed.ts';
 import { Component, Events } from './events.ts';
 import { setIcon } from './icons.ts';
 import { MetadataCache } from './metadata.ts';
+import { isInProperties } from './metadata-editor.ts';
+import { MetadataTypeManager } from './property-types.ts';
 import { Plugins, type PluginEnvironment } from './plugin.ts';
 import type { SettingTab } from './settings.ts';
 import { HotkeyManager, type Hotkey } from './hotkeys.ts';
@@ -115,9 +117,14 @@ export class Commands {
         return Object.values(this.commands);
     }
 
+    /** The editor a command acts on; null while the keyboard is in a note's properties, which are not its text. */
+    private get editorInfo(): MarkdownFileInfo | null {
+        return isInProperties() ? null : this.app.workspace.activeEditor;
+    }
+
     /** Whether `command` can run now (its check callback says so, or the editor it needs is there). */
     isAvailable(command: Command): boolean {
-        const info = this.app.workspace.activeEditor;
+        const info = this.editorInfo;
         if (command.editorCheckCallback) return info?.editor ? command.editorCheckCallback(true, info.editor, info) === true : false;
         if (command.editorCallback) return Boolean(info?.editor);
         if (command.checkCallback) return command.checkCallback(true) === true;
@@ -126,7 +133,7 @@ export class Commands {
 
     /** Runs `command` if it can run now; true when it ran. */
     executeCommand(command: Command): boolean {
-        const info = this.app.workspace.activeEditor;
+        const info = this.editorInfo;
         if (command.editorCheckCallback) {
             if (!info?.editor || command.editorCheckCallback(true, info.editor, info) !== true) return false;
             command.editorCheckCallback(false, info.editor, info);
@@ -541,184 +548,6 @@ export class FileManager {
     async createNewFile(folder: TFolder | null, name = 'Untitled', extension = 'md', data = ''): Promise<TFile> {
         const parent = folder ?? this.getNewFileParent('');
         return this.app.vault.create(this.app.vault.getAvailablePath(parent.isRoot() ? name : `${parent.path}/${name}`, extension), data);
-    }
-}
-
-/** A property name with its type, as plugins read it from the property type registry. */
-export interface PropertyInfo {
-    name: string;
-    type: string;
-    count?: number;
-}
-
-/** The type a property value suggests, by the kinds the Help names: list, number, checkbox, date, date & time, text. */
-function inferPropertyType(key: string, value: unknown): string {
-    const k = key.toLowerCase();
-    if (k === 'tags' || k === 'aliases') return k;
-    if (Array.isArray(value)) return 'multitext';
-    if (typeof value === 'number') return 'number';
-    if (typeof value === 'boolean') return 'checkbox';
-    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return 'datetime';
-    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) return 'date';
-    return 'text';
-}
-
-/** What a property widget's `render` gets: where the value goes and how to report a change. */
-export interface PropertyRenderContext {
-    app: App;
-    key: string;
-    sourcePath: string;
-    onChange(value: unknown): void;
-    blur(): void;
-}
-
-/** How one property type is shown and edited (the `registeredTypeWidgets` plugins patch). */
-export interface PropertyWidget {
-    type: string;
-    icon: string;
-    name(): string;
-    default(): unknown;
-    validate(value: unknown): boolean;
-    render(el: HTMLElement, data: { key: string; type: string; value: unknown }, ctx: PropertyRenderContext): { focus(): void };
-}
-
-function inputWidget(
-    type: string,
-    icon: string,
-    label: string,
-    inputType: string,
-    validate: (value: unknown) => boolean,
-    read: (input: HTMLInputElement) => unknown,
-): PropertyWidget {
-    return {
-        type,
-        icon,
-        name: () => label,
-        default: () => (type === 'checkbox' ? false : type === 'multitext' || type === 'tags' || type === 'aliases' ? [] : null),
-        validate,
-        render(el, data, ctx) {
-            const input = el.createEl('input', { cls: `metadata-input metadata-input-${inputType}`, type: inputType });
-            const value = data.value;
-            if (inputType === 'checkbox') input.checked = value === true;
-            else input.value = Array.isArray(value) ? value.map(String).join(', ') : typeof value === 'string' || typeof value === 'number' ? String(value) : '';
-            input.addEventListener('change', () => ctx.onChange(read(input)));
-            input.addEventListener('blur', () => ctx.blur());
-            return { focus: () => input.focus() };
-        },
-    };
-}
-
-const listOf = (input: HTMLInputElement) =>
-    input.value
-        .split(',')
-        .map(v => v.trim())
-        .filter(Boolean);
-const isText = (v: unknown) => v === null || typeof v === 'string';
-const isList = (v: unknown) => v === null || Array.isArray(v);
-
-/** The widgets for the property types the Help names, plus `unknown` for values no type fits. */
-function propertyWidgets(): Record<string, PropertyWidget> {
-    return {
-        text: inputWidget('text', 'lucide-text', 'Text', 'text', isText, i => i.value),
-        multitext: inputWidget('multitext', 'lucide-list', 'List', 'text', isList, listOf),
-        number: inputWidget(
-            'number',
-            'lucide-binary',
-            'Number',
-            'number',
-            v => v === null || typeof v === 'number',
-            i => (i.value === '' ? null : Number(i.value)),
-        ),
-        checkbox: inputWidget(
-            'checkbox',
-            'lucide-check-square',
-            'Checkbox',
-            'checkbox',
-            v => v === null || typeof v === 'boolean',
-            i => i.checked,
-        ),
-        date: inputWidget('date', 'lucide-calendar', 'Date', 'date', isText, i => i.value || null),
-        datetime: inputWidget('datetime', 'lucide-clock', 'Date & time', 'datetime-local', isText, i => i.value || null),
-        aliases: inputWidget('aliases', 'lucide-forward', 'Aliases', 'text', isList, listOf),
-        tags: inputWidget('tags', 'lucide-tags', 'Tags', 'text', isList, listOf),
-        unknown: inputWidget(
-            'unknown',
-            'lucide-file-question',
-            'Unknown',
-            'text',
-            () => true,
-            i => i.value,
-        ),
-    };
-}
-
-/**
- * The vault's property types: one type per property name across the vault (Help: Properties). Names are compared
- * lowercased. A type someone set wins; otherwise the type is read from the first value seen.
- */
-export class MetadataTypeManager extends Events {
-    /** Types set by name (lowercased). */
-    types: Record<string, PropertyInfo> = {};
-    /** The widget of each type, by type name. */
-    registeredTypeWidgets: Record<string, PropertyWidget> = propertyWidgets();
-    private readonly app: App;
-
-    constructor(app: App) {
-        super();
-        this.app = app;
-    }
-
-    /** Every property in the vault by lowercased name, as getAllProperties gives it. */
-    get properties(): Record<string, PropertyInfo> {
-        return this.getAllProperties();
-    }
-
-    /** The type set for property `name` (any case), or null when none was set. */
-    getAssignedWidget(name: string): string | null {
-        return this.types[name.toLowerCase()]?.type ?? null;
-    }
-
-    getAssignedType(name: string): string | null {
-        return this.getAssignedWidget(name);
-    }
-
-    /** The widget of `type`; the `unknown` widget for a type with none. */
-    getWidget(type: string): PropertyWidget {
-        return this.registeredTypeWidgets[type] ?? this.registeredTypeWidgets['unknown'] ?? propertyWidgets()['text']!;
-    }
-
-    /** The widget `value` suggests for property `key` (inferred) and the one its type calls for (expected). */
-    getTypeInfo(property: { key: string; value: unknown }): { inferred: PropertyWidget; expected: PropertyWidget } {
-        const inferred = this.getWidget(inferPropertyType(property.key, property.value));
-        return { inferred, expected: this.getWidget(this.getPropertyInfo(property.key).type) };
-    }
-
-    /** Every property used in the vault's front matter, by lowercased name, with its type and how many notes use it. */
-    getAllProperties(): Record<string, PropertyInfo> {
-        const out: Record<string, PropertyInfo> = {};
-        for (const file of this.app.vault.getMarkdownFiles()) {
-            const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
-            if (!fm) continue;
-            for (const [name, value] of Object.entries(fm)) {
-                const key = name.toLowerCase();
-                const known = out[key];
-                if (known) known.count = (known.count ?? 0) + 1;
-                else out[key] = { name, type: this.types[key]?.type ?? inferPropertyType(name, value), count: 1 };
-            }
-        }
-        return out;
-    }
-
-    /** The property `name` (any case) with its type; a property no note uses is `text` unless a type was set. */
-    getPropertyInfo(name: string): PropertyInfo {
-        const key = name.toLowerCase();
-        return this.getAllProperties()[key] ?? this.types[key] ?? { name, type: inferPropertyType(name, undefined) };
-    }
-
-    /** Sets the type of property `name` for the whole vault. */
-    setType(name: string, type: string): void {
-        this.types[name.toLowerCase()] = { name, type };
-        this.trigger('changed', name);
     }
 }
 

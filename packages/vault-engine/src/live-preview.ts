@@ -14,7 +14,7 @@ import { noteTree, topBlocks } from './editor-tree.ts';
 import { Component } from './events.ts';
 import { setIcon, setTooltip } from './icons.ts';
 import { editsOnPress, linksIn, MarkdownWidget } from './preview-widget.ts';
-import { frontMatterValues, renderProperties } from './properties.ts';
+import { changesFrontMatter, drawnFrontMatter, enterProperties, metadataEditorOf, propertyBlock } from './property-block.ts';
 import { MarkdownPreviewRenderer, renderInlineInto, renderMarkdownInto, renderMath, texOf } from './render.ts';
 import { enterTable, tableEditing, type TableSetup, tableWidget, typedTableField } from './table-editor.ts';
 import { parseLinktext } from './util.ts';
@@ -22,7 +22,7 @@ import { parseLinktext } from './util.ts';
 /** What makes live preview draw its blocks again: a code block processor came or went, or links resolve differently. */
 export const refreshPreview = StateEffect.define();
 
-type BlockKind = 'callout' | 'code' | 'embed' | 'html' | 'math' | 'properties' | 'table';
+type BlockKind = 'callout' | 'code' | 'embed' | 'html' | 'math' | 'table';
 
 /** The element classes of a drawn block, by kind; plugins and themes select these. */
 const BLOCK_CLASS: Record<Exclude<BlockKind, 'table'>, string> = {
@@ -31,7 +31,6 @@ const BLOCK_CLASS: Record<Exclude<BlockKind, 'table'>, string> = {
     embed: 'cm-embed-block markdown-rendered cm-embed',
     html: 'cm-embed-block markdown-rendered cm-html-embed',
     math: 'cm-embed-block markdown-rendered cm-math-block',
-    properties: 'cm-embed-block',
 };
 
 /** Puts the cursor at `pos`, which shows the Markdown there. */
@@ -73,7 +72,6 @@ class BlockWidget extends MarkdownWidget {
         });
         if (kind === 'embed') return renderInlineInto(app, source, el, path, component);
         if (kind === 'math') return el.append(renderMath(texOf(source.trim()).tex, true));
-        if (kind === 'properties') return renderProperties(app, source, el, path, value => setCheckbox(view, start(), value));
         return this.render(el, component, view);
     }
 
@@ -84,20 +82,6 @@ class BlockWidget extends MarkdownWidget {
         const indent = /^[ \t]*/.exec(this.source)?.[0] ?? '';
         const source = indent ? this.source.replaceAll(`\n${indent}`, '\n').slice(indent.length) : this.source;
         return renderMarkdownInto(this.app, source, el, this.path, component, { flat: true, within: { frontmatter, now } });
-    }
-}
-
-/** Sets a checkbox property in the front matter that starts at `from`. */
-function setCheckbox(view: EditorView, from: number, { key, checked }: { key: string; checked: boolean }): void {
-    const { doc } = view.state;
-    for (let n = doc.lineAt(from).number + 1; n <= doc.lines; n++) {
-        const line = doc.line(n);
-        if (line.text.startsWith('---')) return;
-        const m = /^("?)(.*?)\1:[ \t]*(true|false)?[ \t]*$/.exec(line.text);
-        if (m?.[2] !== key) continue;
-        const colon = line.from + line.text.lastIndexOf(':') + 1;
-        view.dispatch({ changes: { from: colon, to: line.to, insert: ` ${checked}` } });
-        return;
     }
 }
 
@@ -292,7 +276,7 @@ function drawBlocks(state: EditorState): DecorationSet {
     const revealed = state.field(revealedField);
     const path = file?.path ?? '';
     const typed = state.field(typedTableField);
-    const found: Range<Decoration>[] = [];
+    const found = drawnFrontMatter(state);
     const draw = ({ kind, source, language }: Drawable, from: number, to: number) => {
         if (language !== undefined && !isProcessed(language)) return;
         if (kind === 'table') {
@@ -305,16 +289,6 @@ function drawBlocks(state: EditorState): DecorationSet {
         else if (kind === 'embed' || kind === 'math') found.push(Decoration.widget({ widget, block: true, side: 1 }).range(to));
     };
     for (const { block, from } of topBlocks(noteTree(state))) {
-        if (block.type.name === 'FrontMatter') {
-            const shown = app.vault.getConfig('propertiesInDocument');
-            // The front matter's node ends after its last line break.
-            const source = state.doc.sliceString(from, from + block.length).replace(/\n$/, '');
-            const to = from + source.length;
-            if (shown === 'source' || !frontMatterValues(source)) continue;
-            if (shown !== 'hidden') draw({ kind: 'properties', from, to, source }, from, to);
-            else if (!isRevealed(revealed, from, to)) found.push(Decoration.replace({ block: true }).range(from, to));
-            continue;
-        }
         for (const d of drawablesOf(block, from, state)) draw(d, from + d.from, from + d.to);
     }
     return Decoration.set(found, true);
@@ -326,6 +300,7 @@ function changesPreview(tr: Transaction): boolean {
     return (
         tr.docChanged ||
         noteTree(a) !== noteTree(b) ||
+        changesFrontMatter(tr) ||
         a.field(revealedField) !== b.field(revealedField) ||
         a.field(typedTableField) !== b.field(typedTableField) ||
         a.field(editorLivePreviewField) !== b.field(editorLivePreviewField) ||
@@ -517,6 +492,7 @@ function enterBlock(view: EditorView, forward: boolean, extend: boolean): boolea
     if (ranges.length > 1 || (!extend && !main.empty)) return false;
     const { doc } = state;
     const next = view.moveVertically(main, forward).head;
+    if (!forward && !extend && enterProperties(view, next)) return true;
     const passed: number[] = [];
     state.field(drawnBlocks).between(Math.min(main.head, next), Math.max(main.head, next), (from, to) => {
         if (from < to && (forward ? from > main.head : to < main.head)) passed.push(forward ? from : to);
@@ -539,12 +515,19 @@ const blockKeys = Prec.high(
 
 /** Live preview, for an editor with the fields of editor-state.ts and the language of editor-tree.ts; `openCell` makes the editors of table cells. */
 export function livePreviewExtensions(openCell: TableSetup['openCell']): Extension {
-    return [tableEditing({ blocks: drawnBlocks, openCell }), drawnBlocks, blockKeys, ViewPlugin.fromClass(InlinePreview, { decorations: plugin => plugin.decorations })];
+    return [
+        propertyBlock,
+        tableEditing({ blocks: drawnBlocks, openCell }),
+        drawnBlocks,
+        blockKeys,
+        ViewPlugin.fromClass(InlinePreview, { decorations: plugin => plugin.decorations }),
+    ];
 }
 
 /** Draws live preview again in `view`; see refreshPreview. */
 export function refreshLivePreview(view: EditorView): void {
     view.dispatch({ effects: refreshPreview.of(null) });
+    metadataEditorOf(view).refreshLinks();
 }
 
 /** The link node at `pos` that live preview shows without its Markdown, or null. */

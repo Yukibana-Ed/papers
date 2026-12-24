@@ -1,7 +1,7 @@
 // What an editor's state says beyond its text: the file it is of, its view, and what live preview shows as Markdown.
 // Plugins read the exported fields.
 
-import { type Extension, StateEffect, StateField, type TransactionSpec } from '@codemirror/state';
+import { Annotation, type Extension, StateEffect, StateField, type TransactionSpec } from '@codemirror/state';
 import { type EditorView, ViewPlugin } from '@codemirror/view';
 import type { App } from './app.ts';
 import type { Editor } from './editor.ts';
@@ -14,6 +14,9 @@ export interface MarkdownFileInfo {
     editor?: Editor;
     hoverPopover?: unknown;
 }
+
+/** On transactions that carry what is typed in a field live preview draws, a table's cell or a property, to the note, or back. */
+export const mirrored = Annotation.define<boolean>();
 
 const setInfo = StateEffect.define<MarkdownFileInfo>();
 const setView = StateEffect.define<EditorView>();

@@ -12,6 +12,7 @@ import { renderResults } from './search.ts';
 import { QuickSwitcherModal } from './switcher.ts';
 import { TABLE_ACTIONS, type TableAction } from './table-editor.ts';
 import { FuzzySuggestModal, type FuzzyMatch } from './ui.ts';
+import { isInProperties } from './metadata-editor.ts';
 import { MarkdownView, TextFileView } from './views.ts';
 import { WorkspaceLeaf, WorkspaceTabs } from './workspace.ts';
 
@@ -63,7 +64,9 @@ function editorCommands(app: App, scope: Scope): (id: string, name: string, run:
     const activeEditor = (): EditorView | null => {
         const note = editedNote(app);
         const cell = note?.editMode.tableCell;
-        if (!note || !cell || scope === 'note') return note?.editor.cm ?? null;
+        if (!note || scope === 'note') return note?.editor.cm ?? null;
+        if (isInProperties()) return null;
+        if (!cell) return note.editor.cm;
         return scope === 'text' ? cell.cm : null;
     };
     return (id, name, run, hotkeys) => ({
@@ -207,6 +210,17 @@ export function registerCoreCommands(app: App): void {
             name: 'Go to previous tab',
             hotkeys: key('Tab', 'Ctrl', 'Shift'),
             checkCallback: checking => (checking ? cycleTab(app, 0) : cycleTab(app, -1)),
+        },
+        {
+            id: 'markdown:add-metadata-property',
+            name: 'Add file property',
+            hotkeys: key(';', 'Mod'),
+            checkCallback: checking => {
+                const view = ws.getActiveViewOfType(MarkdownView);
+                if (!view?.canAddProperty) return false;
+                if (!checking) view.addProperty();
+                return true;
+            },
         },
         {
             id: 'markdown:toggle-preview',
