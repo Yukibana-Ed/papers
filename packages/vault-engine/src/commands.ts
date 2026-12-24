@@ -10,6 +10,7 @@ import * as format from './formatting.ts';
 import { isMac, printHotkey, type Hotkey, type Modifier } from './hotkeys.ts';
 import { renderResults } from './search.ts';
 import { QuickSwitcherModal } from './switcher.ts';
+import { TABLE_ACTIONS, type TableAction } from './table-editor.ts';
 import { FuzzySuggestModal, type FuzzyMatch } from './ui.ts';
 import { MarkdownView, TextFileView } from './views.ts';
 import { WorkspaceLeaf, WorkspaceTabs } from './workspace.ts';
@@ -48,22 +49,46 @@ export class CommandPalette extends FuzzySuggestModal<Command> {
 
 const key = (k: string, ...modifiers: Modifier[]): Hotkey[] => [{ modifiers, key: k }];
 
-/** The CodeMirror view of the active Markdown editor, or null when none is in editing mode. */
-function activeEditor(app: App): EditorView | null {
+/** The active Markdown view, when it is in editing mode. */
+function editedNote(app: App): MarkdownView | null {
     const view = app.workspace.getActiveViewOfType(MarkdownView);
-    return view && view.getMode() === 'source' ? view.editor.cm : null;
+    return view?.getMode() === 'source' ? view : null;
 }
 
-/** An editor command: shown and run only while a Markdown note is open for editing. */
-function editorCommand(app: App, id: string, name: string, run: (cm: EditorView) => unknown, hotkeys?: Hotkey[]): Command {
-    return {
+/** What an editor command is for: text anywhere, in a table cell too; the lines of a note, which a cell has none of; or the note as a whole. */
+type Scope = 'text' | 'lines' | 'note';
+
+/** Makes editor commands: shown and run only while a Markdown note is open for editing, on what `scope` says. */
+function editorCommands(app: App, scope: Scope): (id: string, name: string, run: (cm: EditorView) => unknown, hotkeys?: Hotkey[]) => Command {
+    const activeEditor = (): EditorView | null => {
+        const note = editedNote(app);
+        const cell = note?.editMode.tableCell;
+        if (!note || !cell || scope === 'note') return note?.editor.cm ?? null;
+        return scope === 'text' ? cell.cm : null;
+    };
+    return (id, name, run, hotkeys) => ({
         id,
         name,
         ...(hotkeys ? { hotkeys } : {}),
         checkCallback: checking => {
-            const cm = activeEditor(app);
+            const cm = activeEditor();
             if (!cm) return false;
             if (!checking) run(cm);
+            return true;
+        },
+    });
+}
+
+/** A command on the table being edited. */
+function tableCommand(app: App, action: TableAction): Command {
+    const { id, name } = action;
+    return {
+        id,
+        name,
+        checkCallback: checking => {
+            const open = editedNote(app)?.editMode.tableCell;
+            if (!open || !action.can(open.table.table, open.cell.row, open.cell.col)) return false;
+            if (!checking) action.run(open.table, open.cell.row, open.cell.col);
             return true;
         },
     };
@@ -122,6 +147,9 @@ async function saveAll(app: App): Promise<void> {
 /** Adds the app's own commands to `app.commands`. */
 export function registerCoreCommands(app: App): void {
     const ws = app.workspace;
+    const text = editorCommands(app, 'text');
+    const lines = editorCommands(app, 'lines');
+    const note = editorCommands(app, 'note');
     const commands: Command[] = [
         { id: 'command-palette:open', name: 'Command palette: Open command palette', hotkeys: key('P', 'Mod'), callback: () => new CommandPalette(app).open() },
         { id: 'switcher:open', name: 'Quick switcher: Open quick switcher', hotkeys: key('O', 'Mod'), callback: () => new QuickSwitcherModal(app).open() },
@@ -216,7 +244,7 @@ export function registerCoreCommands(app: App): void {
             id: 'editor:focus',
             name: 'Focus on editor',
             checkCallback: checking => {
-                const cm = activeEditor(app);
+                const cm = editedNote(app)?.editor.cm;
                 if (!cm) return false;
                 if (!checking) cm.focus();
                 return true;
@@ -232,43 +260,44 @@ export function registerCoreCommands(app: App): void {
                 location.reload();
             },
         },
-        editorCommand(app, 'editor:toggle-bold', 'Toggle bold', cm => format.toggleMark(cm, '**'), key('B', 'Mod')),
-        editorCommand(app, 'editor:toggle-italics', 'Toggle italic', cm => format.toggleMark(cm, '*'), key('I', 'Mod')),
-        editorCommand(app, 'editor:toggle-strikethrough', 'Toggle strikethrough', cm => format.toggleMark(cm, '~~')),
-        editorCommand(app, 'editor:toggle-highlight', 'Toggle highlight', cm => format.toggleMark(cm, '==')),
-        editorCommand(app, 'editor:toggle-code', 'Toggle code', cm => format.toggleMark(cm, '`')),
-        editorCommand(app, 'editor:toggle-inline-math', 'Toggle inline math', cm => format.toggleMark(cm, '$')),
-        editorCommand(app, 'editor:toggle-comments', 'Toggle comment', cm => format.toggleMark(cm, '%%'), key('/', 'Mod')),
-        editorCommand(app, 'editor:clear-formatting', 'Clear formatting', format.clearFormatting),
-        ...[1, 2, 3, 4, 5, 6].map(n => editorCommand(app, `editor:set-heading-${n}`, `Set as heading ${n}`, cm => format.setHeading(cm, n))),
-        editorCommand(app, 'editor:set-heading-0', 'Remove heading', cm => format.setHeading(cm, 0)),
-        editorCommand(app, 'editor:toggle-bullet-list', 'Toggle bullet list', format.toggleBulletList),
-        editorCommand(app, 'editor:toggle-numbered-list', 'Toggle numbered list', format.toggleNumberList),
-        editorCommand(app, 'editor:toggle-checklist-status', 'Toggle checkbox status', format.toggleChecklist, key('L', 'Mod')),
-        editorCommand(app, 'editor:cycle-list-checklist', 'Cycle bullet/checkbox', format.cycleChecklist),
-        editorCommand(app, 'editor:indent-list', 'Indent list item', indentMore),
-        editorCommand(app, 'editor:unindent-list', 'Unindent list item', indentLess),
-        editorCommand(app, 'editor:toggle-blockquote', 'Toggle blockquote', format.toggleBlockquote),
-        editorCommand(app, 'editor:insert-link', 'Insert Markdown link', format.insertLink, key('K', 'Mod')),
-        editorCommand(app, 'editor:insert-wikilink', 'Add internal link', format.insertWikilink),
-        editorCommand(app, 'editor:insert-embed', 'Add embed', format.insertEmbed),
-        editorCommand(app, 'editor:insert-tag', 'Add tag', format.insertTag),
-        editorCommand(app, 'editor:insert-footnote', 'Insert footnote', format.insertFootnote),
-        editorCommand(app, 'editor:insert-callout', 'Insert callout', format.insertCallout),
-        editorCommand(app, 'editor:insert-codeblock', 'Insert code block', format.insertCodeBlock),
-        editorCommand(app, 'editor:insert-mathblock', 'Insert math block', format.insertMathBlock),
-        editorCommand(app, 'editor:insert-table', 'Insert table', format.insertTable),
-        editorCommand(app, 'editor:insert-horizontal-rule', 'Insert horizontal rule', format.insertRule),
-        editorCommand(app, 'editor:swap-line-up', 'Move line up', moveLineUp),
-        editorCommand(app, 'editor:swap-line-down', 'Move line down', moveLineDown),
-        editorCommand(app, 'editor:delete-paragraph', 'Delete paragraph', deleteLine),
-        editorCommand(app, 'editor:add-cursor-above', 'Add cursor above', addCursorAbove),
-        editorCommand(app, 'editor:add-cursor-below', 'Add cursor below', addCursorBelow),
-        editorCommand(app, 'editor:toggle-fold', 'Toggle fold on the current line', toggleFold),
-        editorCommand(app, 'editor:fold-all', 'Fold all headings and lists', foldAll),
-        editorCommand(app, 'editor:unfold-all', 'Unfold all headings and lists', unfoldAll),
-        editorCommand(app, 'editor:open-search', 'Search current file', cm => void openSearchPanel(cm), key('F', 'Mod')),
-        editorCommand(app, 'editor:open-search-replace', 'Search and replace in current file', cm => void openSearchPanel(cm), isMac ? key('F', 'Mod', 'Alt') : key('H', 'Mod')),
+        text('editor:toggle-bold', 'Toggle bold', cm => format.toggleMark(cm, '**'), key('B', 'Mod')),
+        text('editor:toggle-italics', 'Toggle italic', cm => format.toggleMark(cm, '*'), key('I', 'Mod')),
+        text('editor:toggle-strikethrough', 'Toggle strikethrough', cm => format.toggleMark(cm, '~~')),
+        text('editor:toggle-highlight', 'Toggle highlight', cm => format.toggleMark(cm, '==')),
+        text('editor:toggle-code', 'Toggle code', cm => format.toggleMark(cm, '`')),
+        text('editor:toggle-inline-math', 'Toggle inline math', cm => format.toggleMark(cm, '$')),
+        text('editor:toggle-comments', 'Toggle comment', cm => format.toggleMark(cm, '%%'), key('/', 'Mod')),
+        text('editor:clear-formatting', 'Clear formatting', format.clearFormatting),
+        ...[1, 2, 3, 4, 5, 6].map(n => lines(`editor:set-heading-${n}`, `Set as heading ${n}`, cm => format.setHeading(cm, n))),
+        lines('editor:set-heading-0', 'Remove heading', cm => format.setHeading(cm, 0)),
+        lines('editor:toggle-bullet-list', 'Toggle bullet list', format.toggleBulletList),
+        lines('editor:toggle-numbered-list', 'Toggle numbered list', format.toggleNumberList),
+        lines('editor:toggle-checklist-status', 'Toggle checkbox status', format.toggleChecklist, key('L', 'Mod')),
+        lines('editor:cycle-list-checklist', 'Cycle bullet/checkbox', format.cycleChecklist),
+        lines('editor:indent-list', 'Indent list item', indentMore),
+        lines('editor:unindent-list', 'Unindent list item', indentLess),
+        lines('editor:toggle-blockquote', 'Toggle blockquote', format.toggleBlockquote),
+        text('editor:insert-link', 'Insert Markdown link', format.insertLink, key('K', 'Mod')),
+        text('editor:insert-wikilink', 'Add internal link', format.insertWikilink),
+        text('editor:insert-embed', 'Add embed', format.insertEmbed),
+        text('editor:insert-tag', 'Add tag', format.insertTag),
+        lines('editor:insert-footnote', 'Insert footnote', format.insertFootnote),
+        lines('editor:insert-callout', 'Insert callout', format.insertCallout),
+        lines('editor:insert-codeblock', 'Insert code block', format.insertCodeBlock),
+        lines('editor:insert-mathblock', 'Insert math block', format.insertMathBlock),
+        lines('editor:insert-table', 'Insert table', format.insertTable),
+        lines('editor:insert-horizontal-rule', 'Insert horizontal rule', format.insertRule),
+        lines('editor:swap-line-up', 'Move line up', moveLineUp),
+        lines('editor:swap-line-down', 'Move line down', moveLineDown),
+        lines('editor:delete-paragraph', 'Delete paragraph', deleteLine),
+        lines('editor:add-cursor-above', 'Add cursor above', addCursorAbove),
+        lines('editor:add-cursor-below', 'Add cursor below', addCursorBelow),
+        lines('editor:toggle-fold', 'Toggle fold on the current line', toggleFold),
+        note('editor:fold-all', 'Fold all headings and lists', foldAll),
+        note('editor:unfold-all', 'Unfold all headings and lists', unfoldAll),
+        note('editor:open-search', 'Search current file', cm => void openSearchPanel(cm), key('F', 'Mod')),
+        note('editor:open-search-replace', 'Search and replace in current file', cm => void openSearchPanel(cm), isMac ? key('F', 'Mod', 'Alt') : key('H', 'Mod')),
+        ...TABLE_ACTIONS.map(action => tableCommand(app, action)),
     ];
     for (const command of commands) app.commands.addCommand(command);
 }

@@ -13,8 +13,10 @@ import { editorInfoField, editorLivePreviewField, isRevealed, revealedField } fr
 import { noteTree, topBlocks } from './editor-tree.ts';
 import { Component } from './events.ts';
 import { setIcon, setTooltip } from './icons.ts';
+import { editsOnPress, linksIn, MarkdownWidget } from './preview-widget.ts';
 import { frontMatterValues, renderProperties } from './properties.ts';
 import { MarkdownPreviewRenderer, renderInlineInto, renderMarkdownInto, renderMath, texOf } from './render.ts';
+import { enterTable, tableEditing, type TableSetup, tableWidget, typedTableField } from './table-editor.ts';
 import { parseLinktext } from './util.ts';
 
 /** What makes live preview draw its blocks again: a code block processor came or went, or links resolve differently. */
@@ -23,100 +25,14 @@ export const refreshPreview = StateEffect.define();
 type BlockKind = 'callout' | 'code' | 'embed' | 'html' | 'math' | 'properties' | 'table';
 
 /** The element classes of a drawn block, by kind; plugins and themes select these. */
-const BLOCK_CLASS: Record<BlockKind, string> = {
+const BLOCK_CLASS: Record<Exclude<BlockKind, 'table'>, string> = {
     callout: 'cm-embed-block markdown-rendered cm-callout',
     code: 'cm-embed-block markdown-rendered cm-preview-code-block',
     embed: 'cm-embed-block markdown-rendered cm-embed',
     html: 'cm-embed-block markdown-rendered cm-html-embed',
     math: 'cm-embed-block markdown-rendered cm-math-block',
     properties: 'cm-embed-block',
-    table: 'cm-embed-block markdown-rendered cm-table-widget',
 };
-
-/** What a click in a drawn block does itself, instead of going to its Markdown. */
-const INTERACTIVE = 'a, button, input, select, textarea, label, summary, video, audio, iframe, .clickable-icon, .callout.is-collapsible > .callout-title, [contenteditable="true"]';
-
-/** Whether a press of the mouse on `el` is for its Markdown: the main button, and on nothing that reacts itself. */
-function editsOnPress(evt: MouseEvent, el: HTMLElement): boolean {
-    const inner = evt.target instanceof Element ? evt.target.closest(INTERACTIVE) : null;
-    return evt.button === 0 && !(inner && el.contains(inner));
-}
-
-/** Heights drawn blocks had, by what they draw: a block scrolled back into view keeps its room until it is drawn again. */
-const heights = new Map<string, number>();
-
-function rememberHeight(key: string, height: number): void {
-    heights.delete(key);
-    heights.set(key, height);
-    const oldest = heights.size > 500 ? heights.keys().next().value : undefined;
-    if (oldest !== undefined) heights.delete(oldest);
-}
-
-/** The components of what widgets drew, by element: they unload when the element leaves the editor. */
-const owners = new WeakMap<HTMLElement, Component>();
-
-/** A widget that draws Markdown of the note `path`; two are the same when they draw the same text the same way. */
-abstract class MarkdownWidget extends WidgetType {
-    protected readonly app: App;
-    protected readonly source: string;
-    protected readonly path: string;
-    /** What else decides how the text looks, such as where its links lead now. */
-    private readonly key: string;
-
-    constructor(app: App, source: string, path: string, kind: string, links = '') {
-        super();
-        this.app = app;
-        this.source = source;
-        this.path = path;
-        this.key = `${kind}\n${path}\n${links}\n${source}`;
-    }
-
-    override eq(other: WidgetType): boolean {
-        return other instanceof MarkdownWidget && other.key === this.key;
-    }
-
-    override get estimatedHeight(): number {
-        return heights.get(this.key) ?? -1;
-    }
-
-    protected abstract element(): HTMLElement;
-    /** Draws into the element; the drawing is done when what it returns resolves. */
-    protected abstract draw(el: HTMLElement, component: Component, view: EditorView): Promise<void> | void;
-
-    toDOM(view: EditorView): HTMLElement {
-        const el = this.element();
-        const component = new Component();
-        component.load();
-        owners.set(el, component);
-        const height = heights.get(this.key);
-        if (height !== undefined) el.style.minHeight = `${height}px`;
-        const drawn = () => {
-            el.style.minHeight = '';
-            view.requestMeasure();
-        };
-        Promise.resolve(this.draw(el, component, view)).then(drawn, (e: unknown) => {
-            console.error(e);
-            drawn();
-        });
-        // Pictures load and plugins render when they like: the editor measures the block again whenever its size changes.
-        const observer = new ResizeObserver(() => {
-            if (!el.isConnected || el.style.minHeight) return;
-            rememberHeight(this.key, el.offsetHeight);
-            view.requestMeasure();
-        });
-        observer.observe(el);
-        component.register(() => observer.disconnect());
-        return el;
-    }
-
-    override destroy(el: HTMLElement): void {
-        owners.get(el)?.unload();
-    }
-
-    override ignoreEvent(): boolean {
-        return true;
-    }
-}
 
 /** Puts the cursor at `pos`, which shows the Markdown there. */
 function edit(view: EditorView, pos: number): void {
@@ -124,23 +40,11 @@ function edit(view: EditorView, pos: number): void {
     view.dispatch({ selection: { anchor: Math.min(pos, view.state.doc.length) }, scrollIntoView: true });
 }
 
-/** Where the text of cell `column` of a table row ends in the row's line. */
-export function cellEnd(line: string, column: number): number {
-    let from = /^\s*\|?/.exec(line)?.[0].length ?? 0;
-    for (let c = 0; ; c++) {
-        let to = from;
-        while (to < line.length && line[to] !== '|') to += line[to] === '\\' ? 2 : 1;
-        to = Math.min(to, line.length);
-        if (c === column || to === line.length) return Math.max(from, to - (/\s*$/.exec(line.slice(from, to))?.[0].length ?? 0));
-        from = to + 1;
-    }
-}
-
 /** A block drawn as the reading view draws it. A click on it goes to its Markdown, except on what the block itself reacts to. */
 class BlockWidget extends MarkdownWidget {
-    private readonly kind: BlockKind;
+    private readonly kind: keyof typeof BLOCK_CLASS;
 
-    constructor(app: App, source: string, path: string, kind: BlockKind, links: string) {
+    constructor(app: App, source: string, path: string, kind: keyof typeof BLOCK_CLASS, links: string) {
         super(app, source, path, kind, links);
         this.kind = kind;
     }
@@ -165,15 +69,7 @@ class BlockWidget extends MarkdownWidget {
         el.addEventListener('mousedown', evt => {
             if (!editsOnPress(evt, el)) return;
             evt.preventDefault();
-            const { doc } = view.state;
-            const first = doc.lineAt(start());
-            const cell = evt.target instanceof Element ? evt.target.closest('td, th') : null;
-            const row = cell?.closest('tr');
-            if (kind === 'table' && cell instanceof HTMLTableCellElement && row) {
-                // The line after the header's is the table's delimiters.
-                const line = doc.line(Math.min(doc.lines, first.number + (row.rowIndex ? row.rowIndex + 1 : 0)));
-                edit(view, line.from + cellEnd(line.text, cell.cellIndex));
-            } else edit(view, kind === 'embed' ? first.to : start() + (source.indexOf('\n') + 1));
+            edit(view, kind === 'embed' ? view.state.doc.lineAt(start()).to : start() + (source.indexOf('\n') + 1));
         });
         if (kind === 'embed') return renderInlineInto(app, source, el, path, component);
         if (kind === 'math') return el.append(renderMath(texOf(source.trim()).tex, true));
@@ -387,12 +283,6 @@ function drawablesOf(block: Tree, at: number, state: EditorState): Drawable[] {
     return found;
 }
 
-/** Where the links of `source` lead now, for a widget to be drawn again when that changes. */
-function linksIn(app: App, source: string, path: string): string {
-    const targets = [...source.matchAll(/\[\[([^\]|\n]+)|\]\(([^)\s]+)/g)].map(m => m[1] ?? m[2] ?? '');
-    return targets.map(t => app.metadataCache.getFirstLinkpathDest(parseLinktext(t).path, path)?.path ?? '').join('\n');
-}
-
 /** Whether a code block processor draws code of `language`. */
 const isProcessed = (language: string): boolean => language === 'mermaid' || MarkdownPreviewRenderer.codeBlockProcessors.has(language);
 
@@ -401,9 +291,14 @@ function drawBlocks(state: EditorState): DecorationSet {
     if (!state.field(editorLivePreviewField) || !app) return Decoration.none;
     const revealed = state.field(revealedField);
     const path = file?.path ?? '';
+    const typed = state.field(typedTableField);
     const found: Range<Decoration>[] = [];
     const draw = ({ kind, source, language }: Drawable, from: number, to: number) => {
         if (language !== undefined && !isProcessed(language)) return;
+        if (kind === 'table') {
+            if (!typed || from > typed.to || to < typed.from) found.push(Decoration.replace({ widget: tableWidget(app, source, path), block: true }).range(from, to));
+            return;
+        }
         const widget = new BlockWidget(app, source, path, kind, linksIn(app, source, path));
         if (!isRevealed(revealed, from, to)) found.push(Decoration.replace({ widget, block: true }).range(from, to));
         // While a picture or a formula is edited, what it stands for stays below it.
@@ -432,6 +327,7 @@ function changesPreview(tr: Transaction): boolean {
         tr.docChanged ||
         noteTree(a) !== noteTree(b) ||
         a.field(revealedField) !== b.field(revealedField) ||
+        a.field(typedTableField) !== b.field(typedTableField) ||
         a.field(editorLivePreviewField) !== b.field(editorLivePreviewField) ||
         a.field(editorInfoField) !== b.field(editorInfoField) ||
         tr.effects.some(e => e.is(refreshPreview))
@@ -627,6 +523,7 @@ function enterBlock(view: EditorView, forward: boolean, extend: boolean): boolea
     });
     const nearest = forward ? passed[0] : passed.at(-1);
     if (nearest === undefined) return false;
+    if (!extend && enterTable(view, nearest, forward, view.coordsAtPos(main.head)?.left ?? 0)) return true;
     const target = doc.lineAt(nearest);
     const head = Math.min(target.to, target.from + main.head - doc.lineAt(main.head).from);
     view.dispatch({ selection: { anchor: extend ? main.anchor : head, head }, scrollIntoView: true, userEvent: 'select' });
@@ -640,9 +537,9 @@ const blockKeys = Prec.high(
     ]),
 );
 
-/** Live preview, for an editor with the fields of editor-state.ts and the language of editor-tree.ts. */
-export function livePreviewExtensions(): Extension {
-    return [drawnBlocks, blockKeys, ViewPlugin.fromClass(InlinePreview, { decorations: plugin => plugin.decorations })];
+/** Live preview, for an editor with the fields of editor-state.ts and the language of editor-tree.ts; `openCell` makes the editors of table cells. */
+export function livePreviewExtensions(openCell: TableSetup['openCell']): Extension {
+    return [tableEditing({ blocks: drawnBlocks, openCell }), drawnBlocks, blockKeys, ViewPlugin.fromClass(InlinePreview, { decorations: plugin => plugin.decorations })];
 }
 
 /** Draws live preview again in `view`; see refreshPreview. */

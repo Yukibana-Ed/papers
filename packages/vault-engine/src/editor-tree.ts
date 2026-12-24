@@ -8,7 +8,8 @@ import { defineLanguageFacet, Language, languageDataProp, syntaxTree } from '@co
 import type { EditorState, Range } from '@codemirror/state';
 import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { NodeProp, NodeSet, NodeType, Parser, Tree, TreeFragment, type Input, type PartialParse, type SyntaxNode } from '@lezer/common';
-import { noteParser } from './editor-grammar.ts';
+import type { MarkdownParser } from '@lezer/markdown';
+import { inlineParser, noteParser } from './editor-grammar.ts';
 import { FRONT_MATTER } from './util.ts';
 
 /** The CSS classes (without `cm-`) of a token node, separated by spaces. */
@@ -353,14 +354,14 @@ class NoteParse implements PartialParse {
     private readonly body: number;
     private readonly inner: PartialParse;
 
-    constructor(input: Input, fragments: readonly TreeFragment[]) {
+    constructor(input: Input, fragments: readonly TreeFragment[], grammar: MarkdownParser) {
         this.input = input;
-        this.body = input.read(0, Math.min(3, input.length)) === '---' ? (FRONT_MATTER.exec(input.read(0, input.length))?.[0].length ?? 0) : 0;
+        this.body = grammar === noteParser && input.read(0, Math.min(3, input.length)) === '---' ? (FRONT_MATTER.exec(input.read(0, input.length))?.[0].length ?? 0) : 0;
         const structured = fragments.flatMap(f => {
             const tree = f.tree.prop(structure);
             return tree ? [new TreeFragment(f.from, f.to, tree, f.offset, f.openStart, f.openEnd)] : [];
         });
-        this.inner = noteParser.startParse(input, structured, [{ from: this.body, to: input.length }]);
+        this.inner = grammar.startParse(input, structured, [{ from: this.body, to: input.length }]);
     }
 
     get parsedPos(): number {
@@ -387,13 +388,23 @@ class NoteParse implements PartialParse {
 }
 
 class NoteParser extends Parser {
+    private readonly grammar: MarkdownParser;
+
+    constructor(grammar: MarkdownParser) {
+        super();
+        this.grammar = grammar;
+    }
+
     createParse(input: Input, fragments: readonly TreeFragment[]): PartialParse {
-        return new NoteParse(input, fragments);
+        return new NoteParse(input, fragments, this.grammar);
     }
 }
 
 /** The editor's language: Obsidian's Markdown, with the tree plugins read. */
-export const noteLanguage = new Language(languageData, new NoteParser(), [], 'markdown');
+export const noteLanguage = new Language(languageData, new NoteParser(noteParser), [], 'markdown');
+
+/** The language of a table cell: a line of Markdown, in which nothing starts a block. */
+export const cellLanguage = new Language(languageData, new NoteParser(inlineParser), [], 'markdown');
 
 /** Puts the tree's classes on the page: a line's on its `cm-line`, a token's with `cm-` before each. */
 export const treeClasses = ViewPlugin.fromClass(

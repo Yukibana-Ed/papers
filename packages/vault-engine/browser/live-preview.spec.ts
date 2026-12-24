@@ -1,61 +1,11 @@
 // Live preview against Obsidian's public Help (obsidianmd/obsidian-help, "Views and editing mode", "Tabs", "Properties"):
 // formatted text shows without its Markdown, the Markdown shows where the cursor is, and source mode shows all of it.
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 
 import { generatedNotes } from '../compat/generate.ts';
-
-interface Cm {
-    state: { doc: { toString(): string; length: number; lineAt(pos: number): { text: string } }; selection: { main: { head: number } } };
-    dispatch(spec: unknown): void;
-    focus(): void;
-    coordsAtPos(pos: number): { left: number; right: number; top: number; bottom: number } | null;
-}
-
-interface Globals {
-    harness: { start(files: Record<string, string>): Promise<unknown> };
-    app: {
-        vault: { getAbstractFileByPath(path: string): unknown; adapter: { write(path: string, text: string): Promise<void> }; modify(file: unknown, text: string): Promise<void> };
-        workspace: {
-            getLeaf(kind?: unknown): { openFile(file: unknown, state?: unknown): Promise<void> };
-            getActiveFile(): { path: string } | null;
-            iterateRootLeaves(cb: (leaf: { view: { file?: { path: string } } }) => void): void;
-            activeLeaf: { view: { cmView: Cm; getState(): { source?: boolean; mode?: string } } };
-        };
-        commands: { executeCommandById(id: string): boolean };
-    };
-}
+import { cursor, cursorAt, type Globals, lines, open, run, text } from './note.ts';
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGP4z8CABzGMSjNgCRYAt8pjnQuW2v8AAAAASUVORK5CYII=';
-
-/** Opens `text` as Note.md in the editor, focused, the cursor at the start of the text after the front matter. */
-async function open(page: Page, text: string, files: Record<string, string> = {}): Promise<Locator> {
-    await page.goto('/?harness');
-    await page.waitForFunction(() => 'harness' in window);
-    await page.evaluate(
-        async all => {
-            const w = window as unknown as Globals;
-            await w.harness.start(all);
-            await w.app.workspace.getLeaf(false).openFile(w.app.vault.getAbstractFileByPath('Note.md'), { state: { mode: 'source' }, active: true });
-            w.app.workspace.activeLeaf.view.cmView.focus();
-        },
-        { 'Note.md': text, 'Other.md': '# Other\n\nThe other note.\n', ...files },
-    );
-    const content = page.locator('.mod-root .cm-content');
-    await expect(content).toBeFocused();
-    return content;
-}
-
-const text = (page: Page) => page.evaluate(() => (window as unknown as Globals).app.workspace.activeLeaf.view.cmView.state.doc.toString());
-const cursor = (page: Page) => page.evaluate(() => (window as unknown as Globals).app.workspace.activeLeaf.view.cmView.state.selection.main.head);
-
-/** Puts the cursor before the first `find` in the note, `plus` characters on. */
-async function cursorAt(page: Page, find: string, plus = 0): Promise<void> {
-    const pos = (await text(page)).indexOf(find) + plus;
-    await page.evaluate(anchor => (window as unknown as Globals).app.workspace.activeLeaf.view.cmView.dispatch({ selection: { anchor } }), pos);
-}
-
-/** The lines the editor shows, as text. */
-const lines = (content: Locator) => content.locator('.cm-line').allTextContents();
 
 test('hides the Markdown of formatted text, and shows it where the cursor is', async ({ page }) => {
     const content = await open(page, 'start\n\n# Title\n\n**bold** *em* ~~gone~~ ==lit== `code` \\*star\\* <https://a.example>\n');
@@ -148,11 +98,6 @@ test('draws tables, callouts, maths, embeds, images, HTML and rules in place, an
     await expect(content.locator('.cm-html-embed b')).toHaveText('html');
     await expect(content.locator('hr')).toHaveCount(1);
     expect((await lines(content)).join('\n')).not.toMatch(/[|$!<]|---/);
-    // A click in a cell puts the cursor at the end of that cell's text.
-    await content.locator('.cm-table-widget td').nth(0).click();
-    expect(await cursor(page)).toBe(note.indexOf('one') + 3);
-    await expect(content.locator('.cm-table-widget')).toHaveCount(0);
-    await expect.poll(async () => (await lines(content)).slice(2, 5)).toEqual(table.split('\n'));
     // The picture of maths stays while its TeX is edited.
     await content.locator('.cm-math-block').click();
     await expect.poll(() => lines(content)).toContain('x^2');
@@ -163,7 +108,7 @@ test('draws tables, callouts, maths, embeds, images, HTML and rules in place, an
 });
 
 test('the arrow keys go into a drawn block, line by line, and out of it', async ({ page }) => {
-    await open(page, 'above\n| a | b |\n|---|---|\n| 1 | 2 |\n\nbelow\n');
+    await open(page, 'above\n\n> [!tip] One\n> two\n> three\n\nbelow\n');
     const seen: string[] = [];
     const press = async (key: string) => {
         await page.keyboard.press(key);
@@ -172,11 +117,11 @@ test('the arrow keys go into a drawn block, line by line, and out of it', async 
             return state.doc.lineAt(state.selection.main.head).text;
         });
     };
-    for (let i = 0; i < 5; i++) seen.push(await press('ArrowDown'));
-    expect(seen).toEqual(['| a | b |', '|---|---|', '| 1 | 2 |', '', 'below']);
+    for (let i = 0; i < 6; i++) seen.push(await press('ArrowDown'));
+    expect(seen).toEqual(['', '> [!tip] One', '> two', '> three', '', 'below']);
     seen.length = 0;
-    for (let i = 0; i < 5; i++) seen.push(await press('ArrowUp'));
-    expect(seen).toEqual(['', '| 1 | 2 |', '|---|---|', '| a | b |', 'above']);
+    for (let i = 0; i < 6; i++) seen.push(await press('ArrowUp'));
+    expect(seen).toEqual(['', '> three', '> two', '> [!tip] One', '', 'above']);
 });
 
 test('lists the properties at the top of the note; a checkbox property ticks', async ({ page }) => {
@@ -197,14 +142,13 @@ test('source mode shows the Markdown as written, and is kept in the view state',
     const note = '---\na: 1\n---\n# T\n\n**b** [[Other|x]]\n\n| a |\n|---|\n| 1 |\n\n- [ ] t\n';
     const content = await open(page, note);
     await expect(content.locator('.cm-table-widget')).toHaveCount(1);
-    const run = (id: string) => page.evaluate(i => (window as unknown as Globals).app.commands.executeCommandById(i), id);
     const state = () => page.evaluate(() => (window as unknown as Globals).app.workspace.activeLeaf.view.getState());
     expect(await state()).toMatchObject({ mode: 'source', source: false });
-    expect(await run('editor:toggle-source')).toBe(true);
+    expect(await run(page, 'editor:toggle-source')).toBe(true);
     await expect.poll(async () => (await lines(content)).join('\n')).toBe(note);
     await expect(page.locator('.mod-root .markdown-source-view')).not.toHaveClass(/is-live-preview/);
     expect(await state()).toMatchObject({ mode: 'source', source: true });
-    await run('editor:toggle-source');
+    await run(page, 'editor:toggle-source');
     await expect(content.locator('.cm-table-widget')).toHaveCount(1);
 });
 

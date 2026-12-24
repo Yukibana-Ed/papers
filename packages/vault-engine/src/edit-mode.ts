@@ -2,13 +2,12 @@
 
 import type { EditorView } from '@codemirror/view';
 import type { ClipboardManager } from './clipboard.ts';
+import { openText } from './editor.ts';
+import { editorLivePreviewField } from './editor-state.ts';
 import { applyFoldInfo, getFoldInfo, type FoldInfo } from './folding.ts';
+import { openCell, type TableCell } from './table-editor.ts';
 
-/**
- * A Markdown view's editor, beside `previewMode`, its reading view. Undocumented but for what `MarkdownSubView` says.
- * There is no `sourceMode` here: plugins that edit tables (Advanced Tables) take `sourceMode: false` to mean that the
- * app itself edits them in live preview, which shows their Markdown instead.
- */
+/** A Markdown view's editor, beside `previewMode`, its reading view. Undocumented but for what `MarkdownSubView` says. */
 export class MarkdownEditMode {
     readonly type = 'source';
     readonly containerEl: HTMLElement;
@@ -21,6 +20,16 @@ export class MarkdownEditMode {
         this.editorEl = cm.dom;
         this.cm = cm;
         this.clipboardManager = clipboardManager;
+    }
+
+    /** Whether this shows plain Markdown, rather than live preview. Plugins that edit tables (Advanced Tables) leave them to the app when it does not. */
+    get sourceMode(): boolean {
+        return !this.cm.state.field(editorLivePreviewField);
+    }
+
+    /** The table cell being edited, or null. */
+    get tableCell(): TableCell | null {
+        return openCell(this.cm);
     }
 
     show(): void {
@@ -36,9 +45,10 @@ export class MarkdownEditMode {
         return this.cm.state.doc.toString();
     }
 
-    /** Replaces the text; `clear` also puts the cursor at the start. */
+    /** Replaces the text; `clear` also puts the cursor at the start and forgets what could be undone. */
     set(data: string, clear: boolean): void {
-        this.cm.dispatch({ changes: { from: 0, to: this.cm.state.doc.length, insert: data }, ...(clear ? { selection: { anchor: 0 } } : {}) });
+        if (clear) openText(this.cm, data, 0);
+        else this.cm.dispatch({ changes: { from: 0, to: this.cm.state.doc.length, insert: data } });
     }
 
     /** The line at the top of the editor, from 0. */

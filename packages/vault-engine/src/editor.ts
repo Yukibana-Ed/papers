@@ -22,16 +22,18 @@ import {
     deleteLine,
 } from '@codemirror/commands';
 import { deleteMarkupBackward, insertNewlineContinueMarkup, markdownLanguage } from '@codemirror/lang-markdown';
-import { search } from '@codemirror/search';
-import { ensureSyntaxTree, foldAll, unfoldAll, toggleFold } from '@codemirror/language';
-import { EditorSelection, EditorState, type Extension, type StateCommand } from '@codemirror/state';
+import { closeSearchPanel, search } from '@codemirror/search';
+import { ensureSyntaxTree, foldAll, type Language, unfoldAll, toggleFold } from '@codemirror/language';
+import { Compartment, EditorSelection, EditorState, type Extension, type StateCommand } from '@codemirror/state';
 import { EditorView, keymap, type ViewUpdate } from '@codemirror/view';
 import type { App } from './app.ts';
-import { editorInfo, editorState, livePreview, type MarkdownFileInfo } from './editor-state.ts';
-import { noteLanguage, treeClasses } from './editor-tree.ts';
+import { editorMenu } from './editor-menu.ts';
+import { editorInfo, editorInfoField, editorState, livePreview, type MarkdownFileInfo } from './editor-state.ts';
+import { cellLanguage, noteLanguage, treeClasses } from './editor-tree.ts';
 import { noteFolding } from './folding.ts';
 import * as format from './formatting.ts';
 import { livePreviewExtensions, previewedLinkAt } from './live-preview.ts';
+import { type CellEditor, mirrored, openCell as openTableCell } from './table-editor.ts';
 import { Keymap, PopoverSuggest, type Instruction } from './ui.ts';
 import type { TFile } from './vault.ts';
 
@@ -361,26 +363,64 @@ export interface EditorOptions {
     onChange: (update: ViewUpdate) => void;
     /** Extensions of this editor alone, after everyone's. */
     local?: Extension[];
+    /** What the text is: a note, unless given. */
+    language?: Language;
+}
+
+/** Opens an editor for a table cell of the note in `outer`. Plugins' extensions and suggestions work in it as in any other. */
+function openCell(app: App, outer: EditorView, parent: HTMLElement, text: string, local: Extension[]): CellEditor {
+    const { file } = outer.state.field(editorInfoField);
+    const cm = createEditorView(app, {
+        parent: parent.createDiv('markdown-source-view cm-s-obsidian mod-cm6 is-live-preview'),
+        doc: text,
+        info: () => ({ app, file }),
+        live: true,
+        language: cellLanguage,
+        onChange: update => {
+            if (file && update.transactions.some(tr => tr.isUserEvent('input') && !tr.annotation(mirrored))) app.workspace.triggerEditorSuggest(editor, file);
+        },
+        local: [...local, editorMenu(app, () => ({ editor, info, cell: openTableCell(outer) }))],
+    });
+    const editor = new Editor(cm);
+    const info = { app, file, editor };
+    updateEditorInfo(cm, info);
+    app.workspace.editorViews.add(cm);
+    return {
+        cm,
+        editor,
+        destroy: () => {
+            app.workspace.editorViews.delete(cm);
+            cm.destroy();
+        },
+    };
+}
+
+const undoHistory = new Compartment();
+
+/** Replaces the text of `view` with another note's: undo does not go back past it. The cursor goes to `cursor`. */
+export function openText(view: EditorView, text: string, cursor: number): void {
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: cursor }, effects: undoHistory.reconfigure([]) });
+    view.dispatch({ effects: undoHistory.reconfigure(history()) });
 }
 
 /** Creates a Markdown editor, with the extensions plugins registered in a compartment the app reconfigures. */
-export function createEditorView(app: App, { parent, doc, info, live, onChange, local = [] }: EditorOptions): EditorView {
+export function createEditorView(app: App, { parent, doc, info, live, onChange, local = [], language = noteLanguage }: EditorOptions): EditorView {
     const view = new EditorView({
         parent,
         state: EditorState.create({
             doc,
             extensions: [
-                history(),
+                undoHistory.of(history()),
                 search({ top: true }),
                 markupKeymap,
-                keymap.of([...defaultKeymap, ...historyKeymap]),
-                noteLanguage.extension,
+                keymap.of([...defaultKeymap, ...historyKeymap, { key: 'Escape', run: closeSearchPanel, scope: 'editor search-panel' }]),
+                language.extension,
                 noteFolding,
                 EditorView.lineWrapping,
                 editorState(live),
                 app.workspace.editorExtensionCompartment.of(app.workspace.editorExtensions()),
                 // After plugins' extensions: where a plugin draws something in place of a text, that is what shows.
-                livePreviewExtensions(),
+                livePreviewExtensions((outer, cell, text, extensions) => openCell(app, outer, cell, text, extensions)),
                 // Last, so that what others mark in a token lies inside the token's element.
                 treeClasses,
                 EditorView.updateListener.of(onChange),

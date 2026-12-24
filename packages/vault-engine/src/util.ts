@@ -168,6 +168,17 @@ export function getFrontMatterInfo(content: string): FrontMatterInfo {
 }
 
 /** Front matter as a record of values. */
+/** The smallest single change that makes `before` into `after`, or null when they are the same. */
+export function changeBetween(before: string, after: string): { from: number; to: number; insert: string } | null {
+    if (before === after) return null;
+    const least = Math.min(before.length, after.length);
+    let from = 0;
+    while (from < least && before[from] === after[from]) from++;
+    let end = 0;
+    while (end < least - from && before.at(-1 - end) === after.at(-1 - end)) end++;
+    return { from, to: before.length - end, insert: after.slice(from, after.length - end) };
+}
+
 export type FrontMatter = Record<string, unknown>;
 
 /** The values of `key` (comma or space separated text, or a list), as strings. */

@@ -1093,7 +1093,11 @@ button.mod-warning {
     opacity: 0.5;
 }
 
-.menu-item-check {
+.menu-item.mod-warning {
+    color: var(--text-error);
+}
+
+:is(.menu-item-check, .mod-submenu) {
     margin-inline-start: auto;
 }
 
@@ -1464,14 +1468,72 @@ button.mod-warning {
     margin-block-end: 0;
 }
 
+/* A table to edit (table-editor.ts). The room around it holds the buttons that add a row and a column. */
 .cm-table-widget {
     overflow-x: auto;
-    padding-block: 4px;
+    padding-block: 4px 0;
 }
 
-.cm-table-widget :is(td, th):empty {
+.table-wrapper {
+    position: relative;
+    width: fit-content;
+    min-width: 6em;
+    padding: 0 24px 24px 0;
+}
+
+.table-cell-wrapper {
     min-width: 2em;
-    height: 1.5em;
+    min-height: 1.5em;
+    white-space: break-spaces;
+}
+
+.table-editor td.is-editing,
+.table-editor th.is-editing {
+    outline: 1px solid var(--text-normal);
+    outline-offset: -1px;
+}
+
+.table-cell-wrapper .cm-editor {
+    background: none;
+}
+
+.table-cell-wrapper :is(.cm-scroller, .cm-content) {
+    padding: 0;
+    font: inherit;
+    text-align: inherit;
+}
+
+.table-cell-wrapper .cm-scroller {
+    overflow: visible;
+}
+
+.table-cell-wrapper .cm-content {
+    min-height: 0;
+    max-width: none;
+    margin: 0;
+}
+
+:is(.table-add-row, .table-add-column) {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    opacity: 0;
+}
+
+.table-wrapper:hover > :is(.table-add-row, .table-add-column) {
+    opacity: 1;
+}
+
+.table-add-row {
+    inset: auto 24px 4px 0;
+    height: 18px;
+}
+
+.table-add-column {
+    inset: 0 4px 24px auto;
+    width: 18px;
 }
 
 .edit-block-button {

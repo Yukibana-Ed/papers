@@ -5,13 +5,15 @@ import type { EditorView } from '@codemirror/view';
 import type { App } from './app.ts';
 import { clipboardEvents, ClipboardManager } from './clipboard.ts';
 import { MarkdownEditMode } from './edit-mode.ts';
-import { createEditorView, Editor, linkClicks, setLivePreview, updateEditorInfo, type EditorPosition } from './editor.ts';
+import { createEditorView, Editor, linkClicks, openText, setLivePreview, updateEditorInfo, type EditorPosition } from './editor.ts';
+import { editorMenu } from './editor-menu.ts';
 import type { MarkdownFileInfo } from './editor-state.ts';
 import { Component } from './events.ts';
 import { setIcon, setTooltip } from './icons.ts';
 import { resolveSubpath } from './metadata.ts';
 import { renderProperties } from './properties.ts';
 import { MarkdownRenderer, renderMarkdownInto } from './render.ts';
+import { mirrored } from './table-editor.ts';
 import { Menu, Scope } from './ui.ts';
 import { debounce, getFrontMatterInfo, isRecord, type Debouncer } from './util.ts';
 import { TFile, type TAbstractFile } from './vault.ts';
@@ -390,7 +392,8 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
                 if (!update.docChanged || this.settingData) return;
                 this.requestSave();
                 app.workspace.trigger('editor-change', this.editor, this);
-                if (this.file && update.transactions.some(t => t.isUserEvent('input'))) app.workspace.triggerEditorSuggest(this.editor, this.file);
+                // What is typed in a table cell gets its suggestions in the cell's own editor.
+                if (this.file && update.transactions.some(t => t.isUserEvent('input') && !t.annotation(mirrored))) app.workspace.triggerEditorSuggest(this.editor, this.file);
             },
             local: [
                 linkClicks((link, place) => {
@@ -398,6 +401,7 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
                     else void app.workspace.openLinkText(link.target, this.file?.path ?? '', place).catch((e: unknown) => console.error(e));
                 }),
                 clipboardEvents(() => this.editMode.clipboardManager),
+                editorMenu(app, () => ({ editor: this.editor, info: this, cell: null })),
             ],
         });
         app.workspace.editorViews.add(this.cmView);
@@ -449,8 +453,8 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
         this.settingData = true;
         try {
             // A note opens with the cursor after its properties.
-            const selection = clear ? { selection: { anchor: getFrontMatterInfo(data).contentStart } } : {};
-            this.cmView.dispatch({ changes: { from: 0, to: this.cmView.state.doc.length, insert: data }, ...selection });
+            if (clear) openText(this.cmView, data, getFrontMatterInfo(data).contentStart);
+            else this.cmView.dispatch({ changes: { from: 0, to: this.cmView.state.doc.length, insert: data } });
         } finally {
             this.settingData = false;
         }

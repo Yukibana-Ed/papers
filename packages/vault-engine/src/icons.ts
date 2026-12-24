@@ -7,11 +7,11 @@ export type { TooltipOptions } from 'obsidian';
 
 const custom = new Map<string, string>();
 
-function kebab(name: string): string {
+/** Lucide's own name for an icon it exports as `name`: `arrow-down-a-z` for ArrowDownAZ, `grid-2x2` for Grid2x2. */
+export function kebab(name: string): string {
     return name
-        .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
-        .replace(/([A-Z])([A-Z][a-z])/g, '$1-$2')
-        .replace(/([a-zA-Z])([0-9])/g, '$1-$2')
+        .replace(/(?<=[a-zA-Z0-9])(?=[A-Z])|(?<=[a-zA-Z])(?=[0-9])|(?<=(?:Down|Up)[0-9])(?=[0-9])/g, '-')
+        .replace(/(\d)x-(\d)/, '$1x$2')
         .toLowerCase();
 }
 

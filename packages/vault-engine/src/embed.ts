@@ -7,7 +7,7 @@ import { Compartment, type Extension } from '@codemirror/state';
 import type { EditorView, ViewUpdate } from '@codemirror/view';
 import type { App } from './app.ts';
 import { clipboardEvents, ClipboardManager } from './clipboard.ts';
-import { createEditorView, Editor } from './editor.ts';
+import { createEditorView, Editor, openText } from './editor.ts';
 import type { MarkdownFileInfo } from './editor-state.ts';
 import { Component } from './events.ts';
 import { MarkdownRenderer, subpathRange } from './render.ts';
@@ -86,11 +86,12 @@ export class EmbeddableMarkdownEditor extends Component {
         return this.cm.state.doc.toString();
     }
 
-    /** Replaces the text without reporting a change; `clear` also forgets the selection. */
+    /** Replaces the text without reporting a change; `clear` also forgets the selection and what could be undone. */
     set(text: string, clear = false): void {
         this.setting = true;
         try {
-            this.cm.dispatch({ changes: { from: 0, to: this.cm.state.doc.length, insert: text }, ...(clear ? { selection: { anchor: 0 } } : {}) });
+            if (clear) openText(this.cm, text, 0);
+            else this.cm.dispatch({ changes: { from: 0, to: this.cm.state.doc.length, insert: text } });
         } finally {
             this.setting = false;
         }

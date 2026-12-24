@@ -1036,13 +1036,15 @@ export class Workspace extends Events {
     private editorOverride: MarkdownFileInfo | null | undefined = undefined;
 
     /**
-     * The active Markdown editor, as Obsidian's `activeEditor`: the active leaf's Markdown view, unless a plugin set one
+     * The active Markdown editor, as Obsidian's `activeEditor`: the active leaf's Markdown view, or the table cell edited in it, unless a plugin set one
      * (an editor embedded in its own view) since the active leaf last changed.
      */
     get activeEditor(): MarkdownFileInfo | null {
         if (this.editorOverride !== undefined) return this.editorOverride;
         const view = this.activeLeaf?.view;
-        return view instanceof MarkdownView ? view : null;
+        if (!(view instanceof MarkdownView)) return null;
+        const cell = view.getMode() === 'source' ? view.editMode.tableCell : null;
+        return cell ? { app: this.app, file: view.file, editor: cell.editor } : view;
     }
 
     set activeEditor(editor: MarkdownFileInfo | null) {

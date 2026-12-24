@@ -3,6 +3,7 @@
 
 import type { DataAdapter } from './adapter.ts';
 import type { Editor } from './editor.ts';
+import type { MarkdownFileInfo } from './editor-state.ts';
 import { AppearanceTab } from './appearance-tab.ts';
 import { addEditingModeItem, EditorTab } from './editor-tab.ts';
 import { CanvasView } from './canvas.ts';
@@ -37,8 +38,8 @@ export interface Command {
     repeatable?: boolean;
     callback?: () => unknown;
     checkCallback?: (checking: boolean) => boolean | void;
-    editorCallback?: (editor: Editor, ctx: MarkdownView) => unknown;
-    editorCheckCallback?: (checking: boolean, editor: Editor, ctx: MarkdownView) => boolean | void;
+    editorCallback?: (editor: Editor, ctx: MarkdownFileInfo) => unknown;
+    editorCheckCallback?: (checking: boolean, editor: Editor, ctx: MarkdownFileInfo) => boolean | void;
     hotkeys?: Hotkey[];
 }
 
@@ -116,24 +117,24 @@ export class Commands {
 
     /** Whether `command` can run now (its check callback says so, or the editor it needs is there). */
     isAvailable(command: Command): boolean {
-        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-        if (command.editorCheckCallback) return view ? command.editorCheckCallback(true, view.editor, view) === true : false;
-        if (command.editorCallback) return view !== null;
+        const info = this.app.workspace.activeEditor;
+        if (command.editorCheckCallback) return info?.editor ? command.editorCheckCallback(true, info.editor, info) === true : false;
+        if (command.editorCallback) return Boolean(info?.editor);
         if (command.checkCallback) return command.checkCallback(true) === true;
         return true;
     }
 
     /** Runs `command` if it can run now; true when it ran. */
     executeCommand(command: Command): boolean {
-        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+        const info = this.app.workspace.activeEditor;
         if (command.editorCheckCallback) {
-            if (!view || command.editorCheckCallback(true, view.editor, view) !== true) return false;
-            command.editorCheckCallback(false, view.editor, view);
+            if (!info?.editor || command.editorCheckCallback(true, info.editor, info) !== true) return false;
+            command.editorCheckCallback(false, info.editor, info);
             return true;
         }
         if (command.editorCallback) {
-            if (!view) return false;
-            void Promise.resolve(command.editorCallback(view.editor, view)).catch((e: unknown) => console.error(e));
+            if (!info?.editor) return false;
+            void Promise.resolve(command.editorCallback(info.editor, info)).catch((e: unknown) => console.error(e));
             return true;
         }
         if (command.checkCallback) {

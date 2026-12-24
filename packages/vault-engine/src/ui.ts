@@ -616,6 +616,7 @@ export class MenuItem {
 
     setSection(section: string): this {
         this.section = section;
+        this.dom.dataset['section'] = section;
         return this;
     }
 
@@ -626,23 +627,36 @@ export class MenuItem {
 
     /** Gives this item a submenu, returned. */
     setSubmenu(): Menu {
-        this.submenu = new Menu();
+        if (!this.submenu) {
+            this.submenu = new Menu();
+            this.dom.addClass('has-submenu');
+            setIcon(this.dom.createDiv('menu-item-icon mod-submenu'), 'lucide-chevron-right');
+        }
         return this.submenu;
     }
 }
 
-/** Menu items whose click listener is attached; a menu may be shown more than once. */
+/** Menu items whose listeners are attached; a menu may be shown more than once. */
 const wiredItems = new WeakSet<MenuItem>();
 
-/** A context menu. */
+/** A context menu. Items of the same section stand together, sections in the order they were first used. */
 export class Menu extends Component {
     dom: HTMLElement;
     items: (MenuItem | 'separator')[] = [];
     private hideCallbacks: (() => unknown)[] = [];
+    /** The menu this is a submenu of. */
+    private parentMenu: Menu | null = null;
+    /** The item whose submenu is open. */
+    private opened: MenuItem | null = null;
+    private selected: MenuItem | null = null;
 
     constructor() {
         super();
         this.dom = createDiv('menu');
+        // The focus stays where it is, but for a field a plugin put in the menu: an item acts on the editor the menu was opened in.
+        this.dom.addEventListener('mousedown', evt => {
+            if (!(evt.target instanceof Element && evt.target.closest('input, textarea, select, [contenteditable]'))) evt.preventDefault();
+        });
     }
 
     /** Adds an item that `cb` sets up. */
@@ -667,9 +681,27 @@ export class Menu extends Component {
         return this;
     }
 
+    /** The items by section, separators only between items. */
+    private groups(): (MenuItem | 'separator')[] {
+        const sections = new Map<string, (MenuItem | 'separator')[]>();
+        let section = '';
+        for (const item of this.items) {
+            if (item !== 'separator') section = item.section;
+            const group = sections.get(section) ?? [];
+            sections.set(section, group);
+            group.push(item);
+        }
+        const all: (MenuItem | 'separator')[] = [];
+        for (const group of sections.values()) all.push('separator', ...group);
+        return all.filter(
+            (item, i) =>
+                item !== 'separator' || (all.slice(0, i).some(other => other !== 'separator') && all[i - 1] !== 'separator' && all.slice(i).some(other => other !== 'separator')),
+        );
+    }
+
     private render(): void {
         this.dom.empty();
-        for (const item of this.items) {
+        for (const item of this.groups()) {
             if (item === 'separator') {
                 this.dom.createDiv('menu-separator');
                 continue;
@@ -677,12 +709,71 @@ export class Menu extends Component {
             this.dom.appendChild(item.dom);
             if (wiredItems.has(item)) continue;
             wiredItems.add(item);
-            item.dom.addEventListener('click', (e: MouseEvent) => {
-                if (item.disabled) return;
-                this.hide();
-                void Promise.resolve(item.callback?.(e)).catch((err: unknown) => console.error(err));
+            item.dom.addEventListener('mouseenter', () => {
+                this.select(item);
+                this.openSubmenu(item);
             });
+            item.dom.addEventListener('click', evt => this.use(item, evt));
         }
+    }
+
+    /** Hides the menu and those it was opened from. */
+    private hideAll(): void {
+        if (this.parentMenu) this.parentMenu.hideAll();
+        else this.hide();
+    }
+
+    private use(item: MenuItem, evt: MouseEvent | KeyboardEvent): void {
+        if (item.disabled) return;
+        if (item.submenu) {
+            this.openSubmenu(item);
+            return;
+        }
+        this.hideAll();
+        void Promise.resolve(item.callback?.(evt)).catch((err: unknown) => console.error(err));
+    }
+
+    private select(item: MenuItem | null): void {
+        this.selected?.dom.removeClass('selected');
+        this.selected = item;
+        item?.dom.addClass('selected');
+    }
+
+    /** Shows `item`'s submenu beside it, in place of another item's. */
+    private openSubmenu(item: MenuItem): void {
+        if (this.opened === item) return;
+        this.opened?.submenu?.hide();
+        this.opened = item.submenu && !item.disabled ? item : null;
+        const menu = this.opened?.submenu;
+        if (!menu) return;
+        menu.parentMenu = this;
+        const { left, right, top } = item.dom.getBoundingClientRect();
+        menu.showAtPosition({ x: right, y: top - 5 });
+        // Without room on the right it goes to the left, never over its item.
+        const { width } = menu.dom.getBoundingClientRect();
+        if (right + width > window.innerWidth) menu.dom.setCssStyles({ left: `${Math.max(0, left - width)}px` });
+    }
+
+    /** The arrow keys, Enter and Escape, for the innermost open menu. Returns whether the key was for a menu. */
+    private onKey(evt: KeyboardEvent): boolean {
+        if (this.opened?.submenu?.onKey(evt)) return true;
+        const items = this.groups().filter((item): item is MenuItem => item !== 'separator' && !item.disabled);
+        const at = this.selected ? items.indexOf(this.selected) : -1;
+        const step = (to: number) => this.select(items[(to + items.length) % items.length] ?? null);
+        if (evt.key === 'ArrowDown') step(at + 1);
+        else if (evt.key === 'ArrowUp') step(at < 0 ? -1 : at - 1);
+        else if (evt.key === 'ArrowRight' && this.selected?.submenu) {
+            this.openSubmenu(this.selected);
+            this.selected.submenu.onKey(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+        } else if (evt.key === 'Escape' || (evt.key === 'ArrowLeft' && this.parentMenu)) this.hide();
+        else if (evt.key === 'Enter' && this.selected) this.use(this.selected, evt);
+        // What is typed does not go to the editor behind the menu.
+        else return evt.key.length === 1 && !evt.ctrlKey && !evt.metaKey;
+        return true;
+    }
+
+    private holds(target: EventTarget | null): boolean {
+        return target instanceof Node && (this.dom.contains(target) || this.opened?.submenu?.holds(target) === true);
     }
 
     /** Shows the menu at the mouse position of `evt`. */
@@ -696,19 +787,33 @@ export class Menu extends Component {
         document.body.appendChild(this.dom);
         const { width, height } = this.dom.getBoundingClientRect();
         const left = Math.max(0, Math.min(position.x, window.innerWidth - width));
-        const top = Math.max(0, position.y + height > window.innerHeight ? position.y - height : position.y);
+        const top = Math.max(0, position.y + height > window.innerHeight ? (this.parentMenu ? window.innerHeight : position.y) - height : position.y);
         this.dom.setCssStyles({ position: 'fixed', left: `${left}px`, top: `${top}px` });
         this.load();
+        if (this.parentMenu) return this;
         const away = (e: MouseEvent): void => {
-            if (!(e.target instanceof Node && this.dom.contains(e.target))) this.hide();
+            if (!this.holds(e.target)) this.hide();
+        };
+        const keys = (e: KeyboardEvent): void => {
+            if (!this.onKey(e)) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
         };
         window.setTimeout(() => document.addEventListener('mousedown', away), 0);
-        this.register(() => document.removeEventListener('mousedown', away));
+        window.addEventListener('keydown', keys, true);
+        this.register(() => {
+            document.removeEventListener('mousedown', away);
+            window.removeEventListener('keydown', keys, true);
+        });
         return this;
     }
 
-    /** Hides the menu. */
+    /** Hides the menu, and its open submenu. */
     hide(): this {
+        this.opened?.submenu?.hide();
+        this.opened = null;
+        this.select(null);
+        if (this.parentMenu?.opened?.submenu === this) this.parentMenu.opened = null;
         this.dom.detach();
         this.unload();
         for (const cb of this.hideCallbacks) cb();

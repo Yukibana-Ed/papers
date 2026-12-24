@@ -187,3 +187,12 @@ const obsidianMarkdown: MarkdownConfig = {
 
 /** The parser of the editor's Markdown, without front matter (see editor-tree.ts). */
 export const noteParser = commonmark.configure([Table, Strikethrough, Autolink, obsidianMarkdown]);
+
+/** The same Markdown without its blocks, for text that is one line of a note, such as a table cell's. */
+export const inlineParser = noteParser.configure({
+    // prettier-ignore
+    remove: [
+        'LinkReference', 'IndentedCode', 'FencedCode', 'Blockquote', 'HorizontalRule', 'BulletList', 'OrderedList', 'ATXHeading', 'HTMLBlock', 'SetextHeading',
+        'Table', 'MathBlock', 'CommentTextBlock', 'FootnoteDefinition', 'TaskList', 'BlockId',
+    ],
+});
