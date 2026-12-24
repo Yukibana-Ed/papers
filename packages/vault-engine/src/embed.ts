@@ -6,6 +6,7 @@
 import { Compartment, type Extension } from '@codemirror/state';
 import type { EditorView, ViewUpdate } from '@codemirror/view';
 import type { App } from './app.ts';
+import { clipboardEvents, ClipboardManager } from './clipboard.ts';
 import { createEditorView, Editor } from './editor.ts';
 import type { MarkdownFileInfo } from './editor-state.ts';
 import { Component } from './events.ts';
@@ -42,6 +43,7 @@ export class EmbeddableMarkdownEditor extends Component {
     readonly editorEl: HTMLElement;
     readonly cm: EditorView;
     readonly editor: Editor;
+    readonly clipboardManager: ClipboardManager;
     private setting = false;
     private readonly localExtensions = new Compartment();
 
@@ -59,10 +61,11 @@ export class EmbeddableMarkdownEditor extends Component {
             info: () => ({ app, file: owner.file, editor: this.editor }),
             live,
             onChange: update => this.onUpdate(update, update.docChanged && !this.setting),
-            local: [this.localExtensions.of([])],
+            local: [this.localExtensions.of([]), clipboardEvents(() => this.clipboardManager)],
         });
         app.workspace.editorViews.add(this.cm);
         this.editor = new Editor(this.cm);
+        this.clipboardManager = new ClipboardManager(app, { app, file: owner.file, editor: this.editor });
     }
 
     /** Adds the editor's own extensions, once subclasses have set what they need in their constructors. */

@@ -29,6 +29,8 @@ import { EditorView, keymap, type ViewUpdate } from '@codemirror/view';
 import type { App } from './app.ts';
 import { editorInfo, editorState, livePreview, type MarkdownFileInfo } from './editor-state.ts';
 import { noteLanguage, treeClasses } from './editor-tree.ts';
+import { noteFolding } from './folding.ts';
+import * as format from './formatting.ts';
 import { livePreviewExtensions, previewedLinkAt } from './live-preview.ts';
 import { Keymap, PopoverSuggest, type Instruction } from './ui.ts';
 import type { TFile } from './vault.ts';
@@ -62,45 +64,6 @@ const EXEC: Record<string, (view: EditorView) => boolean> = {
     foldAll,
     unfoldAll,
 };
-
-const TASK = /^(\s*(?:[-*+]|\d+[.)])\s+)\[(.)\]\s/;
-const ITEM = /^(\s*(?:[-*+]|\d+[.)])\s+)/;
-
-/** Changes each selected line: `change` gives what replaces a part of its text, by column. */
-function changeLines(cm: EditorView, change: (text: string) => { from: number; to?: number; insert: string }): void {
-    const { doc, selection } = cm.state;
-    const lines = new Set<number>();
-    for (const r of selection.ranges) for (let l = doc.lineAt(r.from).number; l <= doc.lineAt(r.to).number; l++) lines.add(l);
-    const changes = [...lines].map(n => {
-        const line = doc.line(n);
-        const { from, to = from, insert } = change(line.text);
-        return { from: line.from + from, to: line.from + to, insert };
-    });
-    cm.dispatch({ changes });
-}
-
-const indentOf = (text: string): number => /^\s*/.exec(text)?.[0].length ?? 0;
-
-/** Turns the selected lines: text → open task → done task → open task (a list item gains a checkbox). */
-export function toggleChecklist(cm: EditorView): void {
-    changeLines(cm, text => {
-        const task = TASK.exec(text);
-        if (task?.[1] !== undefined) return { from: task[1].length + 1, to: task[1].length + 2, insert: task[2] === ' ' ? 'x' : ' ' };
-        const item = ITEM.exec(text);
-        if (item?.[1] !== undefined) return { from: item[1].length, insert: '[ ] ' };
-        return { from: indentOf(text), insert: '- [ ] ' };
-    });
-}
-
-/** Turns the selected lines: text → list item → open task → text. */
-export function cycleChecklist(cm: EditorView): void {
-    changeLines(cm, text => {
-        const task = TASK.exec(text);
-        if (task) return { from: indentOf(text), to: task[0].length, insert: '' };
-        const item = ITEM.exec(text);
-        return item?.[1] === undefined ? { from: indentOf(text), insert: '- ' } : { from: item[1].length, insert: '[ ] ' };
-    });
-}
 
 /** Obsidian's Editor over a CodeMirror 6 view. */
 export class Editor {
@@ -250,8 +213,29 @@ export class Editor {
 
     /** Undocumented; Editing Toolbar calls it: turns the selected lines into tasks and ticks them, or with `cycle` goes through text, list item and task. */
     toggleCheckList(cycle = false): void {
-        if (cycle) cycleChecklist(this.cm);
-        else toggleChecklist(this.cm);
+        if (cycle) format.cycleChecklist(this.cm);
+        else format.toggleChecklist(this.cm);
+    }
+
+    /** Undocumented; Editing Toolbar calls these, for its buttons of the same names. */
+    toggleMarkdownFormatting(kind: keyof typeof format.MARKS): void {
+        format.toggleMark(this.cm, format.MARKS[kind]);
+    }
+
+    toggleBulletList(): void {
+        format.toggleBulletList(this.cm);
+    }
+
+    toggleNumberList(): void {
+        format.toggleNumberList(this.cm);
+    }
+
+    indentList(): void {
+        indentMore(this.cm);
+    }
+
+    unindentList(): void {
+        indentLess(this.cm);
     }
 
     exec(command: string): void {
@@ -391,6 +375,7 @@ export function createEditorView(app: App, { parent, doc, info, live, onChange, 
                 markupKeymap,
                 keymap.of([...defaultKeymap, ...historyKeymap]),
                 noteLanguage.extension,
+                noteFolding,
                 EditorView.lineWrapping,
                 editorState(live),
                 app.workspace.editorExtensionCompartment.of(app.workspace.editorExtensions()),

@@ -7,7 +7,7 @@ import type { App } from './app.ts';
 import { Component } from './events.ts';
 import { getIcon, setIcon, setTooltip } from './icons.ts';
 import { IMAGE_EXTENSIONS, isRecord, parseLinktext } from './util.ts';
-import { BLOCK_ID, FOOTNOTE_REF_AT, INLINE_MATH_AT, isTagName, parseMetadata, TAG_AT, type SectionCache } from './markdown-parse.ts';
+import { BLOCK_ID, FOOTNOTE_REF_AT, INLINE_MATH_AT, isTagName, OWN_LINE_ID, parseMetadata, TAG_AT, type SectionCache } from './markdown-parse.ts';
 import { renderMermaid } from './libraries.ts';
 import { resolveSubpath } from './metadata.ts';
 import { sanitizeNote } from './html.ts';
@@ -174,8 +174,14 @@ function decodeLink(href: string): string {
     }
 }
 
+/** The tokens of blocks of text; each block's own text says which way it runs. */
+const TEXT_BLOCKS = new Set(['paragraph_open', 'heading_open', 'list_item_open', 'blockquote_open']);
+
 function createMarkdownIt(): MarkdownItInstance {
     const md = new MarkdownIt({ html: true, linkify: true, breaks: true });
+    md.core.ruler.push('text_direction', ({ tokens }) => {
+        for (const token of tokens) if (TEXT_BLOCKS.has(token.type)) token.attrSet('dir', 'auto');
+    });
     md.inline.ruler.before('link', 'obsidian_wikilink', wikilink);
     md.inline.ruler.before('link', 'footnote_ref', footnoteRef);
     md.renderer.rules['footnote_ref'] = (tokens, i) => {
@@ -468,11 +474,14 @@ export async function renderMarkdownInto(
     }
     const env = { footnotes };
     const pending: Promise<unknown>[] = [];
+    // A single section goes straight into the element: Buttons reads what it renders before this resolves.
+    const direct = flat && sections.length === 1 && !el.hasChildNodes();
     for (const section of sections) {
         const from = section.position.start.line;
         const to = section.position.end.line;
         const text = lines.slice(from, to + 1).join('\n');
         if (section.type === 'footnoteDefinition' || section.type === 'text') continue;
+        if (section.type === 'paragraph' && section !== sections[0] && OWN_LINE_ID.test(text)) continue;
         if (section.type === 'element') {
             if (!footnotes.size) continue;
             const list = el.createDiv('el-section').createEl('section', { cls: 'footnotes' });
@@ -486,14 +495,17 @@ export async function renderMarkdownInto(
             }
             continue;
         }
-        const div = el.createDiv();
+        const div = direct ? el : el.createDiv();
+        const setClass = (cls: string) => {
+            if (!direct) div.className = cls;
+        };
         sectionInfo.set(div, { text: markdown, lineStart: from, lineEnd: to });
         const fence = section.type === 'code' ? /^(\s*)(`{3,}|~{3,})[ \t]*([^\s`]*)[^\n]*\n([\s\S]*?)(?:\n\s*\2[`~]*\s*)?$/.exec(text) : null;
         const lang = fence?.[3] ?? '';
         const registered = lang ? MarkdownPreviewRenderer.codeBlockProcessors.get(lang) : undefined;
         const processor = registered ?? (lang === 'mermaid' ? renderMermaid : undefined);
         if (fence && processor) {
-            div.addClass('el-pre');
+            setClass('el-pre');
             const block = div.createDiv(`block-language-${lang}`);
             try {
                 const r = processor(fence[4] ?? '', block, ctxFor());
@@ -504,14 +516,14 @@ export async function renderMarkdownInto(
             continue;
         }
         if (section.type === 'math') {
-            div.addClass('el-div');
+            setClass('el-div');
             div.appendChild(renderMath(text.replace(/^\s*\$\$|\$\$\s*$/g, ''), true));
         } else {
-            div.replaceChildren(sanitizeNote(md.render(text, env)));
+            div.replaceChildren(sanitizeNote(md.render(text, env).trimEnd()));
             const first = div.firstElementChild;
-            div.addClass(`el-${first ? first.tagName.toLowerCase() : sectionTag(section)}`);
+            setClass(`el-${first ? first.tagName.toLowerCase() : sectionTag(section)}`);
             finishSection(app, div, sourcePath);
-            if (div.querySelector('.callout')) div.className = 'el-div';
+            if (div.querySelector('.callout')) setClass('el-div');
         }
         if (app) pending.push(fillEmbeds(app, div, sourcePath, component, depth));
         const processors = MarkdownPreviewRenderer.postProcessors.toSorted((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));

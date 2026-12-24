@@ -107,6 +107,15 @@ describe('Block identifiers (Help: Internal links, Link to a block)', () => {
         expect(Object.keys(m.blocks ?? {})).toEqual(['37006f']);
     });
 
+    it('reads an id on a line of its own as that of the block above', () => {
+        const quote = parseMetadata('> One\n> two\n\n^the-quote\n\nmore\n');
+        expect(quote.sections?.[0]).toMatchObject({ type: 'blockquote', id: 'the-quote' });
+        expect(quote.blocks?.['the-quote']).toEqual({ id: 'the-quote', position: quote.sections?.[0]?.position });
+        const code = parseMetadata('```js\n1\n```\n^the-code\n');
+        expect(code.blocks?.['the-code']?.position).toMatchObject({ start: { line: 0 }, end: { line: 2 } });
+        expect(parseMetadata('^alone\n').blocks).toBeUndefined();
+    });
+
     it('does not read an id with other characters', () => {
         expect(parseMetadata('Text ^not_valid\n').blocks).toBeUndefined();
     });

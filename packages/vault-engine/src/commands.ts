@@ -2,10 +2,11 @@
 // with their default hotkeys; and the command palette they open.
 
 import { openSearchPanel } from '@codemirror/search';
-import { EditorSelection, type SelectionRange } from '@codemirror/state';
+import { addCursorAbove, addCursorBelow, deleteLine, indentLess, indentMore, moveLineDown, moveLineUp } from '@codemirror/commands';
+import { foldAll, toggleFold, unfoldAll } from '@codemirror/language';
 import type { EditorView } from '@codemirror/view';
 import type { App, Command } from './app.ts';
-import { cycleChecklist, toggleChecklist } from './editor.ts';
+import * as format from './formatting.ts';
 import { isMac, printHotkey, type Hotkey, type Modifier } from './hotkeys.ts';
 import { renderResults } from './search.ts';
 import { QuickSwitcherModal } from './switcher.ts';
@@ -45,54 +46,6 @@ export class CommandPalette extends FuzzySuggestModal<Command> {
     }
 }
 
-/** Wraps each selection in `mark` (the word at an empty cursor), or unwraps it when it is already wrapped. */
-function toggleMark(cm: EditorView, mark: string): void {
-    const n = mark.length;
-    cm.dispatch(
-        cm.state.changeByRange(range => {
-            const r: SelectionRange = range.empty ? (cm.state.wordAt(range.head) ?? range) : range;
-            const doc = cm.state.doc;
-            const inner = doc.sliceString(r.from, r.to);
-            if (inner.length >= 2 * n && inner.startsWith(mark) && inner.endsWith(mark)) {
-                return {
-                    changes: [
-                        { from: r.from, to: r.from + n },
-                        { from: r.to - n, to: r.to },
-                    ],
-                    range: EditorSelection.range(r.from, r.to - 2 * n),
-                };
-            }
-            if (doc.sliceString(r.from - n, r.from) === mark && doc.sliceString(r.to, r.to + n) === mark) {
-                return {
-                    changes: [
-                        { from: r.from - n, to: r.from },
-                        { from: r.to, to: r.to + n },
-                    ],
-                    range: EditorSelection.range(r.from - n, r.to - n),
-                };
-            }
-            return {
-                changes: [
-                    { from: r.from, insert: mark },
-                    { from: r.to, insert: mark },
-                ],
-                range: r.empty ? EditorSelection.cursor(r.from + n) : EditorSelection.range(r.from + n, r.to + n),
-            };
-        }),
-    );
-}
-
-/** Turns each selection into a Markdown link `[text]()` with the cursor where the missing part goes. */
-function insertLink(cm: EditorView): void {
-    cm.dispatch(
-        cm.state.changeByRange(r => {
-            const text = cm.state.doc.sliceString(r.from, r.to);
-            const insert = `[${text}]()`;
-            return { changes: { from: r.from, to: r.to, insert }, range: EditorSelection.cursor(r.from + (text ? insert.length - 1 : 1)) };
-        }),
-    );
-}
-
 const key = (k: string, ...modifiers: Modifier[]): Hotkey[] => [{ modifiers, key: k }];
 
 /** The CodeMirror view of the active Markdown editor, or null when none is in editing mode. */
@@ -102,7 +55,7 @@ function activeEditor(app: App): EditorView | null {
 }
 
 /** An editor command: shown and run only while a Markdown note is open for editing. */
-function editorCommand(app: App, id: string, name: string, run: (cm: EditorView) => void, hotkeys?: Hotkey[]): Command {
+function editorCommand(app: App, id: string, name: string, run: (cm: EditorView) => unknown, hotkeys?: Hotkey[]): Command {
     return {
         id,
         name,
@@ -279,15 +232,41 @@ export function registerCoreCommands(app: App): void {
                 location.reload();
             },
         },
-        editorCommand(app, 'editor:toggle-bold', 'Toggle bold', cm => toggleMark(cm, '**'), key('B', 'Mod')),
-        editorCommand(app, 'editor:toggle-italics', 'Toggle italic', cm => toggleMark(cm, '*'), key('I', 'Mod')),
-        editorCommand(app, 'editor:toggle-strikethrough', 'Toggle strikethrough', cm => toggleMark(cm, '~~')),
-        editorCommand(app, 'editor:toggle-highlight', 'Toggle highlight', cm => toggleMark(cm, '==')),
-        editorCommand(app, 'editor:toggle-code', 'Toggle code', cm => toggleMark(cm, '`')),
-        editorCommand(app, 'editor:toggle-comments', 'Toggle comment', cm => toggleMark(cm, '%%'), key('/', 'Mod')),
-        editorCommand(app, 'editor:insert-link', 'Insert Markdown link', insertLink, key('K', 'Mod')),
-        editorCommand(app, 'editor:toggle-checklist-status', 'Toggle checkbox status', cm => toggleChecklist(cm), key('L', 'Mod')),
-        editorCommand(app, 'editor:cycle-list-checklist', 'Cycle bullet/checkbox', cycleChecklist),
+        editorCommand(app, 'editor:toggle-bold', 'Toggle bold', cm => format.toggleMark(cm, '**'), key('B', 'Mod')),
+        editorCommand(app, 'editor:toggle-italics', 'Toggle italic', cm => format.toggleMark(cm, '*'), key('I', 'Mod')),
+        editorCommand(app, 'editor:toggle-strikethrough', 'Toggle strikethrough', cm => format.toggleMark(cm, '~~')),
+        editorCommand(app, 'editor:toggle-highlight', 'Toggle highlight', cm => format.toggleMark(cm, '==')),
+        editorCommand(app, 'editor:toggle-code', 'Toggle code', cm => format.toggleMark(cm, '`')),
+        editorCommand(app, 'editor:toggle-inline-math', 'Toggle inline math', cm => format.toggleMark(cm, '$')),
+        editorCommand(app, 'editor:toggle-comments', 'Toggle comment', cm => format.toggleMark(cm, '%%'), key('/', 'Mod')),
+        editorCommand(app, 'editor:clear-formatting', 'Clear formatting', format.clearFormatting),
+        ...[1, 2, 3, 4, 5, 6].map(n => editorCommand(app, `editor:set-heading-${n}`, `Set as heading ${n}`, cm => format.setHeading(cm, n))),
+        editorCommand(app, 'editor:set-heading-0', 'Remove heading', cm => format.setHeading(cm, 0)),
+        editorCommand(app, 'editor:toggle-bullet-list', 'Toggle bullet list', format.toggleBulletList),
+        editorCommand(app, 'editor:toggle-numbered-list', 'Toggle numbered list', format.toggleNumberList),
+        editorCommand(app, 'editor:toggle-checklist-status', 'Toggle checkbox status', format.toggleChecklist, key('L', 'Mod')),
+        editorCommand(app, 'editor:cycle-list-checklist', 'Cycle bullet/checkbox', format.cycleChecklist),
+        editorCommand(app, 'editor:indent-list', 'Indent list item', indentMore),
+        editorCommand(app, 'editor:unindent-list', 'Unindent list item', indentLess),
+        editorCommand(app, 'editor:toggle-blockquote', 'Toggle blockquote', format.toggleBlockquote),
+        editorCommand(app, 'editor:insert-link', 'Insert Markdown link', format.insertLink, key('K', 'Mod')),
+        editorCommand(app, 'editor:insert-wikilink', 'Add internal link', format.insertWikilink),
+        editorCommand(app, 'editor:insert-embed', 'Add embed', format.insertEmbed),
+        editorCommand(app, 'editor:insert-tag', 'Add tag', format.insertTag),
+        editorCommand(app, 'editor:insert-footnote', 'Insert footnote', format.insertFootnote),
+        editorCommand(app, 'editor:insert-callout', 'Insert callout', format.insertCallout),
+        editorCommand(app, 'editor:insert-codeblock', 'Insert code block', format.insertCodeBlock),
+        editorCommand(app, 'editor:insert-mathblock', 'Insert math block', format.insertMathBlock),
+        editorCommand(app, 'editor:insert-table', 'Insert table', format.insertTable),
+        editorCommand(app, 'editor:insert-horizontal-rule', 'Insert horizontal rule', format.insertRule),
+        editorCommand(app, 'editor:swap-line-up', 'Move line up', moveLineUp),
+        editorCommand(app, 'editor:swap-line-down', 'Move line down', moveLineDown),
+        editorCommand(app, 'editor:delete-paragraph', 'Delete paragraph', deleteLine),
+        editorCommand(app, 'editor:add-cursor-above', 'Add cursor above', addCursorAbove),
+        editorCommand(app, 'editor:add-cursor-below', 'Add cursor below', addCursorBelow),
+        editorCommand(app, 'editor:toggle-fold', 'Toggle fold on the current line', toggleFold),
+        editorCommand(app, 'editor:fold-all', 'Fold all headings and lists', foldAll),
+        editorCommand(app, 'editor:unfold-all', 'Unfold all headings and lists', unfoldAll),
         editorCommand(app, 'editor:open-search', 'Search current file', cm => void openSearchPanel(cm), key('F', 'Mod')),
         editorCommand(app, 'editor:open-search-replace', 'Search and replace in current file', cm => void openSearchPanel(cm), isMac ? key('F', 'Mod', 'Alt') : key('H', 'Mod')),
     ];

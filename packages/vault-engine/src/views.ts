@@ -3,6 +3,8 @@
 
 import type { EditorView } from '@codemirror/view';
 import type { App } from './app.ts';
+import { clipboardEvents, ClipboardManager } from './clipboard.ts';
+import { MarkdownEditMode } from './edit-mode.ts';
 import { createEditorView, Editor, linkClicks, setLivePreview, updateEditorInfo, type EditorPosition } from './editor.ts';
 import type { MarkdownFileInfo } from './editor-state.ts';
 import { Component } from './events.ts';
@@ -289,6 +291,7 @@ export abstract class TextFileView extends EditableFileView {
 
 /** The reading view of a Markdown view. */
 export class MarkdownPreviewView extends MarkdownRenderer {
+    readonly type = 'preview';
     private readonly view: MarkdownView;
     private scroll = 0;
 
@@ -315,6 +318,17 @@ export class MarkdownPreviewView extends MarkdownRenderer {
         return this.view.file;
     }
 
+    show(): void {
+        this.containerEl.parentElement?.show();
+    }
+
+    hide(): void {
+        this.containerEl.parentElement?.hide();
+    }
+
+    /** Called when the text is rendered; plugins wrap it. */
+    onRenderComplete(): void {}
+
     /** Renders the view's text again. */
     rerender(_full?: boolean): void {
         void this.render().catch((e: unknown) => console.error(e));
@@ -329,6 +343,7 @@ export class MarkdownPreviewView extends MarkdownRenderer {
         const text = this.view.getViewData();
         if (app.vault.getConfig('propertiesInDocument') === 'visible') renderProperties(app, text, sizer, file?.path ?? '');
         await renderMarkdownInto(app, text, sizer, file?.path ?? '', this);
+        this.onRenderComplete();
     }
 
     getScroll(): number {
@@ -344,11 +359,12 @@ export class MarkdownPreviewView extends MarkdownRenderer {
 /** Obsidian's Markdown view: the CodeMirror 6 editor and the reading view. */
 export class MarkdownView extends TextFileView implements MarkdownFileInfo {
     private readonly editorInstance: Editor;
-    previewMode: MarkdownPreviewView;
-    currentMode: { type: 'source' | 'preview' };
+    readonly previewMode: MarkdownPreviewView;
+    readonly editMode: MarkdownEditMode;
+    readonly modes: { source: MarkdownEditMode; preview: MarkdownPreviewView };
+    currentMode: MarkdownEditMode | MarkdownPreviewView;
     hoverPopover = null;
     private readonly sourceEl: HTMLElement;
-    private readonly previewEl: HTMLElement;
     private settingData = false;
     private readonly modeButton: HTMLElement;
     /** Whether editing shows live preview; source mode otherwise. */
@@ -362,8 +378,8 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
         this.live = leaf.app.vault.getConfig('livePreview') !== false;
         this.sourceEl = this.contentEl.createDiv('markdown-source-view cm-s-obsidian mod-cm6');
         this.sourceEl.toggleClass('is-live-preview', this.live);
-        this.previewEl = this.contentEl.createDiv('markdown-reading-view').createDiv('markdown-preview-view markdown-rendered');
-        this.previewEl.parentElement?.hide();
+        const previewEl = this.contentEl.createDiv('markdown-reading-view').createDiv('markdown-preview-view markdown-rendered');
+        previewEl.parentElement?.hide();
         const app = leaf.app;
         this.cmView = createEditorView(app, {
             parent: this.sourceEl,
@@ -381,13 +397,16 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
                     if (link.external) window.open(link.target, '_blank', 'noopener');
                     else void app.workspace.openLinkText(link.target, this.file?.path ?? '', place).catch((e: unknown) => console.error(e));
                 }),
+                clipboardEvents(() => this.editMode.clipboardManager),
             ],
         });
         app.workspace.editorViews.add(this.cmView);
         this.editorInstance = new Editor(this.cmView);
         updateEditorInfo(this.cmView, this);
-        this.previewMode = new MarkdownPreviewView(this, this.previewEl);
-        this.currentMode = { type: 'source' };
+        this.previewMode = new MarkdownPreviewView(this, previewEl);
+        this.editMode = new MarkdownEditMode(this.sourceEl, this.cmView, new ClipboardManager(app, this));
+        this.modes = { source: this.editMode, preview: this.previewMode };
+        this.currentMode = this.editMode;
         this.modeButton = this.addAction('lucide-book-open', 'Reading view', () => this.setMode(this.currentMode.type === 'source' ? 'preview' : 'source'));
     }
 
@@ -477,11 +496,11 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
     /** Switches between editing and reading. */
     async setMode(mode: 'source' | 'preview'): Promise<void> {
         const changed = mode !== this.currentMode.type;
-        this.currentMode = { type: mode };
+        this.currentMode.hide();
+        this.currentMode = this.modes[mode];
+        this.currentMode.show();
         setIcon(this.modeButton, mode === 'source' ? 'lucide-book-open' : 'lucide-pencil');
         setTooltip(this.modeButton, this.app.workspace.describeCommand(mode === 'source' ? 'Reading view' : 'Editing view', 'markdown:toggle-preview'));
-        this.sourceEl.toggle(mode === 'source');
-        this.previewEl.parentElement?.toggle(mode === 'preview');
         if (changed) this.app.workspace.trigger('layout-change');
         if (mode === 'preview') await this.previewMode.render();
     }

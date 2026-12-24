@@ -74,6 +74,9 @@ const TAG = new RegExp(`(?:^|(?<=[\\s,;(]))${TAG_AT.source.slice(1)}`, 'gu');
 const WIKI = /(!?)\[\[([^\]\n]*?)\]\]/g;
 /** A block id ending a line: ` ^id` (group 1). */
 export const BLOCK_ID = /\s\^([A-Za-z0-9-]+)\s*$/;
+
+/** A block id that is a whole paragraph. */
+export const OWN_LINE_ID = /^\^([A-Za-z0-9-]+)$/;
 /** A footnote reference at the start of the text: `[^id]`, not a definition's `[^id]:` (group 1). */
 export const FOOTNOTE_REF_AT = /^\[\^([^\]\s]+)\](?!:)/;
 const FOOTNOTE_REF = new RegExp(FOOTNOTE_REF_AT.source.slice(1), 'g');
@@ -370,7 +373,13 @@ export function parseMetadata(text: string): CachedMetadata {
         }
         if (type === 'blockquote' && /^\s*>\s*\[![^\]]+\]/.test(body.slice(from, to))) type = 'callout';
         const section: SectionCache = { type, position: lines.pos(name === 'CodeBlock' ? lines.lineStart(from) : from, to) };
-        if (type === 'paragraph') {
+        // An id on a line of its own names the block above it.
+        const own = type === 'paragraph' ? OWN_LINE_ID.exec(body.slice(from, to))?.[1] : undefined;
+        const above = sections.at(-1);
+        if (own && above && !above.id) {
+            above.id = own;
+            blocks[own.toLowerCase()] = { id: own, position: above.position };
+        } else if (type === 'paragraph') {
             const id = BLOCK_ID.exec(body.slice(lines.lineStart(to), to))?.[1];
             if (id) {
                 section.id = id;

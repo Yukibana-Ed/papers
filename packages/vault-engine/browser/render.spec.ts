@@ -186,6 +186,21 @@ test.describe('Callouts (Help: Callouts)', () => {
 });
 
 test.describe('Advanced formatting syntax (Help)', () => {
+    test('leaves out a block id on a line of its own (Help: Link to a block in a note)', async () => {
+        const out = await render('> quoted\n\n^the-quote\n\nafter\n');
+        await expect(out).toHaveText(/^\s*quoted\s*after\s*$/);
+    });
+
+    test('a plugin that renders one block has it in its element at once, its direction read from its text (Buttons)', async () => {
+        const html = await page.evaluate(() => {
+            const w = window as unknown as PageGlobals;
+            const el = document.createElement('div');
+            void w.__obsidian.MarkdownRenderer.render(w.app, 'Press **me**', el, 'Note.md', new w.__obsidian.Component());
+            return el.innerHTML;
+        });
+        expect(html).toBe('<p dir="auto">Press <strong>me</strong></p>');
+    });
+
     test('renders tables without outer bars, and alignment', async () => {
         const el = await render('First name | Last name\n:-- | --:\nMax | Planck');
         expect(await el.locator('th').allTextContents()).toEqual(['First name', 'Last name']);
