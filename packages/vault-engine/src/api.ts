@@ -15,7 +15,9 @@ import moment from 'moment';
 
 import { FileSystemAdapterStub, CapacitorAdapterStub } from './adapter.ts';
 import { App, FileManager, SecretStorage } from './app.ts';
-import { Editor, EditorSuggest, editorEditorField, editorInfoField, editorLivePreviewField, editorViewField, livePreviewState } from './editor.ts';
+import { Editor, EditorSuggest } from './editor.ts';
+import { editorEditorField, editorInfoField, editorLivePreviewField, editorViewField, livePreviewState } from './editor-state.ts';
+import { lineClassNodeProp, tokenClassNodeProp } from './editor-tree.ts';
 import { Component, Events, es5Callable } from './events.ts';
 import { addIcon, displayTooltip, getIcon, getIconIds, removeIcon, setIcon, setTooltip } from './icons.ts';
 import type { CachedMetadata, LinkCache } from './markdown-parse.ts';
@@ -451,15 +453,6 @@ export function createObsidianModule(): Record<string, unknown> {
     return Object.freeze(module);
 }
 
-/**
- * Node properties Obsidian's fork of CodeMirror's language package adds: the CSS classes of a token and of a line.
- * Plugins read them off the editor's syntax tree; this engine's tree carries none, so they read undefined.
- */
-const obsidianNodeProps = {
-    tokenClassNodeProp: new lezerCommon.NodeProp<string>(),
-    lineClassNodeProp: new lezerCommon.NodeProp<string>(),
-};
-
 /** The `obsidian` module for a plugin that is to run as on a tablet. */
 export function onTablet(obsidian: Record<string, unknown>): Record<string, unknown> {
     return Object.freeze({ ...obsidian, Platform: TABLET });
@@ -470,7 +463,7 @@ export const sharedModules: Record<string, unknown> = {
     '@codemirror/autocomplete': cmAutocomplete,
     '@codemirror/collab': cmCollab,
     '@codemirror/commands': cmCommands,
-    '@codemirror/language': { ...cmLanguage, ...obsidianNodeProps },
+    '@codemirror/language': { ...cmLanguage, tokenClassNodeProp, lineClassNodeProp },
     '@codemirror/lint': cmLint,
     '@codemirror/search': cmSearch,
     '@codemirror/state': cmState,

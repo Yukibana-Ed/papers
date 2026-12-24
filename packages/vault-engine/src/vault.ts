@@ -442,6 +442,7 @@ const DEFAULT_CONFIG: Record<string, unknown> = {
     showFrontmatter: false,
     alwaysUpdateLinks: true,
     livePreview: true,
+    propertiesInDocument: 'visible',
     defaultViewMode: 'source',
     spellcheck: false,
     vimMode: false,

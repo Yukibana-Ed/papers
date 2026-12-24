@@ -4,7 +4,9 @@
 import { Compartment, type Extension } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import type { App } from './app.ts';
-import { Editor, type MarkdownFileInfo } from './editor.ts';
+import { Editor } from './editor.ts';
+import type { MarkdownFileInfo } from './editor-state.ts';
+import { refreshLivePreview } from './live-preview.ts';
 import { Events } from './events.ts';
 import { setIcon, setTooltip } from './icons.ts';
 import { RecentFileTracker, type RecentFileOptions } from './recent-files.ts';
@@ -639,6 +641,14 @@ export class Workspace extends Events {
             if (file) this.recentFileTracker.onOpen(file);
         });
         app.vault.on('rename', (file, oldPath) => this.recentFileTracker.onRename(file, oldPath));
+        app.metadataCache.on('resolved', () => this.refreshLivePreviews());
+        app.vault.on('config-changed', (key: string) => {
+            if (key !== 'propertiesInDocument') return;
+            this.refreshLivePreviews();
+            this.iterateAllLeaves(({ view }) => {
+                if (view instanceof MarkdownView && view.getMode() === 'preview') view.previewMode.rerender(true);
+            });
+        });
         this.dropOverlayEl = containerEl.createDiv('workspace-drop-overlay');
         this.dropOverlayEl.hide();
         containerEl.addEventListener('dragleave', evt => {
@@ -658,6 +668,11 @@ export class Workspace extends Events {
     updateOptions(): void {
         const ext = this.editorExtensions();
         for (const view of this.editorViews) view.dispatch({ effects: this.editorExtensionCompartment.reconfigure(ext) });
+    }
+
+    /** Has every open editor draw its live preview again: a code block processor came or went, or links lead elsewhere. */
+    refreshLivePreviews(): void {
+        for (const view of this.editorViews) refreshLivePreview(view);
     }
 
     /** Runs `callback` once the layout is ready (now, if it is). */

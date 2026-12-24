@@ -464,6 +464,7 @@ body {
 .status-bar {
     display: flex;
     justify-content: flex-end;
+    align-items: center;
     gap: 12px;
     padding: 2px 12px;
     font-size: var(--font-ui-smaller);
@@ -642,6 +643,24 @@ a.tag {
 
 .callout.is-collapsed .callout-content {
     display: none;
+}
+
+.callout-content > :last-child,
+.markdown-embed-content > .markdown-preview-view > :last-child {
+    margin-block-end: 0;
+}
+
+.callout-content > :first-child,
+.markdown-embed-content > .markdown-preview-view > :first-child {
+    margin-block-start: 0;
+}
+
+.callout-content:not(:empty) {
+    margin-block-start: 8px;
+}
+
+.markdown-embed-content > .markdown-preview-view {
+    padding: 0;
 }
 
 .markdown-embed {
@@ -1074,6 +1093,10 @@ button.mod-warning {
     opacity: 0.5;
 }
 
+.menu-item-check {
+    margin-inline-start: auto;
+}
+
 .menu-separator {
     height: 1px;
     margin: 4px 0;
@@ -1181,10 +1204,14 @@ button.mod-warning {
     display: none;
 }
 
-/* The editor */
+/* The editor: the classes of its text (editor-tree.ts). */
 
 .markdown-source-view .cm-scroller {
     font-family: var(--font-text);
+}
+
+.markdown-source-view .cm-line {
+    padding: 0;
 }
 
 .cm-header {
@@ -1215,8 +1242,13 @@ button.mod-warning {
     text-decoration: line-through;
 }
 
+.cm-highlight {
+    background: var(--text-highlight-bg);
+}
+
 .cm-link,
-.cm-url {
+.cm-url,
+.cm-hmd-internal-link {
     color: var(--link-color);
 }
 
@@ -1226,13 +1258,325 @@ button.mod-warning {
     font-size: 0.875em;
 }
 
-.cm-formatting,
+.cm-hmd-codeblock,
+.cm-hmd-frontmatter,
+.cm-math {
+    font-family: var(--font-monospace);
+    font-size: 0.875em;
+}
+
+.cm-hmd-frontmatter,
+.cm-blockid,
 .cm-comment {
     color: var(--text-faint);
 }
 
+.cm-hashtag {
+    color: var(--tag-color);
+}
+
 .cm-quote {
     color: var(--text-muted);
+}
+
+.cm-formatting {
+    color: var(--text-faint);
+    font-weight: 400;
+}
+
+.HyperMD-table-row {
+    font-family: var(--font-monospace);
+    font-size: 0.875em;
+}
+
+.HyperMD-codeblock-bg {
+    background: var(--code-background);
+}
+
+/* Live preview (live-preview.ts). */
+
+.is-live-preview .cm-line.HyperMD-codeblock-bg {
+    padding: 0 16px;
+}
+
+.is-live-preview .HyperMD-codeblock-begin-bg {
+    position: relative;
+    border-radius: var(--radius-s) var(--radius-s) 0 0;
+}
+
+.is-live-preview .HyperMD-codeblock-end-bg {
+    border-radius: 0 0 var(--radius-s) var(--radius-s);
+}
+
+.code-block-flair {
+    position: absolute;
+    top: 4px;
+    right: 8px;
+    color: var(--text-muted);
+    font-family: var(--font-interface);
+    font-size: var(--font-ui-smaller);
+    cursor: pointer;
+}
+
+.is-live-preview .cm-hmd-internal-link,
+.is-live-preview .cm-link,
+.is-live-preview .cm-url {
+    cursor: pointer;
+}
+
+.is-live-preview .cm-hmd-internal-link .is-unresolved,
+.is-live-preview .is-unresolved .cm-hmd-internal-link {
+    opacity: var(--link-unresolved-opacity);
+}
+
+.is-live-preview .cm-hashtag-begin {
+    padding-inline-start: 0.5em;
+    border-radius: 1em 0 0 1em;
+}
+
+.is-live-preview .cm-hashtag-end {
+    padding-inline-end: 0.5em;
+    border-radius: 0 1em 1em 0;
+}
+
+.is-live-preview .cm-hashtag {
+    background: var(--tag-background);
+    color: var(--tag-color);
+    font-size: 0.875em;
+}
+
+.is-live-preview .cm-footref {
+    font-size: 0.75em;
+    vertical-align: super;
+    line-height: 1;
+}
+
+/* A quote's bars, one for each level, where the reading view has its border. */
+.is-live-preview .HyperMD-quote {
+    --quote-depth: 1;
+    position: relative;
+    padding-inline-start: calc(var(--quote-depth) * 18px);
+}
+
+.is-live-preview .HyperMD-quote-2 {
+    --quote-depth: 2;
+}
+
+.is-live-preview .HyperMD-quote-3 {
+    --quote-depth: 3;
+}
+
+.is-live-preview .HyperMD-quote-4 {
+    --quote-depth: 4;
+}
+
+.is-live-preview .HyperMD-quote::before {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
+    width: calc(var(--quote-depth) * 18px);
+    background: repeating-linear-gradient(90deg, var(--blockquote-border-color) 0 2px, transparent 2px 18px);
+    pointer-events: none;
+}
+
+/* A list item's text wraps under itself: its mark hangs in 1.6em after its indent (INDENT and MARK in live-preview.ts). */
+.is-live-preview .HyperMD-list-line:not(.HyperMD-list-line-nobullet, .HyperMD-quote) {
+    padding-inline-start: calc(var(--list-indent, 0em) + 1.6em);
+    text-indent: calc(-1.6em - var(--list-indent, 0em));
+}
+
+.is-live-preview .cm-indent,
+.is-live-preview .cm-formatting-list,
+.is-live-preview .task-list-label {
+    display: inline-block;
+    text-indent: 0;
+}
+
+.is-live-preview .cm-indent {
+    white-space: pre;
+    overflow: hidden;
+    vertical-align: bottom;
+}
+
+.is-live-preview .cm-formatting-list,
+.is-live-preview .task-list-label {
+    min-width: 1.6em;
+}
+
+.is-live-preview .list-bullet {
+    position: relative;
+    color: transparent;
+}
+
+.is-live-preview .list-bullet::after {
+    content: '';
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 0.3em;
+    height: 0.3em;
+    border-radius: 50%;
+    background: var(--text-muted);
+    transform: translate(-50%, -50%);
+}
+
+.task-list-label .task-list-item-checkbox {
+    margin: 0;
+    vertical-align: -0.1em;
+}
+
+.is-live-preview .HyperMD-task-line:is([data-task='x'], [data-task='X']) {
+    color: var(--text-muted);
+}
+
+.markdown-source-view hr {
+    display: inline-block;
+    width: 100%;
+    margin: 0;
+    border: 0;
+    border-top: 1px solid var(--background-modifier-border);
+    vertical-align: middle;
+}
+
+/* Drawn blocks */
+
+.cm-embed-block {
+    position: relative;
+}
+
+/* The editor's text keeps its spaces and line breaks; what is drawn in it is a page like any other. */
+:is(.cm-embed-block, .cm-embed) {
+    white-space: normal;
+    overflow-wrap: break-word;
+}
+
+/* Margins inside a drawn block would lie outside what the editor measures. */
+.cm-embed-block.markdown-rendered {
+    display: flow-root;
+}
+
+.cm-embed-block.markdown-rendered > :first-child {
+    margin-block-start: 0;
+}
+
+.cm-embed-block.markdown-rendered > :nth-last-child(1 of :not(.edit-block-button)) {
+    margin-block-end: 0;
+}
+
+.cm-table-widget {
+    overflow-x: auto;
+    padding-block: 4px;
+}
+
+.cm-table-widget :is(td, th):empty {
+    min-width: 2em;
+    height: 1.5em;
+}
+
+.edit-block-button {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    display: inline-flex;
+    padding: 4px;
+    border-radius: var(--radius-s);
+    color: var(--text-muted);
+    background: var(--background-primary);
+    cursor: pointer;
+    opacity: 0;
+}
+
+.edit-block-button:hover {
+    background: var(--background-modifier-hover);
+}
+
+.cm-embed-block:hover > .edit-block-button {
+    opacity: 1;
+}
+
+.markdown-embed {
+    position: relative;
+    display: block;
+}
+
+.markdown-embed-link {
+    position: absolute;
+    top: 0;
+    right: 0;
+    opacity: 0;
+}
+
+.markdown-embed:hover > .markdown-embed-link {
+    opacity: 1;
+}
+
+.math-block {
+    display: block;
+    overflow: auto hidden;
+    text-align: center;
+}
+
+/* Properties (properties.ts) */
+
+.metadata-container {
+    padding-block-end: 16px;
+    font-size: var(--font-ui-small);
+}
+
+.metadata-properties-heading {
+    padding-block: 4px;
+    color: var(--text-muted);
+    font-weight: 600;
+}
+
+.metadata-property {
+    display: grid;
+    grid-template-columns: minmax(7em, 12em) 1fr;
+    align-items: start;
+    min-height: 28px;
+    line-height: 20px;
+    border-block-end: 1px solid var(--background-modifier-border);
+}
+
+.metadata-property > * {
+    min-width: 0;
+    padding: 4px;
+    overflow-wrap: anywhere;
+}
+
+.metadata-property-key {
+    display: flex;
+    gap: 8px;
+    color: var(--text-muted);
+}
+
+.metadata-property-icon {
+    display: inline-flex;
+    align-items: center;
+    height: 20px;
+}
+
+.metadata-property-icon .svg-icon {
+    width: var(--icon-xs);
+    height: var(--icon-xs);
+}
+
+.metadata-link-inner {
+    color: var(--link-color);
+}
+
+.multi-select-container {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.multi-select-pill {
+    padding: 0 8px;
+    border-radius: 1em;
+    background: var(--tag-background);
+    color: var(--tag-color);
 }
 
 /* Hotkeys: beside commands in the palette, and on the Hotkeys settings page. */

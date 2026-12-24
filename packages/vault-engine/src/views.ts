@@ -3,13 +3,15 @@
 
 import type { EditorView } from '@codemirror/view';
 import type { App } from './app.ts';
-import { createEditorView, Editor, modClickLinks, updateEditorInfo, type EditorPosition, type MarkdownFileInfo } from './editor.ts';
+import { createEditorView, Editor, linkClicks, setLivePreview, updateEditorInfo, type EditorPosition } from './editor.ts';
+import type { MarkdownFileInfo } from './editor-state.ts';
 import { Component } from './events.ts';
 import { setIcon, setTooltip } from './icons.ts';
 import { resolveSubpath } from './metadata.ts';
+import { renderProperties } from './properties.ts';
 import { MarkdownRenderer, renderMarkdownInto } from './render.ts';
 import { Menu, Scope } from './ui.ts';
-import { debounce, isRecord, type Debouncer } from './util.ts';
+import { debounce, getFrontMatterInfo, isRecord, type Debouncer } from './util.ts';
 import { TFile, type TAbstractFile } from './vault.ts';
 import type { WorkspaceLeaf } from './workspace.ts';
 
@@ -323,7 +325,10 @@ export class MarkdownPreviewView extends MarkdownRenderer {
         this.containerEl.empty();
         const sizer = this.containerEl.createDiv('markdown-preview-sizer markdown-preview-section');
         for (const c of this._children.slice()) this.removeChild(c);
-        await renderMarkdownInto(this.view.app, this.view.getViewData(), sizer, this.view.file?.path ?? '', this);
+        const { app, file } = this.view;
+        const text = this.view.getViewData();
+        if (app.vault.getConfig('propertiesInDocument') === 'visible') renderProperties(app, text, sizer, file?.path ?? '');
+        await renderMarkdownInto(app, text, sizer, file?.path ?? '', this);
     }
 
     getScroll(): number {
@@ -346,45 +351,49 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
     private readonly previewEl: HTMLElement;
     private settingData = false;
     private readonly modeButton: HTMLElement;
+    /** Whether editing shows live preview; source mode otherwise. */
+    private live: boolean;
     readonly cmView: EditorView;
 
     constructor(leaf: WorkspaceLeaf) {
         super(leaf);
         this.icon = 'lucide-file-text';
         this.contentEl.addClass('markdown-source-view-container');
-        this.sourceEl = this.contentEl.createDiv('markdown-source-view cm-s-obsidian mod-cm6 is-live-preview');
+        this.live = leaf.app.vault.getConfig('livePreview') !== false;
+        this.sourceEl = this.contentEl.createDiv('markdown-source-view cm-s-obsidian mod-cm6');
+        this.sourceEl.toggleClass('is-live-preview', this.live);
         this.previewEl = this.contentEl.createDiv('markdown-reading-view').createDiv('markdown-preview-view markdown-rendered');
         this.previewEl.parentElement?.hide();
         const app = leaf.app;
-        this.cmView = createEditorView(
-            this.sourceEl,
-            '',
-            () => ({ app, file: null }),
-            app.workspace.editorExtensionCompartment,
-            app.workspace.editorExtensions(),
-            update => {
+        this.cmView = createEditorView(app, {
+            parent: this.sourceEl,
+            doc: '',
+            info: () => ({ app, file: null }),
+            live: this.live,
+            onChange: update => {
                 if (!update.docChanged || this.settingData) return;
                 this.requestSave();
                 app.workspace.trigger('editor-change', this.editor, this);
                 if (this.file && update.transactions.some(t => t.isUserEvent('input'))) app.workspace.triggerEditorSuggest(this.editor, this.file);
             },
-            // Mod+click follows a link: here, in a new tab with Shift, beside this group with Alt.
-            [
-                modClickLinks((link, evt) => {
+            local: [
+                linkClicks((link, place) => {
                     if (link.external) window.open(link.target, '_blank', 'noopener');
-                    else
-                        void app.workspace
-                            .openLinkText(link.target, this.file?.path ?? '', evt.altKey ? 'split' : evt.shiftKey ? 'tab' : false)
-                            .catch((e: unknown) => console.error(e));
+                    else void app.workspace.openLinkText(link.target, this.file?.path ?? '', place).catch((e: unknown) => console.error(e));
                 }),
             ],
-        );
+        });
         app.workspace.editorViews.add(this.cmView);
         this.editorInstance = new Editor(this.cmView);
         updateEditorInfo(this.cmView, this);
         this.previewMode = new MarkdownPreviewView(this, this.previewEl);
         this.currentMode = { type: 'source' };
         this.modeButton = this.addAction('lucide-book-open', 'Reading view', () => this.setMode(this.currentMode.type === 'source' ? 'preview' : 'source'));
+    }
+
+    override async onOpen(): Promise<void> {
+        await super.onOpen();
+        if (this.app.vault.getConfig('defaultViewMode') === 'preview') await this.setMode('preview');
     }
 
     /** The note's editor. */
@@ -417,10 +426,12 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
         return this.cmView.state.doc.toString();
     }
 
-    setViewData(data: string, _clear: boolean): void {
+    setViewData(data: string, clear: boolean): void {
         this.settingData = true;
         try {
-            this.cmView.dispatch({ changes: { from: 0, to: this.cmView.state.doc.length, insert: data } });
+            // A note opens with the cursor after its properties.
+            const selection = clear ? { selection: { anchor: getFrontMatterInfo(data).contentStart } } : {};
+            this.cmView.dispatch({ changes: { from: 0, to: this.cmView.state.doc.length, insert: data }, ...selection });
         } finally {
             this.settingData = false;
         }
@@ -438,22 +449,40 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
     }
 
     override getState(): Record<string, unknown> {
-        return { ...super.getState(), mode: this.currentMode.type, source: false };
+        return { ...super.getState(), mode: this.currentMode.type, source: !this.live };
     }
 
     override async setState(state: unknown, result: ViewStateResult): Promise<void> {
         await super.setState(state, result);
         const mode = state && typeof state === 'object' && 'mode' in state ? state.mode : undefined;
+        const source = state && typeof state === 'object' && 'source' in state ? state.source : undefined;
+        if (typeof source === 'boolean') this.setLive(!source);
         if (mode === 'preview' || mode === 'source') await this.setMode(mode);
+    }
+
+    /** Whether editing shows live preview, rather than source mode. */
+    isLivePreview(): boolean {
+        return this.live;
+    }
+
+    /** Switches editing between live preview and source mode. */
+    setLive(live: boolean): void {
+        if (live === this.live) return;
+        this.live = live;
+        this.sourceEl.toggleClass('is-live-preview', live);
+        setLivePreview(this.cmView, live);
+        this.app.workspace.trigger('layout-change');
     }
 
     /** Switches between editing and reading. */
     async setMode(mode: 'source' | 'preview'): Promise<void> {
+        const changed = mode !== this.currentMode.type;
         this.currentMode = { type: mode };
         setIcon(this.modeButton, mode === 'source' ? 'lucide-book-open' : 'lucide-pencil');
         setTooltip(this.modeButton, this.app.workspace.describeCommand(mode === 'source' ? 'Reading view' : 'Editing view', 'markdown:toggle-preview'));
         this.sourceEl.toggle(mode === 'source');
         this.previewEl.parentElement?.toggle(mode === 'preview');
+        if (changed) this.app.workspace.trigger('layout-change');
         if (mode === 'preview') await this.previewMode.render();
     }
 

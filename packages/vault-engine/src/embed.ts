@@ -6,7 +6,8 @@
 import { Compartment, type Extension } from '@codemirror/state';
 import type { EditorView, ViewUpdate } from '@codemirror/view';
 import type { App } from './app.ts';
-import { createEditorView, Editor, type MarkdownFileInfo } from './editor.ts';
+import { createEditorView, Editor } from './editor.ts';
+import type { MarkdownFileInfo } from './editor-state.ts';
 import { Component } from './events.ts';
 import { MarkdownRenderer, subpathRange } from './render.ts';
 import { debounce } from './util.ts';
@@ -49,18 +50,17 @@ export class EmbeddableMarkdownEditor extends Component {
         this.app = app;
         this.containerEl = containerEl;
         this.owner = owner;
-        this.editorEl = containerEl.createDiv('markdown-source-view cm-s-obsidian mod-cm6 is-live-preview');
-        this.cm = createEditorView(
-            this.editorEl,
-            '',
-            () => ({ app, file: owner.file, editor: this.editor }),
-            app.workspace.editorExtensionCompartment,
-            app.workspace.editorExtensions(),
-            update => {
-                this.onUpdate(update, update.docChanged && !this.setting);
-            },
-            [this.localExtensions.of([])],
-        );
+        const live = app.vault.getConfig('livePreview') !== false;
+        this.editorEl = containerEl.createDiv('markdown-source-view cm-s-obsidian mod-cm6');
+        this.editorEl.toggleClass('is-live-preview', live);
+        this.cm = createEditorView(app, {
+            parent: this.editorEl,
+            doc: '',
+            info: () => ({ app, file: owner.file, editor: this.editor }),
+            live,
+            onChange: update => this.onUpdate(update, update.docChanged && !this.setting),
+            local: [this.localExtensions.of([])],
+        });
         app.workspace.editorViews.add(this.cm);
         this.editor = new Editor(this.cm);
     }

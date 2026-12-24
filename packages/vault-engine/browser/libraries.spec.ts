@@ -62,6 +62,6 @@ test('a mermaid block is drawn, and one that does not parse says why', async ({ 
         await app.workspace.openLinkText('Note', '');
         await app.workspace.activeLeaf.view.setMode('preview');
     });
-    await expect(page.locator('.block-language-mermaid svg')).toHaveCount(1);
-    await expect(page.locator('.block-language-mermaid .mermaid-error')).toContainText('Parse error');
+    await expect(page.locator('.markdown-reading-view .block-language-mermaid svg')).toHaveCount(1);
+    await expect(page.locator('.markdown-reading-view .block-language-mermaid .mermaid-error')).toContainText('Parse error');
 });

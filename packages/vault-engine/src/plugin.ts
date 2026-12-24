@@ -92,7 +92,11 @@ export abstract class Plugin extends Component {
         _sortOrder?: number,
     ): MarkdownPostProcessor {
         const pp = MarkdownPreviewRenderer.createCodeBlockPostProcessor(language, handler);
-        this.register(() => MarkdownPreviewRenderer.codeBlockProcessors.delete(language));
+        this.app.workspace.refreshLivePreviews();
+        this.register(() => {
+            MarkdownPreviewRenderer.codeBlockProcessors.delete(language);
+            this.app.workspace.refreshLivePreviews();
+        });
         return pp;
     }
 

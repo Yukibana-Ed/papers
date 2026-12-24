@@ -21,13 +21,15 @@ import {
     moveLineDown,
     deleteLine,
 } from '@codemirror/commands';
-import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { deleteMarkupBackward, insertNewlineContinueMarkup, markdownLanguage } from '@codemirror/lang-markdown';
 import { search } from '@codemirror/search';
-import { HighlightStyle, syntaxHighlighting, foldAll, unfoldAll, toggleFold } from '@codemirror/language';
-import { tags as t } from '@lezer/highlight';
-import { Compartment, EditorSelection, EditorState, type Extension, StateEffect, StateField } from '@codemirror/state';
-import { EditorView, keymap, ViewPlugin, type ViewUpdate } from '@codemirror/view';
+import { ensureSyntaxTree, foldAll, unfoldAll, toggleFold } from '@codemirror/language';
+import { EditorSelection, EditorState, type Extension, type StateCommand } from '@codemirror/state';
+import { EditorView, keymap, type ViewUpdate } from '@codemirror/view';
 import type { App } from './app.ts';
+import { editorInfo, editorState, livePreview, type MarkdownFileInfo } from './editor-state.ts';
+import { noteLanguage, treeClasses } from './editor-tree.ts';
+import { livePreviewExtensions, previewedLinkAt } from './live-preview.ts';
 import { Keymap, PopoverSuggest, type Instruction } from './ui.ts';
 import type { TFile } from './vault.ts';
 
@@ -38,50 +40,6 @@ export interface EditorSelectionRange {
     anchor: EditorPosition;
     head: EditorPosition;
 }
-
-/** What `editorInfoField` holds: the file and editor of an editor state. */
-export interface MarkdownFileInfo {
-    app: App;
-    file: TFile | null;
-    editor?: Editor;
-    hoverPopover?: unknown;
-}
-
-const setInfo = StateEffect.define<MarkdownFileInfo>();
-const setView = StateEffect.define<EditorView>();
-
-/** The file and editor an editor state belongs to. */
-export const editorInfoField = StateField.define<MarkdownFileInfo>({
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Set by createEditorView before any extension reads it.
-    create: () => ({ app: null as unknown as App, file: null }),
-    update: (value, tr) => {
-        for (const e of tr.effects) if (e.is(setInfo)) return e.value;
-        return value;
-    },
-});
-
-/** The same field, by its older name. */
-export const editorViewField = editorInfoField;
-
-/** The EditorView an editor state is shown in. */
-export const editorEditorField = StateField.define<EditorView>({
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Set by createEditorView before any extension reads it.
-    create: () => null as unknown as EditorView,
-    update: (value, tr) => {
-        for (const e of tr.effects) if (e.is(setView)) return e.value;
-        return value;
-    },
-});
-
-/** Whether the editor is in live preview (the engine's editor always is). */
-export const editorLivePreviewField = StateField.define<boolean>({ create: () => true, update: v => v });
-
-/** Live preview's state plugin: whether a mouse button is down in the editor. */
-export const livePreviewState = ViewPlugin.fromClass(
-    class {
-        mousedown = false;
-    },
-);
 
 const EXEC: Record<string, (view: EditorView) => boolean> = {
     goUp: cursorLineUp,
@@ -393,19 +351,36 @@ export abstract class EditorSuggest<T> extends PopoverSuggest<T> {
     abstract getSuggestions(context: EditorSuggestContext): T[] | Promise<T[]>;
 }
 
-/**
- * Creates a Markdown editor view in `parent`, with the app's plugin extensions in a compartment the app reconfigures and
- * `local` extensions (an embedded editor's own) after them.
- */
-export function createEditorView(
-    parent: HTMLElement,
-    doc: string,
-    info: () => MarkdownFileInfo,
-    pluginExtensions: Compartment,
-    pluginExtension: Extension,
-    onChange: (update: ViewUpdate) => void,
-    local: Extension[] = [],
-): EditorView {
+/** One of lang-markdown's commands, which read a tree of its own, on this editor's text; it runs only on lines with a list's or a quote's mark. */
+function markupCommand(command: StateCommand): (view: EditorView) => boolean {
+    return view => {
+        const { doc, selection } = view.state;
+        if (!/^\s*(?:>|[-*+]\s|\d+[.)]\s)/.test(doc.lineAt(selection.main.head).text)) return false;
+        const state = EditorState.create({ doc, selection, extensions: [markdownLanguage.extension, EditorState.allowMultipleSelections.of(true)] });
+        ensureSyntaxTree(state, selection.main.to, 200);
+        return command({ state, dispatch: tr => view.dispatch({ changes: tr.changes, selection: tr.selection, scrollIntoView: true, userEvent: 'input' }) });
+    };
+}
+
+const markupKeymap = keymap.of([
+    { key: 'Enter', run: markupCommand(insertNewlineContinueMarkup) },
+    { key: 'Backspace', run: markupCommand(deleteMarkupBackward) },
+]);
+
+export interface EditorOptions {
+    parent: HTMLElement;
+    doc: string;
+    /** The file and editor of the view, asked once the view exists. */
+    info: () => MarkdownFileInfo;
+    /** Whether the editor starts in live preview; in source mode otherwise. */
+    live: boolean;
+    onChange: (update: ViewUpdate) => void;
+    /** Extensions of this editor alone, after everyone's. */
+    local?: Extension[];
+}
+
+/** Creates a Markdown editor, with the extensions plugins registered in a compartment the app reconfigures. */
+export function createEditorView(app: App, { parent, doc, info, live, onChange, local = [] }: EditorOptions): EditorView {
     const view = new EditorView({
         parent,
         state: EditorState.create({
@@ -413,22 +388,28 @@ export function createEditorView(
             extensions: [
                 history(),
                 search({ top: true }),
+                markupKeymap,
                 keymap.of([...defaultKeymap, ...historyKeymap]),
-                markdown({ base: markdownLanguage }),
-                syntaxHighlighting(obsidianHighlight),
+                noteLanguage.extension,
                 EditorView.lineWrapping,
-                editorInfoField,
-                editorEditorField,
-                editorLivePreviewField,
-                livePreviewState,
-                pluginExtensions.of(pluginExtension),
+                editorState(live),
+                app.workspace.editorExtensionCompartment.of(app.workspace.editorExtensions()),
+                // After plugins' extensions: where a plugin draws something in place of a text, that is what shows.
+                livePreviewExtensions(),
+                // Last, so that what others mark in a token lies inside the token's element.
+                treeClasses,
                 EditorView.updateListener.of(onChange),
                 ...local,
             ],
         }),
     });
-    view.dispatch({ effects: [setInfo.of(info()), setView.of(view)] });
+    view.dispatch(editorInfo(info(), view));
     return view;
+}
+
+/** Puts `view` in live preview, or in source mode. */
+export function setLivePreview(view: EditorView, on: boolean): void {
+    view.dispatch(livePreview(on));
 }
 
 /** A link in a line of Markdown: the note or URL it points at, and whether it is a URL (http, https or mailto). */
@@ -461,43 +442,61 @@ export function linkAt(line: string, ch: number): LineLink | null {
     }
 }
 
-/** Calls `open` on a Mod+click (Cmd on macOS) on a link, instead of adding a cursor there. */
-export function modClickLinks(open: (link: LineLink, evt: MouseEvent) => void): Extension {
+/** Where a click opens a link: false is the active tab. */
+type LinkPlace = false | 'tab' | 'split' | 'window';
+
+/** Where a click opens a link whose Markdown shows; null when it opens none. Mod+click opens it, in a new tab with Shift too. */
+function sourcePlace(evt: MouseEvent): LinkPlace | null {
+    if (!Keymap.isModifier(evt, 'Mod')) return null;
+    if (evt.altKey) return evt.shiftKey ? 'window' : 'split';
+    return evt.shiftKey ? 'tab' : false;
+}
+
+/** Where a click opens a link live preview shows as a link: a plain click in the active tab, Mod+click in a new one. */
+function previewPlace(evt: MouseEvent): LinkPlace | null {
+    const place = Keymap.isModEvent(evt);
+    return typeof place === 'boolean' ? (evt.altKey || evt.shiftKey ? null : false) : place;
+}
+
+/**
+ * Follows links on a click. In live preview a link away from the cursor opens like one in the reading view; where the
+ * Markdown of a link shows, a click places the cursor and Mod+click follows it, instead of adding a cursor there. `open`
+ * gets the link and where to open it.
+ */
+export function linkClicks(open: (link: LineLink, place: LinkPlace) => void): Extension {
     return EditorView.domEventHandlers({
         mousedown(evt, view) {
-            if (evt.button !== 0 || !Keymap.isModifier(evt, 'Mod')) return false;
+            if (evt.button !== 0) return false;
             const pos = view.posAtCoords({ x: evt.clientX, y: evt.clientY });
             if (pos === null) return false;
-            const line = view.state.doc.lineAt(pos);
+            const { state } = view;
+            const line = state.doc.lineAt(pos);
             const link = linkAt(line.text, pos - line.from);
             if (!link) return false;
-            evt.preventDefault();
-            open(link, evt);
-            return true;
+            // Beside a link's text, as after the end of its line, a click is no click on it.
+            const onLink = evt.target instanceof Element && evt.target.closest('.cm-hmd-internal-link, .cm-link, .cm-url') !== null;
+            const shown = onLink && previewedLinkAt(state, pos) !== null;
+            const place = shown ? previewPlace(evt) : sourcePlace(evt);
+            if (place === null) return false;
+            if (!shown || place !== false) {
+                evt.preventDefault();
+                open(link, place);
+                return true;
+            }
+            // A plain press may start a drag that selects: only a click that goes nowhere opens the link, and leaves the cursor where it was.
+            const before = state.selection;
+            const release = (up: MouseEvent) => {
+                if (Math.hypot(up.clientX - evt.clientX, up.clientY - evt.clientY) > 4 || !view.dom.isConnected || view.state.doc !== state.doc) return;
+                view.dispatch({ selection: before });
+                open(link, place);
+            };
+            document.addEventListener('mouseup', release, { once: true });
+            return false;
         },
     });
 }
 
-/** Obsidian's editor token classes (cm-header-1, cm-strong, cm-link…), which themes and plugin styles target. */
-const obsidianHighlight = HighlightStyle.define([
-    { tag: t.heading1, class: 'cm-header cm-header-1' },
-    { tag: t.heading2, class: 'cm-header cm-header-2' },
-    { tag: t.heading3, class: 'cm-header cm-header-3' },
-    { tag: t.heading4, class: 'cm-header cm-header-4' },
-    { tag: t.heading5, class: 'cm-header cm-header-5' },
-    { tag: t.heading6, class: 'cm-header cm-header-6' },
-    { tag: t.strong, class: 'cm-strong' },
-    { tag: t.emphasis, class: 'cm-em' },
-    { tag: t.strikethrough, class: 'cm-strikethrough' },
-    { tag: t.link, class: 'cm-link' },
-    { tag: t.url, class: 'cm-url' },
-    { tag: t.monospace, class: 'cm-inline-code' },
-    { tag: t.quote, class: 'cm-quote' },
-    { tag: [t.processingInstruction, t.meta, t.contentSeparator], class: 'cm-formatting' },
-    { tag: t.comment, class: 'cm-comment' },
-]);
-
-/** Points an editor state's `editorInfoField` at `info`. */
+/** Says that `view` is the editor of `info` now. */
 export function updateEditorInfo(view: EditorView, info: MarkdownFileInfo): void {
-    view.dispatch({ effects: setInfo.of(info) });
+    view.dispatch(editorInfo(info));
 }

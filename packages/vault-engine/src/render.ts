@@ -5,12 +5,13 @@ import { render as renderToElement } from 'katex';
 import MarkdownIt, { type MarkdownIt as MarkdownItInstance, type StateInline } from 'markdown-it';
 import type { App } from './app.ts';
 import { Component } from './events.ts';
-import { getIcon } from './icons.ts';
+import { getIcon, setIcon, setTooltip } from './icons.ts';
 import { IMAGE_EXTENSIONS, isRecord, parseLinktext } from './util.ts';
-import { BLOCK_ID, FOOTNOTE_REF_AT, isTagName, parseMetadata, TAG_AT, type SectionCache } from './markdown-parse.ts';
+import { BLOCK_ID, FOOTNOTE_REF_AT, INLINE_MATH_AT, isTagName, parseMetadata, TAG_AT, type SectionCache } from './markdown-parse.ts';
 import { renderMermaid } from './libraries.ts';
 import { resolveSubpath } from './metadata.ts';
 import { sanitizeNote } from './html.ts';
+import { Keymap } from './ui.ts';
 import { TFile } from './vault.ts';
 
 /** What a post-processor is told about the section it runs on. */
@@ -130,18 +131,18 @@ function delimited(name: string, marker: string): (state: StateInline, silent: b
 }
 
 function inlineMath(state: StateInline, silent: boolean): boolean {
-    const src = state.src;
-    const s = state.pos;
-    if (src.charCodeAt(s) !== 0x24 || src.charCodeAt(s + 1) === 0x24) return false;
-    if (/\s/.test(src.charAt(s + 1) || ' ')) return false;
-    const e = src.indexOf('$', s + 1);
-    if (e === -1 || /\s/.test(src.charAt(e - 1))) return false;
-    if (!silent) {
-        const t = state.push('math_inline', '', 0);
-        t.content = src.slice(s + 1, e);
-    }
-    state.pos = e + 1;
+    if (state.src.charCodeAt(state.pos) !== 0x24) return false;
+    const text = INLINE_MATH_AT.exec(state.src.slice(state.pos))?.[0];
+    if (text === undefined) return false;
+    if (!silent) state.push('math_inline', '', 0).content = text;
+    state.pos += text.length;
     return true;
+}
+
+/** The TeX in maths written with its dollars, and whether it is display maths (`$$`). */
+export function texOf(markdown: string): { tex: string; display: boolean } {
+    const display = markdown.startsWith('$$');
+    return { tex: display ? markdown.slice(2, -2) : markdown.slice(1, -1), display };
 }
 
 /** Renders TeX to an element with KaTeX (Obsidian uses MathJax; the classes differ, the role is the same). */
@@ -162,6 +163,15 @@ export function finishRenderMath(): Promise<void> {
 
 function escape(s: string): string {
     return s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] ?? c);
+}
+
+/** A Markdown link's destination as the path it stands for (`%20` as a space). */
+function decodeLink(href: string): string {
+    try {
+        return decodeURI(href);
+    } catch {
+        return href;
+    }
 }
 
 function createMarkdownIt(): MarkdownItInstance {
@@ -202,6 +212,10 @@ function createMarkdownIt(): MarkdownItInstance {
     const defaultImage = md.renderer.rules['image'];
     md.renderer.rules['image'] = (tokens, i, options, env, self) => {
         const token = tokens[i];
+        const src = String(token?.attrGet('src') ?? '');
+        // An image of the vault is an embed; one from elsewhere has a scheme.
+        if (token && src && !/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(src))
+            return `<span alt="${escape(token.content)}" src="${escape(decodeLink(src))}" class="internal-embed"></span>`;
         const size = token ? /^(.*?)\|(\d+)(?:x(\d+))?$/.exec(token.content) : null;
         if (token && size) {
             token.content = size[1] ?? '';
@@ -222,13 +236,7 @@ function createMarkdownIt(): MarkdownItInstance {
                 token.attrSet('target', '_blank');
                 token.attrSet('rel', 'noopener nofollow');
             } else {
-                let decoded = href;
-                try {
-                    decoded = decodeURI(href);
-                } catch {
-                    decoded = href;
-                }
-                token.attrSet('data-href', decoded);
+                token.attrSet('data-href', decodeLink(href));
                 token.attrJoin('class', 'internal-link');
                 token.attrSet('target', '_blank');
                 token.attrSet('rel', 'noopener nofollow');
@@ -239,7 +247,8 @@ function createMarkdownIt(): MarkdownItInstance {
     return md;
 }
 
-let markdownIt: MarkdownItInstance | undefined;
+let shared: MarkdownItInstance | undefined;
+const markdownIt = (): MarkdownItInstance => (shared ??= createMarkdownIt());
 
 /** Tidies one rendered section into Obsidian's markup: callouts, task items, block ids, maths, resolved links. */
 function finishSection(app: App | null, el: HTMLElement, sourcePath: string): void {
@@ -303,7 +312,10 @@ function finishSection(app: App | null, el: HTMLElement, sourcePath: string): vo
         const m = BLOCK_ID.exec(t.data);
         if (m && !t.parentElement?.closest('code, pre')) t.data = t.data.slice(0, m.index);
     }
-    for (const span of el.querySelectorAll<HTMLElement>('span.math[data-tex]')) span.replaceWith(renderMath(span.dataset['tex'] ?? '', false));
+    for (const span of el.querySelectorAll<HTMLElement>('span.math[data-tex]')) {
+        const { tex, display } = texOf(span.dataset['tex'] ?? '');
+        span.replaceWith(renderMath(tex, display));
+    }
     for (const a of el.querySelectorAll<HTMLAnchorElement>('a.internal-link')) {
         const href = a.getAttribute('data-href') ?? '';
         const path = parseLinktext(href).path;
@@ -328,39 +340,69 @@ const CALLOUT_ICONS: Record<string, string> = {
     quote: 'lucide-quote',
 };
 
-/** Fills embeds (`![[...]]`): images become `img`, notes are rendered inside, once deep. */
-async function resolveEmbeds(app: App, el: HTMLElement, sourcePath: string, component: Component, depth: number): Promise<void> {
-    for (const span of el.querySelectorAll<HTMLElement>('span.internal-embed')) {
-        const src = span.getAttribute('src') ?? '';
-        const { path, subpath } = parseLinktext(src);
-        const file = app.metadataCache.getFirstLinkpathDest(path, sourcePath);
-        if (!file) {
-            span.addClass('file-embed', 'mod-empty', 'is-loaded');
-            span.createDiv({ cls: 'file-embed-title', text: `"${path}" could not be found.` });
-            continue;
-        }
-        if (IMAGE_EXTENSIONS.has(file.extension)) {
-            span.addClass('media-embed', 'image-embed', 'is-loaded');
-            span.createEl('img', { attr: { src: app.vault.getResourcePath(file), alt: span.getAttribute('alt') ?? '' } });
-        } else if (file.extension === 'md' && depth < 2) {
-            span.addClass('markdown-embed', 'inline-embed', 'is-loaded');
-            const content = span.createDiv('markdown-embed-content');
+/** Sizes an image embed by the link's text: `100` is its width, `100x80` its width and height. */
+function sizeImage(img: HTMLImageElement, alias: string): void {
+    const size = /(?:^|\|)(\d+)(?:x(\d+))?$/.exec(alias);
+    if (!size) return;
+    img.width = Number(size[1]);
+    if (size[2]) img.height = Number(size[2]);
+}
+
+/** Fills an embed's element (`![[...]]`, its target in `src`): an image becomes an `img`, a note is rendered inside, two deep; the note is rendered again when its file changes. */
+async function fillEmbed(app: App, span: HTMLElement, sourcePath: string, component: Component, depth: number): Promise<void> {
+    const src = span.getAttribute('src') ?? '';
+    const { path, subpath } = parseLinktext(src);
+    const file = app.metadataCache.getFirstLinkpathDest(path, sourcePath);
+    if (!file) {
+        span.addClass('file-embed', 'mod-empty', 'is-loaded');
+        span.createDiv({ cls: 'file-embed-title', text: `"${path}" could not be found.` });
+        return;
+    }
+    if (IMAGE_EXTENSIONS.has(file.extension)) {
+        span.addClass('media-embed', 'image-embed', 'is-loaded');
+        const alt = span.getAttribute('alt') ?? '';
+        sizeImage(span.createEl('img', { attr: { src: app.vault.getResourcePath(file), alt } }), alt);
+    } else if (file.extension === 'md' && depth < 2) {
+        span.addClass('markdown-embed', 'inline-embed', 'is-loaded');
+        const content = span.createDiv('markdown-embed-content').createDiv('markdown-preview-view markdown-rendered');
+        const open = span.createDiv('markdown-embed-link clickable-icon');
+        setIcon(open, 'lucide-link');
+        setTooltip(open, 'Open link');
+        open.addEventListener('click', evt => void app.workspace.openLinkText(src, sourcePath, Keymap.isModEvent(evt)).catch((e: unknown) => console.error(e)));
+        let shown: Component | null = null;
+        const draw = async () => {
+            if (shown) component.removeChild(shown);
+            shown = component.addChild(new Component());
             let text = await app.vault.cachedRead(file);
             if (subpath) text = text.slice(...(subpathRange(text, subpath) ?? [0, 0]));
-            await renderMarkdownInto(app, text, content.createDiv('markdown-preview-view markdown-rendered'), file.path, component, depth + 1);
-        } else if (file.extension !== 'md' && app.embedRegistry.isExtensionRegistered(file.extension)) {
-            span.addClass('is-loaded');
-            const creator = app.embedRegistry.getEmbedCreator(file);
-            const embed = creator?.({ app, containerEl: span, linktext: src, sourcePath, depth }, file, subpath);
-            if (embed) {
-                component.addChild(embed);
-                await embed.loadFile?.();
-            }
-        } else {
-            span.addClass('file-embed', 'is-loaded');
-            span.createDiv({ cls: 'file-embed-title', text: file.name });
+            content.empty();
+            await renderMarkdownInto(app, text, content, file.path, shown, { depth: depth + 1 });
+        };
+        component.registerEvent(app.vault.on('modify', f => void (f === file && draw().catch((e: unknown) => console.error(e)))));
+        await draw();
+    } else if (file.extension !== 'md' && app.embedRegistry.isExtensionRegistered(file.extension)) {
+        span.addClass('is-loaded');
+        const creator = app.embedRegistry.getEmbedCreator(file);
+        const embed = creator?.({ app, containerEl: span, linktext: src, sourcePath, depth }, file, subpath);
+        if (embed) {
+            component.addChild(embed);
+            await embed.loadFile?.();
         }
+    } else {
+        span.addClass('file-embed', 'is-loaded');
+        span.createDiv({ cls: 'file-embed-title', text: file.name });
     }
+}
+
+async function fillEmbeds(app: App, el: HTMLElement, sourcePath: string, component: Component, depth: number): Promise<void> {
+    await Promise.all([...el.querySelectorAll<HTMLElement>('span.internal-embed')].map(span => fillEmbed(app, span, sourcePath, component, depth)));
+}
+
+/** Renders `markdown` without blocks (an embed, an image, a link) into `el`; resolves when its embeds are filled. */
+export async function renderInlineInto(app: App, markdown: string, el: HTMLElement, sourcePath: string, component: Component): Promise<void> {
+    el.replaceChildren(sanitizeNote(markdownIt().renderInline(markdown)));
+    finishSection(app, el, sourcePath);
+    await fillEmbeds(app, el, sourcePath, component, 0);
 }
 
 /** Where the part of a note a `#heading` or `#^block` subpath names starts and ends, without its last line break; null when the note has none. */
@@ -375,16 +417,27 @@ function sectionTag(section: SectionCache): string {
     return section.type;
 }
 
-/**
- * Renders `markdown` into `el` as Obsidian's reading view does, one `div` per section, running post-processors; resolves
- * when they finish. With `flat`, as `MarkdownRenderer.render` does, the sections' contents end up directly in `el` once
- * post-processors have run (plugins move a rendered `p`'s children next to it and need it to be `el`'s child).
- */
-export async function renderMarkdownInto(app: App | null, markdown: string, el: HTMLElement, sourcePath: string, component: Component, depth = 0, flat = false): Promise<void> {
-    markdownIt ??= createMarkdownIt();
-    const md = markdownIt;
+export interface RenderOptions {
+    /** How many embeds deep this is. */
+    depth?: number;
+    /** Puts the sections' contents directly in `el` once post-processors have run, as `MarkdownRenderer.render` does: plugins move a rendered `p`'s children next to it and need it to be `el`'s child. */
+    flat?: boolean;
+    /** For Markdown that is part of a note: the note's front matter, and its text and the line the part starts on now. */
+    within?: { frontmatter: Record<string, unknown> | null; now(): { text: string; line: number } };
+}
+
+/** Renders `markdown` into `el` as Obsidian's reading view does, one `div` per section, running post-processors; resolves when they finish. */
+export async function renderMarkdownInto(
+    app: App | null,
+    markdown: string,
+    el: HTMLElement,
+    sourcePath: string,
+    component: Component,
+    { depth = 0, flat = false, within }: RenderOptions = {},
+): Promise<void> {
+    const md = markdownIt();
     const cache = parseMetadata(markdown);
-    const frontmatter = cache.frontmatter ?? null;
+    const frontmatter = within ? within.frontmatter : (cache.frontmatter ?? null);
     const lines = markdown.split('\n');
     const sections = (cache.sections ?? []).filter(s => s.type !== 'yaml');
     const docId = Math.random().toString(36).slice(2);
@@ -397,7 +450,10 @@ export async function renderMarkdownInto(app: App | null, markdown: string, el: 
         getSectionInfo: (target: HTMLElement) => {
             for (let e: HTMLElement | null = target; e; e = e.parentElement) {
                 const info = sectionInfo.get(e);
-                if (info) return info;
+                if (!info) continue;
+                if (!within) return info;
+                const { text, line } = within.now();
+                return { text, lineStart: info.lineStart + line, lineEnd: info.lineEnd + line };
             }
             return null;
         },
@@ -457,7 +513,7 @@ export async function renderMarkdownInto(app: App | null, markdown: string, el: 
             finishSection(app, div, sourcePath);
             if (div.querySelector('.callout')) div.className = 'el-div';
         }
-        if (app) pending.push(resolveEmbeds(app, div, sourcePath, component, depth));
+        if (app) pending.push(fillEmbeds(app, div, sourcePath, component, depth));
         const processors = MarkdownPreviewRenderer.postProcessors.toSorted((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
         for (const pp of processors) {
             try {
@@ -483,12 +539,12 @@ export class MarkdownRenderer extends MarkdownRenderChild {
 
     /** Renders `markdown` into `el`; links resolve from `sourcePath`; children attach to `component`. */
     static render(app: App, markdown: string, el: HTMLElement, sourcePath: string, component: Component): Promise<void> {
-        return renderMarkdownInto(app, markdown, el, sourcePath, component, 0, true);
+        return renderMarkdownInto(app, markdown, el, sourcePath, component, { flat: true });
     }
 
     /** The older form of render, without the app. */
     static renderMarkdown(markdown: string, el: HTMLElement, sourcePath: string, component: Component): Promise<void> {
-        return renderMarkdownInto(MarkdownRenderer.defaultApp, markdown, el, sourcePath, component, 0, true);
+        return renderMarkdownInto(MarkdownRenderer.defaultApp, markdown, el, sourcePath, component, { flat: true });
     }
 
     /** The app the engine runs, for renderMarkdown. */

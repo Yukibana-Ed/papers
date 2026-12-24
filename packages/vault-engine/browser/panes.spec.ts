@@ -173,7 +173,7 @@ test('each tab goes back and forward through what it showed: Ctrl+Alt+Left/Right
     expect(page.url()).toContain('harness');
 });
 
-test('a middle-click on a link opens it in a new tab here, not in a browser tab; Ctrl+click follows a link in the editor', async ({ page }) => {
+test('a middle-click on a link opens it in a new tab here, not in a browser tab; Ctrl+click follows a link in source mode', async ({ page }) => {
     await start(page, ['A']);
     await page.evaluate(() => (window as unknown as Globals).app.workspace.activeLeaf.view.setMode('preview'));
     await page.locator('.markdown-reading-view a.internal-link', { hasText: 'B' }).click({ button: 'middle' });
@@ -181,6 +181,7 @@ test('a middle-click on a link opens it in a new tab here, not in a browser tab;
     expect(page.context().pages()).toHaveLength(1);
     await header(page, 'A').click();
     await page.evaluate(() => (window as unknown as Globals).app.workspace.activeLeaf.view.setMode('source'));
+    await run(page, 'editor:toggle-source');
     /** Mod+clicks the editor at offset `at` of A.md's text. */
     const clickAt = async (at: number, modifiers: string[]) => {
         const box = await page.evaluate(n => (window as unknown as Globals).app.workspace.activeLeaf.view.cmView.coordsAtPos(n), at);

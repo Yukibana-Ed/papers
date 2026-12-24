@@ -78,6 +78,11 @@ export const BLOCK_ID = /\s\^([A-Za-z0-9-]+)\s*$/;
 export const FOOTNOTE_REF_AT = /^\[\^([^\]\s]+)\](?!:)/;
 const FOOTNOTE_REF = new RegExp(FOOTNOTE_REF_AT.source.slice(1), 'g');
 
+/** A wikilink or embed at the start of the text: `!` or nothing (group 1), and what the brackets hold (group 2). */
+export const WIKILINK_AT = /^(!?)\[\[([^\]\n]*[^\]\s][^\]\n]*)\]\]/;
+/** Maths in a line at the start of the text: `$…$` without spaces inside the dollars, or `$$…$$`, shown on a line of its own. */
+export const INLINE_MATH_AT = /^(?:\$\$(?!\$)(?:\\.|[^\\$])+\$\$|\$(?![\s$])(?:\\.|[^\\$])*?(?<!\s)\$)/;
+
 /** Whether a name `TAG_AT` matched is a tag: not only digits. */
 export function isTagName(name: string): boolean {
     return !/^[0-9]+$/.test(name);
@@ -225,8 +230,9 @@ export function parseMetadata(text: string): CachedMetadata {
         body = mask(body, 0, fm[0].length);
     }
 
-    // Display maths blocks: `$$` lines, which CommonMark does not know.
-    for (const m of body.matchAll(/^\$\$[^\n]*\n[\s\S]*?\n?\$\$[ \t]*$/gm)) {
+    // Display maths blocks: from a line starting with `$$`, which CommonMark does not know, to one ending with it. `$$…$$` on
+    // one line is maths in a paragraph.
+    for (const m of body.matchAll(/^\$\$(?!.*\$\$)[^\n]*\n[\s\S]*?\$\$[ \t]*$/gm)) {
         const from = m.index ?? 0;
         sections.push({ type: 'math', position: lines.pos(from, from + m[0].trimEnd().length) });
         body = mask(body, from, from + m[0].length);

@@ -4,6 +4,7 @@
 import type { DataAdapter } from './adapter.ts';
 import type { Editor } from './editor.ts';
 import { AppearanceTab } from './appearance-tab.ts';
+import { addEditingModeItem, EditorTab } from './editor-tab.ts';
 import { CanvasView } from './canvas.ts';
 import { CustomCss } from './css.ts';
 import { EmbedRegistry } from './embed.ts';
@@ -799,7 +800,7 @@ export class App {
         this.internalPlugins = new InternalPlugins(this);
         this.plugins = new Plugins(this, options);
         this.setting = new SettingDialog(this);
-        this.setting.settingTabs.push(new AppearanceTab(this), new HotkeysTab(this), new PluginsTab(this));
+        this.setting.settingTabs.push(new EditorTab(this), new AppearanceTab(this), new HotkeysTab(this), new PluginsTab(this));
         this.secretStorage = new SecretStorage(`${this.localStorageKey}secret:`);
         this.customCss = new CustomCss(this);
         this.metadataTypeManager = new MetadataTypeManager(this);
@@ -809,6 +810,7 @@ export class App {
             for (const leaf of this.workspace.getAllLeaves()) void leaf.showPending(type).catch((e: unknown) => console.error(e));
         });
         registerCoreCommands(this);
+        addEditingModeItem(this);
     }
 
     /** A value the app keeps for this vault in local storage. */

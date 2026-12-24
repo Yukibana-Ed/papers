@@ -593,6 +593,8 @@ export class MenuItem {
     setChecked(checked: boolean | null): this {
         this.checked = checked;
         this.dom.toggleClass('mod-checked', checked === true);
+        this.dom.querySelector('.menu-item-check')?.remove();
+        if (checked) setIcon(this.dom.createDiv('menu-item-icon menu-item-check'), 'lucide-check');
         return this;
     }
 
@@ -629,10 +631,10 @@ export class MenuItem {
     }
 }
 
-/** A context menu. */
 /** Menu items whose click listener is attached; a menu may be shown more than once. */
 const wiredItems = new WeakSet<MenuItem>();
 
+/** A context menu. */
 export class Menu extends Component {
     dom: HTMLElement;
     items: (MenuItem | 'separator')[] = [];
@@ -688,11 +690,14 @@ export class Menu extends Component {
         return this.showAtPosition({ x: evt.clientX, y: evt.clientY });
     }
 
-    /** Shows the menu at a point. */
+    /** Shows the menu at a point, moved as far as it takes to be inside the window. */
     showAtPosition(position: { x: number; y: number; width?: number; overlap?: boolean; left?: boolean }, _doc?: Document): this {
         this.render();
         document.body.appendChild(this.dom);
-        this.dom.setCssStyles({ position: 'fixed', left: `${position.x}px`, top: `${position.y}px` });
+        const { width, height } = this.dom.getBoundingClientRect();
+        const left = Math.max(0, Math.min(position.x, window.innerWidth - width));
+        const top = Math.max(0, position.y + height > window.innerHeight ? position.y - height : position.y);
+        this.dom.setCssStyles({ position: 'fixed', left: `${left}px`, top: `${top}px` });
         this.load();
         const away = (e: MouseEvent): void => {
             if (!(e.target instanceof Node && this.dom.contains(e.target))) this.hide();

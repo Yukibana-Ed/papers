@@ -239,6 +239,16 @@ export function registerCoreCommands(app: App): void {
             },
         },
         {
+            id: 'editor:toggle-source',
+            name: 'Toggle Live Preview/Source mode',
+            checkCallback: checking => {
+                const view = ws.getActiveViewOfType(MarkdownView);
+                if (view?.getMode() !== 'source') return false;
+                if (!checking) view.setLive(!view.isLivePreview());
+                return true;
+            },
+        },
+        {
             id: 'editor:save-file',
             name: 'Save current file',
             hotkeys: key('S', 'Mod'),
