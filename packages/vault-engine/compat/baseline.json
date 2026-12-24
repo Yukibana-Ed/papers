@@ -998,6 +998,8 @@
     "plugin:periodic-notes runs",
     "plugin:pretty-properties loads",
     "plugin:pretty-properties registers",
+    "plugin:pretty-properties renders",
+    "plugin:pretty-properties runs",
     "plugin:quickadd loads",
     "plugin:quickadd registers",
     "plugin:quickadd renders",

@@ -303,3 +303,33 @@ test('moving through and typing in generated notes changes nothing but what is t
     expect(problems).toEqual([]);
     expect(errors).toEqual([]);
 });
+
+test('a plugin draws its code blocks in the editor, finds tokens by their names, and leaves with what it drew', async ({ page }) => {
+    const main = `
+        const { Plugin } = require('obsidian');
+        const { syntaxTree, tokenClassNodeProp } = require('@codemirror/language');
+        const { Decoration, ViewPlugin } = require('@codemirror/view');
+        const strong = view => {
+            const found = [];
+            syntaxTree(view.state).iterate({ enter: n => {
+                if ((n.type.prop(tokenClassNodeProp) ?? '').split(' ').includes('strong') && !n.name.includes('formatting')) found.push(Decoration.mark({ class: 'shout-strong' }).range(n.from, n.to));
+            } });
+            return Decoration.set(found);
+        };
+        module.exports = class extends Plugin {
+            onload() {
+                this.registerMarkdownCodeBlockProcessor('shout', (source, el) => el.createEl('p', { cls: 'shouted', text: source.toUpperCase() }));
+                this.registerEditorExtension(ViewPlugin.fromClass(class { constructor(view) { this.marks = strong(view); } update(u) { this.marks = strong(u.view); } }, { decorations: p => p.marks }));
+            }
+        };`;
+    const content = await open(page, 'start\n\n```shout\nhello\n```\n\n**loud**\n', {
+        '.obsidian/community-plugins.json': '["shout"]',
+        '.obsidian/plugins/shout/manifest.json': JSON.stringify({ id: 'shout', name: 'Shout', version: '1.0.0', minAppVersion: '1.0.0', author: '', description: '' }),
+        '.obsidian/plugins/shout/main.js': main,
+    });
+    await expect(content.locator('.shouted')).toHaveText('HELLO');
+    await expect(content.locator('.shout-strong')).toHaveText('loud');
+    await page.evaluate(() => (window as unknown as { app: { plugins: { disablePlugin(id: string): Promise<void> } } }).app.plugins.disablePlugin('shout'));
+    await expect(content.locator('.shouted, .shout-strong')).toHaveCount(0);
+    await expect.poll(() => lines(content)).toContain('hello');
+});
