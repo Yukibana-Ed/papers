@@ -3,7 +3,7 @@
 // overrides over both, and a key no page receives (Ctrl+N, Ctrl+W, Ctrl+Tab…) moved to a free one (Help: Hotkeys).
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { browserSubstitute, compileModifiers, isBrowserReserved, parseHotkeyMap, printHotkey } from '../src/hotkeys.ts';
+import { browserSubstitute, compileModifiers, isBrowserReserved, leavesPage, parseHotkeyMap, printHotkey } from '../src/hotkeys.ts';
 import { createEngine, MemoryAdapter, stopEngine } from '../src/index.ts';
 
 afterEach(stopEngine);
@@ -22,6 +22,18 @@ describe('hotkeys', () => {
         expect(browserSubstitute({ modifiers: ['Mod', 'Shift'], key: 'T' })).toEqual({ modifiers: ['Shift', 'Alt'], key: 'T' });
         expect(browserSubstitute({ modifiers: ['Ctrl'], key: 'Tab' })).toEqual({ modifiers: ['Alt'], key: 'PageDown' });
         expect(browserSubstitute({ modifiers: ['Ctrl', 'Shift'], key: 'Tab' })).toEqual({ modifiers: ['Alt'], key: 'PageUp' });
+    });
+
+    it('tells the browser’s shortcuts from typing, and from what it does in the page', () => {
+        const press = (key: string, code: string, init: KeyboardEventInit = {}) => leavesPage(new KeyboardEvent('keydown', { key, code, ...init }));
+        expect(press('l', 'KeyL', { ctrlKey: true })).toBe(true);
+        expect(press('F5', 'F5')).toBe(true);
+        expect(press('l', 'KeyL')).toBe(false);
+        expect(press('c', 'KeyC', { ctrlKey: true })).toBe(false);
+        // On a French keyboard, A is where Q is on a US one.
+        expect(press('a', 'KeyQ', { ctrlKey: true })).toBe(false);
+        expect(press('ArrowLeft', 'ArrowLeft', { ctrlKey: true })).toBe(false);
+        expect(press('@', 'Digit2', { ctrlKey: true, altKey: true, modifierAltGraph: true })).toBe(false);
     });
 
     it('reads hotkeys.json leniently: entries that are not hotkey lists are dropped', () => {

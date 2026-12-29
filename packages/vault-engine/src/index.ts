@@ -82,6 +82,7 @@ export async function createEngine(options: EngineOptions): Promise<App> {
     const { signal } = listeners;
     document.body.addClass('theme-light');
     document.addEventListener('keydown', evt => app.handleKeydown(evt), { capture: true, signal });
+    window.addEventListener('keydown', evt => app.keepFromBrowser(evt), { signal });
     document.addEventListener('click', evt => app.handleLinkClick(evt), { signal });
     document.addEventListener(
         'auxclick',

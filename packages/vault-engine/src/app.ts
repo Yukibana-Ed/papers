@@ -16,7 +16,7 @@ import { isInProperties } from './metadata-editor.ts';
 import { MetadataTypeManager } from './property-types.ts';
 import { Plugins, type PluginEnvironment } from './plugin.ts';
 import type { SettingTab } from './settings.ts';
-import { HotkeyManager, type Hotkey } from './hotkeys.ts';
+import { HotkeyManager, leavesPage, type Hotkey } from './hotkeys.ts';
 import { HotkeysTab } from './hotkeys-tab.ts';
 import { PluginsTab } from './plugins-tab.ts';
 import { registerCoreCommands } from './commands.ts';
@@ -727,6 +727,14 @@ export class App {
                 return;
             }
         }
+    }
+
+    /**
+     * Keeps from the browser a hotkey that nothing here took, because its command cannot run now or a dialog holds the
+     * keyboard: Ctrl+L in a table does nothing, instead of going to the address bar. Called once all others had the key.
+     */
+    keepFromBrowser(evt: KeyboardEvent): void {
+        if (!evt.defaultPrevented && leavesPage(evt) && this.hotkeyManager.commandsForEvent(evt).length) evt.preventDefault();
     }
 
     /**

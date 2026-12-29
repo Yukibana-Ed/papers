@@ -136,6 +136,16 @@ const RESERVED: ReadonlySet<string> = new Set(
     ].map(hotkeyId),
 );
 
+/** The keys that, with a modifier, have the browser edit, copy, move or find in the page, whatever the layout. */
+const IN_PAGE: ReadonlySet<string> = new Set('A C F V X Y Z Insert Delete Backspace Enter Tab Escape Home End PageUp PageDown ArrowLeft ArrowRight ArrowUp ArrowDown'.split(' '));
+
+/** Whether the browser would take `evt` for a shortcut that leads away from the page (address bar, bookmarks, print…), rather than for typing or for its work in the page. */
+export function leavesPage(evt: KeyboardEvent): boolean {
+    // AltGr types characters; Windows reports it as Ctrl+Alt.
+    if (evt.getModifierState('AltGraph') || [vkeyOf(evt), evt.key].some(key => IN_PAGE.has(normalKey(key)))) return false;
+    return evt.ctrlKey || evt.metaKey || (evt.altKey && !isMac) || /^F\d+$/.test(evt.key);
+}
+
 /** Whether browsers keep `hotkey` for themselves, so a page never gets it. */
 export function isBrowserReserved(hotkey: Hotkey): boolean {
     return RESERVED.has(hotkeyId(hotkey));

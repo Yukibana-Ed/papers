@@ -117,6 +117,37 @@ test('Ctrl+S saves instead of opening the browser’s save dialog; Ctrl+E switch
     await expect(page.locator('.markdown-reading-view')).toBeHidden();
 });
 
+test('a hotkey that can do nothing where the keyboard is does nothing, instead of what the browser does with it', async ({ page }) => {
+    await start(page, { 'Note.md': '---\nname: A\n---\nalpha\n\n| a | b |\n| --- | --- |\n| c | d |\n' });
+    const note = await text(page);
+    const kept = async (key: string) => {
+        await page.keyboard.press(key);
+        return page.evaluate(() => (window as unknown as Globals).seen.at(-1)?.defaultPrevented);
+    };
+    const inTurn = {
+        'a table cell': () => page.locator('.cm-table-widget td', { hasText: 'c' }).click(),
+        'a property': () => page.locator('.metadata-property-value [contenteditable]').first().click(),
+        'the palette': () => page.keyboard.press('Control+p'),
+        'the settings': async () => {
+            await page.keyboard.press('Escape');
+            await page.keyboard.press('Control+,');
+        },
+        'the reading view': async () => {
+            await page.keyboard.press('Escape');
+            await page.keyboard.press('Control+e');
+            await expect(page.locator('.markdown-reading-view')).toBeVisible();
+        },
+    };
+    for (const [place, go] of Object.entries(inTurn)) {
+        await go();
+        expect([place, await kept('Control+l'), await kept('Control+h')]).toEqual([place, true, true]);
+        // What the browser does in the page itself stays.
+        expect([place, await kept('Control+f'), await kept('Control+c')]).toEqual([place, ['a table cell', 'a property'].includes(place), false]);
+        if (place === 'a table cell') await page.keyboard.press('Escape');
+    }
+    expect(await text(page)).toBe(note);
+});
+
 test('a hotkey needs exactly its modifiers; Ctrl means Ctrl, in hotkeys and in scopes', async ({ page }) => {
     await start(page);
     await page.keyboard.press('Control+Shift+j');
