@@ -72,5 +72,7 @@ function proxy(): Plugin {
 export default defineConfig({
     plugins: [proxy()],
     // One bundle: the engine with its icons, CodeMirror, KaTeX and markdown-it, all needed before a note shows.
-    build: { target: 'es2024', chunkSizeWarningLimit: 2500 },
+    // The CSS target keeps light-dark() as it is: rewritten for older browsers, the tokens would take the page's colour
+    // scheme and not the vault's, which the engine sets on the body.
+    build: { target: 'es2024', cssTarget: ['chrome123', 'edge123', 'firefox120', 'safari17.5'], chunkSizeWarningLimit: 2500 },
 });
