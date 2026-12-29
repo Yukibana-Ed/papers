@@ -4,7 +4,7 @@
 // fork of @codemirror/language; the names are HyperMD's and CodeMirror 5's (both MIT), plus those plugins look for.
 // `noteTree(state)` is the structured tree (editor-grammar.ts) the flat one is made from, for the engine's own features.
 
-import { defineLanguageFacet, Language, languageDataProp, syntaxTree } from '@codemirror/language';
+import { defineLanguageFacet, ensureSyntaxTree, Language, languageDataProp, syntaxTree } from '@codemirror/language';
 import type { EditorState, Range } from '@codemirror/state';
 import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import { NodeProp, NodeSet, NodeType, Parser, Tree, TreeFragment, type Input, type PartialParse, type SyntaxNode } from '@lezer/common';
@@ -19,9 +19,13 @@ export const lineClassNodeProp = new NodeProp<string>();
 
 const structure = new NodeProp<Tree>({ perNode: true });
 
-/** The note's structured tree (nodes of editor-grammar.ts, and FrontMatter), as far as the note is parsed. */
-export function noteTree(state: EditorState): Tree {
-    return syntaxTree(state).prop(structure) ?? Tree.empty;
+/**
+ * The note's structured tree (nodes of editor-grammar.ts, and FrontMatter), as far as the note is parsed; with `upTo`, at
+ * least to there, unless parsing that far takes over `ms` milliseconds.
+ */
+export function noteTree(state: EditorState, upTo = 0, ms = 200): Tree {
+    const tree = (upTo && ensureSyntaxTree(state, upTo, ms)) || syntaxTree(state);
+    return tree.prop(structure) ?? Tree.empty;
 }
 
 // The node types of the flat tree: one for each set of classes met so far. The set grows; ids stay.

@@ -4,8 +4,6 @@ import {
     defaultKeymap,
     history,
     historyKeymap,
-    indentLess,
-    indentMore,
     redo,
     undo,
     cursorLineUp,
@@ -21,9 +19,9 @@ import {
     moveLineDown,
     deleteLine,
 } from '@codemirror/commands';
-import { deleteMarkupBackward, insertNewlineContinueMarkup, markdownLanguage } from '@codemirror/lang-markdown';
+import { deleteMarkupBackward, insertNewlineContinueMarkupCommand, markdownLanguage } from '@codemirror/lang-markdown';
 import { closeSearchPanel, search } from '@codemirror/search';
-import { ensureSyntaxTree, foldAll, type Language, unfoldAll, toggleFold } from '@codemirror/language';
+import { ensureSyntaxTree, foldAll, indentUnit, type Language, unfoldAll, toggleFold } from '@codemirror/language';
 import { Compartment, EditorSelection, EditorState, type Extension, type StateCommand } from '@codemirror/state';
 import { EditorView, keymap, type ViewUpdate } from '@codemirror/view';
 import type { App } from './app.ts';
@@ -32,6 +30,7 @@ import { editorInfo, editorInfoField, editorState, livePreview, type MarkdownFil
 import { cellLanguage, noteLanguage, treeClasses } from './editor-tree.ts';
 import { noteFolding } from './folding.ts';
 import * as format from './formatting.ts';
+import { breakIndentedLine, indentationOf, indentKeys, indentLines, unindentLines } from './indenting.ts';
 import { livePreviewExtensions, previewedLinkAt } from './live-preview.ts';
 import { resetProperties } from './property-block.ts';
 import { type CellEditor, openCell as openTableCell } from './table-editor.ts';
@@ -55,8 +54,8 @@ const EXEC: Record<string, (view: EditorView) => boolean> = {
     goEnd: cursorDocEnd,
     goWordLeft: cursorGroupLeft,
     goWordRight: cursorGroupRight,
-    indentMore,
-    indentLess,
+    indentMore: indentLines,
+    indentLess: unindentLines,
     newlineAndIndent: insertNewlineAndIndent,
     swapLineUp: moveLineUp,
     swapLineDown: moveLineDown,
@@ -234,11 +233,11 @@ export class Editor {
     }
 
     indentList(): void {
-        indentMore(this.cm);
+        indentLines(this.cm);
     }
 
     unindentList(): void {
-        indentLess(this.cm);
+        unindentLines(this.cm);
     }
 
     exec(command: string): void {
@@ -342,15 +341,19 @@ export abstract class EditorSuggest<T> extends PopoverSuggest<T> {
 function markupCommand(command: StateCommand): (view: EditorView) => boolean {
     return view => {
         const { doc, selection } = view.state;
-        if (!/^\s*(?:>|[-*+]\s|\d+[.)]\s)/.test(doc.lineAt(selection.main.head).text)) return false;
-        const state = EditorState.create({ doc, selection, extensions: [markdownLanguage.extension, EditorState.allowMultipleSelections.of(true)] });
+        const { text } = doc.lineAt(selection.main.head);
+        if (!/^\s*(?:>|[-*+]\s|\d+[.)]\s)/.test(text)) return false;
+        // A new item is indented with what this one has.
+        const unit = indentUnit.of(text.startsWith('\t') ? '\t' : ' ');
+        const state = EditorState.create({ doc, selection, extensions: [markdownLanguage.extension, EditorState.allowMultipleSelections.of(true), unit] });
         ensureSyntaxTree(state, selection.main.to, 200);
         return command({ state, dispatch: tr => view.dispatch({ changes: tr.changes, selection: tr.selection, scrollIntoView: true, userEvent: 'input' }) });
     };
 }
 
 const markupKeymap = keymap.of([
-    { key: 'Enter', run: markupCommand(insertNewlineContinueMarkup) },
+    { key: 'Enter', run: markupCommand(insertNewlineContinueMarkupCommand({ nonTightLists: false })) },
+    { key: 'Enter', run: breakIndentedLine },
     { key: 'Backspace', run: markupCommand(deleteMarkupBackward) },
 ]);
 
@@ -421,6 +424,8 @@ export function createEditorView(app: App, { parent, doc, info, live, onChange, 
                 EditorView.lineWrapping,
                 editorState(live),
                 app.workspace.editorExtensionCompartment.of(app.workspace.editorExtensions()),
+                indentKeys,
+                indentationOf(app),
                 // After plugins' extensions: where a plugin draws something in place of a text, that is what shows.
                 livePreviewExtensions((outer, cell, text, extensions) => openCell(app, outer, cell, text, extensions)),
                 // Last, so that what others mark in a token lies inside the token's element.

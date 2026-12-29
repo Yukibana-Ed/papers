@@ -36,6 +36,13 @@ export class EditorTab extends SettingTab {
                 .setValue(String(vault.getConfig('propertiesInDocument')))
                 .onChange(v => vault.setConfig('propertiesInDocument', v)),
         );
+        new Setting(el).setName('Indent using tabs').addToggle(t => t.setValue(vault.getConfig('useTab') !== false).onChange(v => vault.setConfig('useTab', v)));
+        new Setting(el).setName('Indent visual width').addText(t => {
+            Object.assign(t.inputEl, { type: 'number', min: '1', max: '16' });
+            t.setValue(String(vault.getConfig('tabSize'))).onChange(v => {
+                if (t.inputEl.value && t.inputEl.checkValidity()) vault.setConfig('tabSize', Number(v));
+            });
+        });
     }
 }
 

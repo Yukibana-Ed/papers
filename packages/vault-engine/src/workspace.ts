@@ -9,6 +9,7 @@ import type { MarkdownFileInfo } from './editor-state.ts';
 import { refreshLivePreview } from './live-preview.ts';
 import { Events } from './events.ts';
 import { setIcon, setTooltip } from './icons.ts';
+import { refreshIndentation } from './indenting.ts';
 import { RecentFileTracker, type RecentFileOptions } from './recent-files.ts';
 import { Menu } from './ui.ts';
 import { debounce, isRecord, parseLinktext, resolveRelative, type Debouncer } from './util.ts';
@@ -643,7 +644,8 @@ export class Workspace extends Events {
         app.vault.on('rename', (file, oldPath) => this.recentFileTracker.onRename(file, oldPath));
         app.metadataCache.on('resolved', () => this.refreshLivePreviews());
         app.vault.on('config-changed', (key: string) => {
-            if (key !== 'propertiesInDocument') return;
+            if (key === 'useTab' || key === 'tabSize') for (const view of this.editorViews) refreshIndentation(view, app);
+            else if (key !== 'propertiesInDocument') return;
             this.refreshLivePreviews();
             this.iterateAllLeaves(({ view }) => {
                 if (view instanceof MarkdownView && view.getMode() === 'preview') view.previewMode.rerender(true);

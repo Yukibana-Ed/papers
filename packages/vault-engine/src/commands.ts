@@ -2,12 +2,13 @@
 // with their default hotkeys; and the command palette they open.
 
 import { openSearchPanel } from '@codemirror/search';
-import { addCursorAbove, addCursorBelow, deleteLine, indentLess, indentMore, moveLineDown, moveLineUp } from '@codemirror/commands';
+import { addCursorAbove, addCursorBelow, deleteLine, moveLineDown, moveLineUp } from '@codemirror/commands';
 import { foldAll, toggleFold, unfoldAll } from '@codemirror/language';
 import type { EditorView } from '@codemirror/view';
 import type { App, Command } from './app.ts';
 import * as format from './formatting.ts';
 import { isMac, printHotkey, type Hotkey, type Modifier } from './hotkeys.ts';
+import { indentLines, unindentLines } from './indenting.ts';
 import { renderResults } from './search.ts';
 import { QuickSwitcherModal } from './switcher.ts';
 import { TABLE_ACTIONS, type TableAction } from './table-editor.ts';
@@ -288,8 +289,8 @@ export function registerCoreCommands(app: App): void {
         lines('editor:toggle-numbered-list', 'Toggle numbered list', format.toggleNumberList),
         lines('editor:toggle-checklist-status', 'Toggle checkbox status', format.toggleChecklist, key('L', 'Mod')),
         lines('editor:cycle-list-checklist', 'Cycle bullet/checkbox', format.cycleChecklist),
-        lines('editor:indent-list', 'Indent list item', indentMore),
-        lines('editor:unindent-list', 'Unindent list item', indentLess),
+        lines('editor:indent-list', 'Indent list item', indentLines),
+        lines('editor:unindent-list', 'Unindent list item', unindentLines),
         lines('editor:toggle-blockquote', 'Toggle blockquote', format.toggleBlockquote),
         text('editor:insert-link', 'Insert Markdown link', format.insertLink, key('K', 'Mod')),
         text('editor:insert-wikilink', 'Add internal link', format.insertWikilink),

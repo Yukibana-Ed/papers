@@ -3,7 +3,6 @@
 // callouts, maths, embeds, properties, code a plugin renders) are drawn by a state field, because CodeMirror takes
 // decorations that change the line structure only from one. A block's widget is the reading view of its Markdown.
 
-import { ensureSyntaxTree } from '@codemirror/language';
 import type { EditorState } from '@codemirror/state';
 import { type Extension, Prec, type Range, StateEffect, StateField, type Transaction } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, keymap, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
@@ -533,8 +532,7 @@ export function refreshLivePreview(view: EditorView): void {
 /** The link node at `pos` that live preview shows without its Markdown, or null. */
 export function previewedLinkAt(state: EditorState, pos: number): { from: number; to: number } | null {
     if (!state.field(editorLivePreviewField)) return null;
-    ensureSyntaxTree(state, pos, 50);
-    for (let node: SyntaxNode | null = noteTree(state).resolveInner(pos, 1); node; node = node.parent) {
+    for (let node: SyntaxNode | null = noteTree(state, pos).resolveInner(pos, 1); node; node = node.parent) {
         if (!['WikiLink', 'Link', 'Autolink', 'URL'].includes(node.name)) continue;
         if (node.name === 'URL' && node.parent && ['Link', 'Autolink'].includes(node.parent.name)) continue;
         return isRevealed(state.field(revealedField), node.from, node.to) ? null : { from: node.from, to: node.to };
