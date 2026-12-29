@@ -263,3 +263,14 @@ test('a plugin draws its code blocks in the editor, finds tokens by their names,
     await expect(content.locator('.shouted, .shout-strong')).toHaveCount(0);
     await expect.poll(() => lines(content)).toContain('hello');
 });
+
+test('a click on a web link opens it in a new tab of the browser', async ({ page }) => {
+    await page.context().route('https://example.com/**', route => route.fulfill({ body: 'elsewhere' }));
+    const content = await open(page, 'start\n\n[site](https://example.com/a)\n');
+    await expect.poll(async () => (await lines(content))[2]).toBe('site');
+    const opened = page.waitForEvent('popup');
+    await content.getByText('site', { exact: true }).click();
+    const other = await opened;
+    await other.waitForURL('https://example.com/a');
+    expect(await other.evaluate(() => window.opener === null)).toBe(true);
+});

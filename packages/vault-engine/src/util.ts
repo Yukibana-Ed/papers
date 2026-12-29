@@ -220,3 +220,13 @@ export function parseFrontMatterTags(frontmatter: FrontMatter | null | undefined
 
 /** Extensions of the images a note or canvas shows. */
 export const IMAGE_EXTENSIONS: ReadonlySet<string> = new Set(['png', 'jpg', 'jpeg', 'gif', 'bmp', 'svg', 'webp', 'avif']);
+
+/**
+ * Opens `url` outside the app, as a click on a link to it does: a page that embeds the app and lets no script open windows
+ * can still follow links. Requires: called while a click or key press is handled, and `url` is http, https or mailto.
+ */
+export function openExternal(url: string): void {
+    const link = document.body.createEl('a', { href: url, attr: { target: '_blank', rel: 'noopener' } });
+    link.click();
+    link.remove();
+}

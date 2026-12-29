@@ -15,7 +15,7 @@ import type { MetadataEditor } from './metadata-editor.ts';
 import { addProperty, metadataEditorOf, propertiesIn } from './property-block.ts';
 import { MarkdownRenderer, renderMarkdownInto } from './render.ts';
 import { Menu, Scope } from './ui.ts';
-import { debounce, getFrontMatterInfo, isRecord, type Debouncer } from './util.ts';
+import { debounce, getFrontMatterInfo, isRecord, openExternal, type Debouncer } from './util.ts';
 import { TFile, type TAbstractFile } from './vault.ts';
 import type { WorkspaceLeaf } from './workspace.ts';
 
@@ -397,7 +397,7 @@ export class MarkdownView extends TextFileView implements MarkdownFileInfo {
             },
             local: [
                 linkClicks((link, place) => {
-                    if (link.external) window.open(link.target, '_blank', 'noopener');
+                    if (link.external) openExternal(link.target);
                     else void app.workspace.openLinkText(link.target, this.file?.path ?? '', place).catch((e: unknown) => console.error(e));
                 }),
                 clipboardEvents(() => this.editMode.clipboardManager),
