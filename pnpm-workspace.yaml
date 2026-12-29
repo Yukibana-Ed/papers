@@ -21,18 +21,42 @@ allowBuilds:
 
 # Every dependency of every package is named here, and only here, with its version (catalogMode: strict).
 catalog:
+  # The Obsidian-compatible plugin engine (packages/vault-engine). CodeMirror state and view at the versions the obsidian
+  # package names as its peers, since plugins hand their own CodeMirror extensions to the editor.
+  '@codemirror/autocomplete': 6.20.4
+  '@codemirror/collab': 6.1.1
+  '@codemirror/commands': 6.11.2
+  '@codemirror/lang-markdown': 6.5.3
+  '@codemirror/language': 6.13.1
+  '@codemirror/lint': 6.9.8
+  '@codemirror/search': 6.7.3
+  '@codemirror/state': 6.7.6
+  '@codemirror/view': 6.43.13
+  '@lezer/common': 1.5.7
+  '@lezer/highlight': 1.2.5
+  '@lezer/lr': 1.4.13
+  '@lezer/markdown': 1.8.3
+  # Globals plugins read from Obsidian's window: `i18next` (translations) and `CodeMirrorAdapter` (Vim mode's API).
+  '@replit/codemirror-vim': 6.4.0
+  i18next: 27.2.11
+  lucide: 1.88.0
+  moment: 2.31.0
+  obsidian: 1.16.0
+  yaml: 2.9.1
   '@cloudflare/workers-types': 5.20261127.1
   '@modelcontextprotocol/sdk': 1.32.2
   '@sveltejs/adapter-cloudflare': 8.0.3
   '@sveltejs/kit': 3.4.1
   '@sveltejs/vite-plugin-svelte': 7.3.2
   '@types/node': 24.19.2
+  '@types/prismjs': 1.26.6
   '@types/ws': 8.18.2
   # The design system, pinned to a commit of Yukibana-Ed/Yukibana main.
   '@yukibana/design': github:Yukibana-Ed/Yukibana#9e3a9294b63ef5759cdfd33cac4afeeb1dad096e&path:packages/design
   '@yukibana/papers-compiler': workspace:*
   '@yukibana/papers-frame-protocol': workspace:*
   '@yukibana/papers-room-protocol': workspace:*
+  '@yukibana/papers-vault-engine': workspace:*
   '@yukibana/papers-lsp': workspace:*
   '@yukibana/papers-mcp': workspace:*
   '@yukibana/papers-project': workspace:*
@@ -42,6 +66,7 @@ catalog:
   dockview: 8.10.0
   dompurify: 3.5.0
   esbuild: 0.28.2
+  events: 3.3.0
   fast-check: 4.11.0
   happy-dom: 21.0.4
   katex: 0.19.1
@@ -54,6 +79,7 @@ catalog:
   oxlint: 1.95.0
   oxlint-tsgolint: 7.0.2009
   pdfjs-dist: 6.5.438
+  prismjs: 1.30.0
   prosemirror-commands: 1.7.2
   prosemirror-history: 1.5.2
   prosemirror-inputrules: 1.7.0

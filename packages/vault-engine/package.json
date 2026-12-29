@@ -1,0 +1,55 @@
+{
+  "private": true,
+  "name": "@yukibana/papers-vault-engine",
+  "version": "0.0.0-dev",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./styles.css": "./src/styles.css"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:browser": "playwright test",
+    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p compat",
+    "lint": "oxlint --type-aware --deny-warnings",
+    "compat": "node compat/run.ts"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "catalog:",
+    "@codemirror/collab": "catalog:",
+    "@codemirror/commands": "catalog:",
+    "@codemirror/lang-markdown": "catalog:",
+    "@codemirror/language": "catalog:",
+    "@codemirror/lint": "catalog:",
+    "@codemirror/search": "catalog:",
+    "@codemirror/state": "catalog:",
+    "@codemirror/view": "catalog:",
+    "@lezer/common": "catalog:",
+    "@lezer/highlight": "catalog:",
+    "@lezer/lr": "catalog:",
+    "@lezer/markdown": "catalog:",
+    "@replit/codemirror-vim": "catalog:",
+    "dompurify": "catalog:",
+    "events": "catalog:",
+    "i18next": "catalog:",
+    "katex": "catalog:",
+    "lucide": "catalog:",
+    "markdown-it": "catalog:",
+    "mermaid": "catalog:",
+    "moment": "catalog:",
+    "obsidian": "catalog:",
+    "pdfjs-dist": "catalog:",
+    "prismjs": "catalog:",
+    "yaml": "catalog:"
+  },
+  "devDependencies": {
+    "@playwright/test": "catalog:",
+    "@types/node": "catalog:",
+    "@types/prismjs": "catalog:",
+    "fast-check": "catalog:",
+    "happy-dom": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
